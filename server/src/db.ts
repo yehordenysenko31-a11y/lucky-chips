@@ -1,16 +1,57 @@
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CONFIG, levelFromXp } from './config.js';
 import { ITEMS, ACHIEVEMENTS, QUEST_POOL } from './catalog.js';
 import { newServerSeed } from './rng.js';
 
-export type DB = Database.Database;
+// Thin wrapper over Node's built-in SQLite (node:sqlite, Node >= 22.5) with
+// the small better-sqlite3-style surface the app uses. No native dependency,
+// so it also runs in serverless environments (Vercel).
+export class DB {
+  private raw: DatabaseSync;
+  inTransaction = false;
+  constructor(path: string) { this.raw = new DatabaseSync(path); }
+  prepare(sql: string) {
+    const stmt = this.raw.prepare(sql);
+    const norm = (params: unknown[]) => params.map(v => v === undefined ? null : v) as never[];
+    return {
+      run: (...params: unknown[]) => {
+        const r = stmt.run(...norm(params));
+        return { lastInsertRowid: Number(r.lastInsertRowid), changes: Number(r.changes) };
+      },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      get: (...params: unknown[]): any => stmt.get(...norm(params)),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      all: (...params: unknown[]): any[] => stmt.all(...norm(params)),
+    };
+  }
+  exec(sql: string) { this.raw.exec(sql); }
+  close() { this.raw.close(); }
+  pragma(sql: string) { this.raw.exec(`PRAGMA ${sql}`); }
+  transaction<T extends (...args: never[]) => unknown>(fn: T): T {
+    return ((...args: never[]) => {
+      if (this.inTransaction) return fn(...args);
+      this.raw.exec('BEGIN');
+      this.inTransaction = true;
+      try {
+        const result = fn(...args);
+        this.raw.exec('COMMIT');
+        return result;
+      } catch (err) {
+        this.raw.exec('ROLLBACK');
+        throw err;
+      } finally {
+        this.inTransaction = false;
+      }
+    }) as T;
+  }
+}
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path);
+  const db = new DB(path);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   migrate(db);

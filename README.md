@@ -60,7 +60,7 @@ npm run dev
 - API: http://localhost:3001 (`GET /api/health`)
 - В браузере без Telegram работает dev-пользователь (`ALLOW_DEV_AUTH=1` по умолчанию)
 
-Если `npm install` падает на сборке нативного модуля better-sqlite3 (нет компилятора/прав),
+Если `npm install` падает на сборке нативного модуля node:sqlite (встроенный SQLite Node) (нет компилятора/прав),
 поможет `npm install --ignore-scripts` — пакет поставляется с готовыми prebuild-бинарниками.
 
 Продакшн-сборка (один процесс раздаёт API и собранный клиент):

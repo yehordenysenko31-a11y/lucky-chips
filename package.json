@@ -1,0 +1,17 @@
+{
+  "name": "lucky-chips",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lucky Chips — Telegram Mini App social casino on virtual chips (no real money)",
+  "workspaces": ["server", "client"],
+  "scripts": {
+    "dev": "concurrently -n server,client -c gold,green \"npm run dev -w server\" \"npm run dev -w client\"",
+    "build": "npm run build -w client && npm run build -w server",
+    "start": "npm run start -w server",
+    "test": "npm run test -w server",
+    "simulate": "npm run simulate -w server",
+    "simulate:economy": "npm run simulate:economy -w server"
+  },
+  "devDependencies": { "concurrently": "^9.1.0" },
+  "engines": { "node": ">=20" }
+}

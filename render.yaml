@@ -1,0 +1,25 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# One web service: Fastify API + built React client + grammY bot in one process.
+services:
+  - type: web
+    name: lucky-chips
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: BOT_TOKEN
+        sync: false # enter in Render dashboard, never commit
+      - key: WEBAPP_URL
+        sync: false # set to https://<service>.onrender.com after first deploy
+      - key: ALLOW_DEV_AUTH
+        value: "0"
+      - key: DB_PATH
+        value: /var/data/lucky-chips.db
+    disk:
+      name: lucky-chips-data
+      mountPath: /var/data
+      sizeGB: 1

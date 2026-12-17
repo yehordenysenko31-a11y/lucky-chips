@@ -1,0 +1,212 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createHmac } from 'node:crypto';
+import { buildApp, validateInitData } from '../src/app.js';
+import { roulettePayout, SLOT_MACHINES, slotsExactRtp, PLINKO_TABLES, plinkoExactRtp, minesMultiplier, handValue } from '../src/games.js';
+import { hashSeed, crashPointFromSeed, minePositionsFromSeed, newServerSeed } from '../src/rng.js';
+import { ITEMS } from '../src/catalog.js';
+
+let app: any, db: any;
+let seq = 0;
+const user = () => ({ 'x-dev-user': `test-${++seq}` });
+async function post(url: string, payload: any, headers: any, key?: string) {
+  const res = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': key ?? `k-${Math.random()}` }, payload });
+  return { status: res.statusCode, body: JSON.parse(res.body) };
+}
+async function get(url: string, headers: any) {
+  const res = await app.inject({ method: 'GET', url, headers });
+  return { status: res.statusCode, body: JSON.parse(res.body) };
+}
+async function readyUser() {
+  const h = user();
+  await post('/api/settings', { ageConfirmed: true }, h);
+  return h;
+}
+
+beforeAll(async () => { ({ app, db } = await buildApp({ dbPath: ':memory:' })); });
+afterAll(async () => { await app.close(); db.close(); });
+
+describe('auth', () => {
+  it('validates Telegram initData signature', () => {
+    const token = '123456:test-token';
+    const params = new URLSearchParams({
+      auth_date: String(Math.floor(Date.now() / 1000)),
+      user: JSON.stringify({ id: 42, first_name: 'Test' }),
+      query_id: 'abc',
+    });
+    const dcs = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n');
+    const secret = createHmac('sha256', 'WebAppData').update(token).digest();
+    params.set('hash', createHmac('sha256', secret).update(dcs).digest('hex'));
+    expect(validateInitData(params.toString(), token)).toEqual({ id: '42', name: 'Test' });
+    params.set('hash', 'deadbeef'.repeat(8));
+    expect(validateInitData(params.toString(), token)).toBeNull();
+  });
+  it('new user starts with 5000 chips and 3 quests', async () => {
+    const h = user();
+    const me = await get('/api/me', h);
+    expect(me.body.wallet.chips).toBe(5000);
+    expect(me.body.quests).toHaveLength(3);
+    expect(me.body.settings.ageConfirmed).toBe(false);
+  });
+});
+
+describe('ledger & idempotency', () => {
+  it('double request with same idempotency key charges once', async () => {
+    const h = await readyUser();
+    const a = await post('/api/games/coin', { bet: 100, side: 'heads' }, h, 'same-key');
+    const b = await post('/api/games/coin', { bet: 100, side: 'heads' }, h, 'same-key');
+    expect(a.body.roundId).toBe(b.body.roundId);
+    const me = await get('/api/me', h);
+    expect(me.body.wallet.chips).toBe(5000 - 100 + a.body.payout);
+  });
+  it('ledger sums to balance', async () => {
+    const h = await readyUser();
+    await post('/api/games/dice', { bet: 200, target: 50, direction: 'under' }, h);
+    await post('/api/games/plinko', { bet: 100, risk: 'med' }, h);
+    await post('/api/daily-bonus/claim', {}, h);
+    const me = await get('/api/me', h);
+    const row = db.prepare('SELECT COALESCE(SUM(amount),0) s FROM transactions WHERE user_id=? AND currency=?').get(me.body.user.id, 'chips');
+    expect(row.s).toBe(me.body.wallet.chips);
+  });
+  it('rejects bets without age confirmation, below min, above max, insufficient funds', async () => {
+    const h = user();
+    expect((await post('/api/games/coin', { bet: 100, side: 'heads' }, h)).status).toBe(403);
+    const h2 = await readyUser();
+    expect((await post('/api/games/coin', { bet: 5, side: 'heads' }, h2)).status).toBe(400);
+    expect((await post('/api/games/coin', { bet: 99999, side: 'heads' }, h2)).status).toBe(400);
+    expect((await post('/api/games/coin', { bet: 2000, side: 'heads' }, h2)).status).toBe(403); // high bet needs level 3
+    const h3 = await readyUser();
+    await post('/api/shop/buy', { itemId: 'cloth_hoodie' }, h3); // 2500
+    await post('/api/shop/buy', { itemId: 'glass_aviator' }, h3); // 1500 -> 1000 left
+    expect((await post('/api/games/roulette', { bets: [{ type: 'red', amount: 1000 }, { type: 'black', amount: 1000 }] }, h3)).status).toBe(400);
+  });
+  it('pause mode blocks games', async () => {
+    const h = await readyUser();
+    await post('/api/settings', { pauseHours: 24 }, h);
+    expect((await post('/api/games/coin', { bet: 100, side: 'heads' }, h)).status).toBe(403);
+  });
+});
+
+describe('game math', () => {
+  it('roulette payouts', () => {
+    expect(roulettePayout([{ type: 'straight', value: 7, amount: 10 }], 7)).toBe(360);
+    expect(roulettePayout([{ type: 'red', amount: 10 }], 7)).toBe(20);
+    expect(roulettePayout([{ type: 'red', amount: 10 }], 0)).toBe(0);
+    expect(roulettePayout([{ type: 'dozen', value: 2, amount: 10 }], 13)).toBe(30);
+    expect(roulettePayout([{ type: 'column', value: 1, amount: 10 }], 34)).toBe(30);
+  });
+  it('slots and plinko exact RTP in 95-98%', () => {
+    for (const m of SLOT_MACHINES) {
+      const rtp = slotsExactRtp(m);
+      expect(rtp).toBeGreaterThan(0.95); expect(rtp).toBeLessThan(0.98);
+    }
+    for (const t of Object.values(PLINKO_TABLES)) {
+      const rtp = plinkoExactRtp(t);
+      expect(rtp).toBeGreaterThan(0.95); expect(rtp).toBeLessThan(0.98);
+    }
+  });
+  it('mines multiplier is fair x0.97', () => {
+    // P(survive 1 cell with 3 mines) = 22/25, fair mult = 25/22
+    expect(minesMultiplier(3, 1)).toBe(Math.floor(25 / 22 * 0.97 * 100) / 100);
+    expect(minesMultiplier(24, 1)).toBe(24.25);
+  });
+  it('blackjack hand values', () => {
+    expect(handValue([{ rank: 'A', suit: '♠' }, { rank: 'K', suit: '♠' }]).total).toBe(21);
+    expect(handValue([{ rank: 'A', suit: '♠' }, { rank: 'A', suit: '♥' }, { rank: '9', suit: '♠' }]).total).toBe(21);
+    expect(handValue([{ rank: 'A', suit: '♠' }, { rank: '6', suit: '♠' }])).toEqual({ total: 17, soft: true });
+  });
+});
+
+describe('provably fair', () => {
+  it('crash and mines derive deterministically from seeds', () => {
+    const seed = newServerSeed();
+    expect(crashPointFromSeed(seed, 'client', 1)).toBe(crashPointFromSeed(seed, 'client', 1));
+    expect(crashPointFromSeed(seed, 'client', 1)).toBeGreaterThanOrEqual(1);
+    const pos = minePositionsFromSeed(seed, 'client', 1, 5);
+    expect(pos).toHaveLength(5);
+    expect(new Set(pos).size).toBe(5);
+    expect(hashSeed(seed)).toHaveLength(64);
+  });
+  it('verify endpoint reproduces round outcome', async () => {
+    const h = await readyUser();
+    const start = await post('/api/games/mines/start', { bet: 100, mines: 3 }, h);
+    expect(start.body.serverSeedHash).toHaveLength(64);
+    expect(start.body.minePositions).toBeUndefined(); // hidden before finish
+    const cash = await post('/api/games/mines/reveal', { roundId: start.body.roundId, cell: 0 }, h);
+    const finished = cash.body.finished ? cash : await post('/api/games/mines/cashout', { roundId: start.body.roundId }, h);
+    expect(finished.body.serverSeed).toBeTruthy();
+    const verify = await post('/api/fair/verify', {
+      game: 'mines', serverSeed: finished.body.serverSeed, clientSeed: finished.body.clientSeed,
+      nonce: finished.body.nonce, mines: 3,
+    }, h);
+    expect(verify.body.hash).toBe(start.body.serverSeedHash);
+    expect(verify.body.minePositions).toEqual(finished.body.minePositions);
+  });
+});
+
+describe('full rounds', () => {
+  it('blackjack round completes and settles', async () => {
+    const h = await readyUser();
+    const start = await post('/api/games/blackjack/start', { bet: 100 }, h);
+    expect(start.status).toBe(200);
+    let state = start.body;
+    if (!state.finished) {
+      expect(state.dealer[1].rank).toBe('?'); // hole card hidden
+      const r = await post('/api/games/blackjack/action', { roundId: state.roundId, action: 'stand' }, h);
+      state = r.body;
+    }
+    expect(state.finished).toBe(true);
+    expect(state.payout).toBeGreaterThanOrEqual(0);
+    const me = await get('/api/me', h);
+    expect(me.body.wallet.chips).toBe(5000 - 100 + state.payout);
+  });
+  it('crash cashout settles with revealed seed', async () => {
+    const h = await readyUser();
+    const start = await post('/api/games/crash/start', { bet: 100, autoCashout: 1.5 }, h);
+    expect(start.body.bots.every((b: any) => b.isBot && b.name.includes('бот'))).toBe(true);
+    const out = await post('/api/games/crash/cashout', { roundId: start.body.roundId }, h);
+    expect(out.body.finished).toBe(true);
+    expect(out.body.serverSeed).toBeTruthy();
+    expect(hashSeed(out.body.serverSeed)).toBe(start.body.serverSeedHash);
+  });
+  it('all instant games settle', async () => {
+    const h = await readyUser();
+    for (const [url, payload] of [
+      ['/api/games/roulette', { bets: [{ type: 'red', amount: 50 }] }],
+      ['/api/games/slots', { bet: 50, machineId: 'emerald' }],
+      ['/api/games/dice', { bet: 50, target: 30, direction: 'over' }],
+      ['/api/games/coin', { bet: 50, side: 'tails' }],
+      ['/api/games/plinko', { bet: 50, risk: 'high' }],
+    ] as const) {
+      const r = await post(url, payload, h);
+      expect(r.status, url).toBe(200);
+      expect(r.body.payout).toBeGreaterThanOrEqual(0);
+    }
+  });
+});
+
+describe('economy & shop', () => {
+  it('catalog has at least 40 items', () => { expect(ITEMS.length).toBeGreaterThanOrEqual(40); });
+  it('daily bonus once per day', async () => {
+    const h = await readyUser();
+    const a = await post('/api/daily-bonus/claim', {}, h);
+    expect(a.body.reward).toBe(1000);
+    expect((await post('/api/daily-bonus/claim', {}, h)).status).toBe(409);
+  });
+  it('buy and equip item; cannot buy twice or above level', async () => {
+    const h = await readyUser();
+    expect((await post('/api/shop/buy', { itemId: 'hat_crown' }, h)).status).toBe(403); // level 7
+    const buy = await post('/api/shop/buy', { itemId: 'glass_aviator' }, h);
+    expect(buy.status).toBe(200);
+    expect((await post('/api/shop/buy', { itemId: 'glass_aviator' }, h)).status).toBe(409);
+    await post('/api/shop/equip', { itemId: 'glass_aviator' }, h);
+    const me = await get('/api/me', h);
+    expect(me.body.equipped.glasses).toBe('glass_aviator');
+    expect(me.body.wallet.chips).toBe(5000 - 1500);
+  });
+  it('leaderboard is by level and multiplier, not balance', async () => {
+    const h = await readyUser();
+    const lb = await get('/api/leaderboard', h);
+    expect(lb.body.byLevel.length).toBeGreaterThan(0);
+    expect(lb.body.byLevel[0]).not.toHaveProperty('chips');
+  });
+});

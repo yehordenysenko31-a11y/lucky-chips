@@ -1,0 +1,83 @@
+{
+  "roundsPerGame": 100000,
+  "date": "2026-12-16T23:56:00.917Z",
+  "results": {
+    "blackjack": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 97730,
+      "rtp": 97.73,
+      "strategy": "basic hit/stand decisions, no double/split (optimal play returns more)"
+    },
+    "roulette": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 97682,
+      "rtp": 97.68,
+      "strategy": "red"
+    },
+    "slots:golden": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 97291,
+      "rtp": 97.29,
+      "strategy": "exact RTP 96.80%"
+    },
+    "slots:emerald": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 97879,
+      "rtp": 97.88,
+      "strategy": "exact RTP 96.79%"
+    },
+    "mines": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96669,
+      "rtp": 96.67,
+      "strategy": "3 mines, cash out after 5 cells at x1.95"
+    },
+    "crash": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 95786,
+      "rtp": 95.79,
+      "strategy": "auto-cashout x2.00"
+    },
+    "dice": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96907,
+      "rtp": 96.91,
+      "strategy": "under 50"
+    },
+    "coin": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96965,
+      "rtp": 96.97,
+      "strategy": "heads"
+    },
+    "plinko:low": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96771,
+      "rtp": 96.77,
+      "strategy": "exact RTP 96.63%"
+    },
+    "plinko:med": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96574,
+      "rtp": 96.57,
+      "strategy": "exact RTP 96.38%"
+    },
+    "plinko:high": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 95441,
+      "rtp": 95.44,
+      "strategy": "exact RTP 96.40%"
+    }
+  }
+}

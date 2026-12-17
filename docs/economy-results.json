@@ -1,0 +1,40 @@
+{
+  "playersPerStyle": 2000,
+  "days": 30,
+  "date": "2026-12-16T23:56:02.822Z",
+  "summary": {
+    "casual": {
+      "medianBalanceDay30": 38176,
+      "p10": 23194,
+      "p90": 60686,
+      "avgRescuesPerPlayer": 0,
+      "avgInflowPerPlayer": 51328,
+      "avgShopSpendPerPlayer": 14058,
+      "avgVipSpendPerPlayer": 0,
+      "avgWageredPerPlayer": 69557,
+      "avgHouseEdgeLossPerPlayer": 2087
+    },
+    "regular": {
+      "medianBalanceDay30": 28198,
+      "p10": 10834,
+      "p90": 57632,
+      "avgRescuesPerPlayer": 0,
+      "avgInflowPerPlayer": 115282,
+      "avgShopSpendPerPlayer": 19019,
+      "avgVipSpendPerPlayer": 51053,
+      "avgWageredPerPlayer": 606784,
+      "avgHouseEdgeLossPerPlayer": 18204
+    },
+    "highroller": {
+      "medianBalanceDay30": 11522,
+      "p10": 6167,
+      "p90": 24371,
+      "avgRescuesPerPlayer": 0,
+      "avgInflowPerPlayer": 135823,
+      "avgShopSpendPerPlayer": 33029,
+      "avgVipSpendPerPlayer": 46500,
+      "avgWageredPerPlayer": 1526573,
+      "avgHouseEdgeLossPerPlayer": 45797
+    }
+  }
+}

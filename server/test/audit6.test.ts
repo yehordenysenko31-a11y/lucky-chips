@@ -319,19 +319,46 @@ describe('audit6: idempotency and races', () => {
 });
 
 describe('audit6: bonuses, rescue, quests, levels, achievements', () => {
-  it('bonus cycle 1000->5000, day7 pearls, then restarts; always claimable', async () => {
+  it('bonus once per day: cycle 1000->5000, day7 pearls, day8 restarts, race pays once, miss resets streak', async () => {
     const h = await ready();
-    const rewards: number[] = [];
+    const uid = await uidOf(h);
+    const dayStr = (off: number) => new Date(Date.now() + off * 86400000).toISOString().slice(0, 10);
+    const simulateNextDay = () => {
+      db.prepare('UPDATE daily_bonus SET last_claim_day=? WHERE user_id=?').run(dayStr(-1), uid);
+      db.prepare('DELETE FROM daily_bonus_claims WHERE user_id=? AND day=?').run(uid, dayStr(0));
+    };
+    // race with DIFFERENT idempotency keys: exactly one claim lands
+    const balBefore = await chipsOf(h);
+    const [a, b] = await Promise.all([post('/api/daily-bonus/claim', {}, h), post('/api/daily-bonus/claim', {}, h)]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await chipsOf(h)).toBe(balBefore + 1000);
+    const rewards = [1000];
     let pearls7 = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 1; i < 8; i++) {
+      simulateNextDay();
       const r = await post('/api/daily-bonus/claim', {}, h);
       expect(r.status).toBe(200);
-      expect(r.body.canClaim).toBe(true);
+      expect(r.body.canClaim).toBe(false);
+      expect(r.body.cycleDay).toBe((i % 7) + 1); // day 8 = cycle day 1 again
       rewards.push(r.body.reward);
       if (i === 6) pearls7 = r.body.pearls;
+      expect((await post('/api/daily-bonus/claim', {}, h)).status).toBe(409);
     }
     expect(rewards).toEqual([1000, 1500, 2000, 2500, 3000, 4000, 5000, 1000]);
     expect(pearls7).toBe(5);
+    // missing a day resets the streak to cycle day 1
+    db.prepare('UPDATE daily_bonus SET last_claim_day=? WHERE user_id=?').run(dayStr(-3), uid);
+    db.prepare('DELETE FROM daily_bonus_claims WHERE user_id=? AND day=?').run(uid, dayStr(0));
+    const me = await get('/api/me', h);
+    expect(me.body.dailyBonus.canClaim).toBe(true);
+    expect(me.body.dailyBonus.streak).toBe(0);
+    expect(me.body.dailyBonus.nextReward).toBe(1000);
+    expect(me.body.dailyBonus.nextClaimInSeconds).toBe(0);
+    const r = await post('/api/daily-bonus/claim', {}, h);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ reward: 1000, streak: 1, cycleDay: 1, pearls: 0 });
+    // ledger still reconciles after all bonus claims
+    expect(verifyLedger(db)).toEqual([]);
   });
   it('rescue: balance condition + 6h cooldown, race with different keys pays once', async () => {
     const h = await ready();

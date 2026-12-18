@@ -248,10 +248,12 @@ export default function App() {
           exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
           {tab === 'games' && !game && (
             <div>
-              {/* 5.0: ежедневный бонус доступен всегда, баннер не прячем */}
+              {/* бонус раз в день: баннер показывает состояние с сервера */}
               <button className="card" style={{ width: '100%', textAlign: 'left', marginTop: 10, borderColor: 'rgba(212,175,55,.55)' }}
                 onClick={() => { setTab('activities'); setActivityView('quests'); }}>
-                🎁 Ежедневный бонус: +{fmt(me.dailyBonus.nextReward)} фишек — забрать ›
+                {me.dailyBonus?.canClaim === false
+                  ? `🎁 Ежедневный бонус уже получен сегодня · серия ${me.dailyBonus?.streak ?? 0} дн. ›`
+                  : `🎁 Ежедневный бонус: +${fmt(me.dailyBonus?.nextReward ?? me.dailyBonus?.reward ?? 0)} фишек — забрать ›`}
                 {rewardsReady > 0 && <span className="muted"> · наград за уровни готово: {rewardsReady}</span>}
                 {me.rescue.available && <span className="muted"> · доступна помощь казино</span>}
               </button>

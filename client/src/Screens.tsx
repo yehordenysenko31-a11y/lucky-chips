@@ -230,7 +230,35 @@ export function Shop({ ctx, items }: { ctx: Ctx; items: Item[] }) {
 // ---------------- Quests ----------------
 export function Quests({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
   const me = ctx.me;
+  // Бонус раз в день: читаем поля защитно (имена могут отличаться),
+  // старый сервер с canClaim=true всегда UI не ломает.
+  const bonus = me.dailyBonus ?? {};
+  const bonusCanClaim = bonus.canClaim !== false && bonus.available !== false;
+  const bonusStreak = Number(bonus.streak ?? bonus.streakDays ?? bonus.day ?? 0) || 0;
+  const bonusNextReward = Number(bonus.nextReward ?? bonus.reward ?? bonus.amount ?? 0) || 0;
+  const nextAtRaw = bonus.nextClaimAt ?? bonus.nextAt ?? bonus.availableAt ?? bonus.claimAt;
+  const nextAtMs = nextAtRaw != null
+    ? (typeof nextAtRaw === 'number' ? (nextAtRaw < 1e12 ? nextAtRaw * 1000 : nextAtRaw) : Date.parse(String(nextAtRaw)))
+    : NaN;
+  const secondsLeftRaw = Number(bonus.secondsUntilNext ?? bonus.secondsLeft ?? bonus.cooldownSeconds ?? bonus.retryAfterSeconds);
+  const bonusSecondsLeft = bonusCanClaim ? 0
+    : Number.isFinite(nextAtMs) ? Math.max(0, Math.ceil((nextAtMs - nowTick) / 1000))
+    : Number.isFinite(secondsLeftRaw) ? Math.max(0, Math.ceil(secondsLeftRaw)) : 0;
+  const bonusCountdown = bonusSecondsLeft > 0
+    ? `${Math.floor(bonusSecondsLeft / 3600)}:${String(Math.floor((bonusSecondsLeft % 3600) / 60)).padStart(2, '0')}:${String(bonusSecondsLeft % 60).padStart(2, '0')}`
+    : '';
+  useEffect(() => {
+    if (!bonusCanClaim && bonusSecondsLeft === 0 && (Number.isFinite(nextAtMs) || Number.isFinite(secondsLeftRaw))) {
+      void ctx.refresh();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bonusCanClaim, bonusSecondsLeft === 0]);
   const daily = me.quests.filter((q: any) => q.period !== 'weekly');
   const weekly = me.quests.filter((q: any) => q.period === 'weekly');
   const claimBonus = async () => {
@@ -276,20 +304,23 @@ export function Quests({ ctx }: { ctx: Ctx }) {
         <div style={{ fontSize: 34 }}>🎁</div>
         <h2 style={{ margin: '4px 0' }}>Ежедневный бонус</h2>
         <div className="muted">
-          Бонус доступен всегда — забирайте в любой момент, без ожидания. Серия: {me.dailyBonus.streak} дн. ·
+          Бонус можно забрать один раз в день. Серия: {bonusStreak} дн. ·
           награда растёт по циклу 1 000 → 5 000 фишек за 7 дней, в 7-й день ещё +5 💎, затем цикл начинается заново.
+          {!bonusCanClaim && bonusCountdown ? ` Следующий бонус через ${bonusCountdown}.` : ''}
         </div>
         <div style={{ display: 'flex', gap: 5, margin: '10px 0' }}>
           {ctx.config.dailyBonus.map((v: number, i: number) => (
             <div key={i} style={{
               flex: 1, textAlign: 'center', padding: '7px 0', borderRadius: 10, fontSize: 11.5, fontWeight: 800,
-              background: i < me.dailyBonus.streak ? 'rgba(46,230,168,.25)' : 'rgba(255,255,255,.06)',
+              background: i < bonusStreak % 7 || (bonusStreak > 0 && bonusStreak % 7 === 0 && !bonusCanClaim) ? 'rgba(46,230,168,.25)' : 'rgba(255,255,255,.06)',
               border: '1px solid rgba(212,175,55,.3)',
             }}>{fmt(v)}</div>
           ))}
         </div>
-        <button className="btn btn-gold" disabled={busy} onClick={claimBonus}>
-          {busy ? 'Начисляем…' : `Забрать +${fmt(me.dailyBonus.nextReward)} фишек`}
+        <button className="btn btn-gold" disabled={busy || !bonusCanClaim} onClick={claimBonus}>
+          {busy ? 'Начисляем…'
+            : !bonusCanClaim ? `Уже получен сегодня${bonusCountdown ? ` · следующий через ${bonusCountdown}` : ''}`
+            : `Забрать +${fmt(bonusNextReward)} фишек`}
         </button>
         {me.rescue.available && (
           <button className="btn btn-emerald" style={{ marginTop: 10 }} disabled={busy} onClick={async () => {

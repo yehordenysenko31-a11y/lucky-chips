@@ -271,6 +271,34 @@ function seed(db: DB) {
   const acols = db.prepare(`PRAGMA table_info(activity)`).all() as any[];
   if (!acols.some(c => c.name === 'active_ms')) db.exec('ALTER TABLE activity ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0');
   db.exec('UPDATE activity SET active_ms=active_seconds*1000 WHERE active_ms<active_seconds*1000');
+  // 6.1: daily bonus is once per calendar day (UTC) again. One row per
+  // (user, day) makes a second claim that day impossible even under races
+  // with different idempotency keys. Backfill from last_claim_day so a user
+  // who already claimed today under the old always-available rules cannot
+  // claim again today (last_claim_day was written on every old claim).
+  db.exec(`CREATE TABLE IF NOT EXISTS daily_bonus_claims(
+    user_id INTEGER NOT NULL, day TEXT NOT NULL, cycle_day INTEGER NOT NULL,
+    reward INTEGER NOT NULL, pearls INTEGER NOT NULL DEFAULT 0, claimed_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, day))`);
+  db.exec(`INSERT OR IGNORE INTO daily_bonus_claims(user_id,day,cycle_day,reward,pearls,claimed_at)
+    SELECT user_id, last_claim_day, ((streak-1)%7)+1, 0, 0, 0
+    FROM daily_bonus WHERE last_claim_day IS NOT NULL AND streak>0`);
+  // 6.1 scratch: prize symbols 💎/⭐ collided with the pearls/XP cell icons
+  // the client renders, so 3 pearls cells looked like a 💎 prize paying +0.
+  // Prize symbols are now 💠/🌟; rename them on existing tickets too.
+  const legacyScratch = db.prepare(
+    `SELECT id,cells FROM scratch_tickets WHERE cells LIKE '%💎%' OR cells LIKE '%⭐%'`).all() as any[];
+  for (const r of legacyScratch) {
+    try {
+      const cells = JSON.parse(r.cells);
+      let changed = false;
+      for (const c of cells) {
+        if (c?.type === 'symbol' && c.value === '💎') { c.value = '💠'; changed = true; }
+        if (c?.type === 'symbol' && c.value === '⭐') { c.value = '🌟'; changed = true; }
+      }
+      if (changed) db.prepare('UPDATE scratch_tickets SET cells=? WHERE id=?').run(JSON.stringify(cells), r.id);
+    } catch { /* leave malformed legacy rows untouched */ }
+  }
   // 4.0: crash removed — refund any unfinished crash rounds exactly once
   const crashActive = db.prepare(`SELECT id,user_id,bet FROM game_rounds WHERE game='crash' AND status='active'`).all() as any[];
   for (const r of crashActive) {
@@ -337,6 +365,38 @@ export function idempotent<T>(db: DB, userId: number, key: string | undefined, f
 
 export const today = () => new Date().toISOString().slice(0, 10);
 export const dayOffset = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+
+/** Daily bonus state (6.1): one claim per calendar day by server UTC time.
+ *  `streak` is consecutive days claimed (0 when the streak has lapsed);
+ *  `cycleDay`/`nextCycleDay` is the cycle position of the NEXT claim
+ *  (tomorrow's, when today is already claimed), `claimedCycleDay` is
+ *  today's position or null. After cycle day 7 the cycle restarts at 1. */
+export function dailyBonusState(db: DB, userId: number, now = new Date()) {
+  const row = (db.prepare('SELECT * FROM daily_bonus WHERE user_id=?').get(userId) as any)
+    ?? { last_claim_day: null, streak: 0 };
+  const todayStr = now.toISOString().slice(0, 10);
+  const yesterdayStr = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+  const last: string | null = row.last_claim_day ?? null;
+  const claimedToday = last === todayStr;
+  const streakAlive = claimedToday || last === yesterdayStr;
+  const streak = streakAlive ? row.streak : 0;
+  const nextStreak = streakAlive ? row.streak + 1 : 1;
+  const cycleDay = ((nextStreak - 1) % 7) + 1;
+  const nextMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  return {
+    canClaim: !claimedToday,
+    streak,
+    cycleDay,
+    nextCycleDay: cycleDay,
+    claimedCycleDay: claimedToday ? ((row.streak - 1) % 7) + 1 : null,
+    nextReward: CONFIG.dailyBonus[cycleDay - 1],
+    nextPearls: cycleDay === 7 ? CONFIG.dailyBonusDay7Pearls : 0,
+    lastClaimDay: last,
+    nextClaimAt: claimedToday ? new Date(nextMidnight).toISOString() : now.toISOString(),
+    nextClaimInSeconds: claimedToday ? Math.max(0, Math.ceil((nextMidnight - now.getTime()) / 1000)) : 0,
+    rewards: CONFIG.dailyBonus,
+  };
+}
 
 /** Deterministic 3 daily quests per user per day. */
 export function ensureDailyQuests(db: DB, userId: number) {

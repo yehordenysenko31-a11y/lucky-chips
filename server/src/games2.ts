@@ -161,11 +161,14 @@ export interface ScratchTicket {
 // Shared shape, EV = 0.94 of price:
 // .07+.12+.16+.135+.125+.12+.125+.10 = 0.955 -> trimmed below per ticket.
 function tiers(topMult: number, topProb: number, doubleTop = false): ScratchTier[] {
+  // Prize symbols must never collide with the icons the client renders for
+  // filler cells (💎 = pearls, ⭐ = XP): three pearls cells used to look
+  // like a 💎 prize triple that paid +0 chips (live-test bug, 6.1).
   const t: ScratchTier[] = [
     { prob: 0.14, mult: 0.5, symbol: '🍀' },
-    { prob: 0.13, mult: 1, symbol: '⭐' },
+    { prob: 0.13, mult: 1, symbol: '🌟' },
     { prob: 0.09, mult: 2, symbol: '🔔' },
-    { prob: 0.045, mult: 3, symbol: '💎' },
+    { prob: 0.045, mult: 3, symbol: '💠' },
     { prob: 0.025, mult: 5, symbol: '👑' },
     { prob: 0.012, mult: 10, symbol: '🏆' },
     { prob: 0.005, mult: 25, symbol: '🚀' },

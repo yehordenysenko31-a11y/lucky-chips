@@ -71,6 +71,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   const [tableTheme, setTableTheme] = useState('emerald');
   const [message, setMessage] = useState('');
   const playingSteps = useRef(false);
+  const busyRef = useRef(false); // синхронная защита от двойного клика
 
   useEffect(() => {
     api.get('/api/games/poker/active').then(r => {
@@ -82,60 +83,68 @@ export function Poker({ ctx }: { ctx: Ctx }) {
 
   const playSteps = async (steps: any[], finalTable: any) => {
     playingSteps.current = true;
-    for (const step of steps) {
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
       setTable(step.table);
-      if (step.player !== 0) {
+      const last = i === steps.length - 1;
+      if (step.player !== 0 && !last) {
         audio.chip();
         await wait(750 + Math.random() * 1200);
-      } else {
-        await wait(260);
       }
+      // ход игрока и последний шаг — без паузы: кнопки активны сразу
     }
     setTable(finalTable);
     playingSteps.current = false;
   };
 
   const start = async () => {
-    if (busy) return;
+    if (busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setMessage('');
     try {
       const r = await api.post('/api/games/poker/start', { botCount, difficulty, smallBlind, buyIn, minBuyIn: smallBlind * 20, maxBuyIn: smallBlind * 200, botNames: botProfiles.slice(0, botCount).map((b: any) => b.name) });
       setSession(r);
       audio.shuffle();
       await playSteps(r.steps ?? [], r.table);
-      await ctx.refresh();
+      busyRef.current = false; setBusy(false); // ход игрока — кнопки сразу активны
+      void ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const act = async (action: any) => {
-    if (!session || busy) return;
+    if (!session || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     audio.chip(); haptic('light');
     try {
       const r = await api.post('/api/games/poker/action', { sessionId: session.sessionId, action });
       setSession(r);
       await playSteps(r.steps ?? [], r.table);
-      await ctx.refresh();
+      busyRef.current = false; setBusy(false); // ход игрока — кнопки сразу активны
+      void ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const next = async () => {
-    if (busy || !session) return;
+    if (busy || busyRef.current || !session) return;
+    busyRef.current = true;
     setBusy(true); setMessage('');
     try {
       const r = await api.post('/api/games/poker/next', { sessionId: session.sessionId });
       setSession(r);
       audio.shuffle();
       await playSteps(r.steps ?? [], r.table);
-      await ctx.refresh();
+      busyRef.current = false; setBusy(false); // ход игрока — кнопки сразу активны
+      void ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const leave = async () => {
-    if (busy || !session) return;
+    if (busy || busyRef.current || !session) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const r = await api.post('/api/games/poker/leave', { sessionId: session.sessionId });
@@ -144,7 +153,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
       audio.chipStack();
       await ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const legal = table?.legalActions;
@@ -375,7 +384,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                   const r = await api.post('/api/games/poker/rebuy', { sessionId: session.sessionId, amount: buyIn });
                   setSession(r); setTable(r.table); await ctx.refresh();
                 } catch (e: any) { ctx.toast(e.message); }
-                finally { setBusy(false); }
+                finally { busyRef.current = false; setBusy(false); }
               }}>
               Докупить {fmt(buyIn)} фишек
             </button>

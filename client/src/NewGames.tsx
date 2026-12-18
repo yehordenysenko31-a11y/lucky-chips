@@ -72,7 +72,7 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
       const src = snap?.roundId === entry.roundId ? snap : entry.view;
       if (!src) return;
       setRoundId(entry.roundId); setCard(src.card); setHistory(src.history ?? []);
-      setStreak(src.streak ?? 0); setPayout(src.payout ?? 0); setOdds(src.odds ?? null);
+      setStreak(src.streak ?? 0); setPayout(src.payout ?? 0); setOdds(src.odds?.probHigher || src.odds?.probLower ? src.odds : oddsFrom(src, src.card, src.history));
       if (src.bet) setBet(src.bet);
     }).catch(() => {});
   }, []);
@@ -80,14 +80,38 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
     roundId, card, history, streak, payout, odds, bet, ...patch,
   });
 
+  // Сервер отдаёт вероятности как higher/lower (не probHigher/probLower!) —
+  // из-за этого шанс показывался 0.0%. Читаем оба варианта, а если шансов
+  // нет вовсе — считаем из истории карт по серверным правилам (колода 52,
+  // равенство проигрывает, множитель = 0.97 / p).
+  const oddsFrom = (r: any, fallbackCard?: HiloCard | null, fallbackHistory?: HiloCard[]) => {
+    const cur = r?.card ?? fallbackCard ?? card;
+    const hist: HiloCard[] = Array.isArray(r?.history) && r.history.length ? r.history
+      : fallbackHistory?.length ? fallbackHistory : cur ? [cur] : [];
+    let probHigher = Number(r?.probHigher ?? r?.higher);
+    let probLower = Number(r?.probLower ?? r?.lower);
+    if ((!Number.isFinite(probHigher) || !Number.isFinite(probLower)) && cur) {
+      const seen = new Map<number, number>();
+      hist.forEach(c => seen.set(c.rank, (seen.get(c.rank) ?? 0) + 1));
+      const remaining = Math.max(1, 52 - hist.length);
+      let hi = 0, lo = 0;
+      for (let rank = 2; rank <= 14; rank++) {
+        const left = 4 - (seen.get(rank) ?? 0);
+        if (rank > cur.rank) hi += left; else if (rank < cur.rank) lo += left;
+      }
+      probHigher = hi / remaining; probLower = lo / remaining;
+    }
+    const mult = (p: number) => (p > 0 ? Math.round((0.97 / p) * 10000) / 10000 : 0);
+    return {
+      multHigher: Number(r?.multHigher) || mult(probHigher),
+      multLower: Number(r?.multLower) || mult(probLower),
+      probHigher: Number.isFinite(probHigher) ? probHigher : 0,
+      probLower: Number.isFinite(probLower) ? probLower : 0,
+    };
+  };
   const applyOdds = (r: any) => {
-    if (r && (r.multHigher !== undefined || r.multLower !== undefined)) {
-      setOdds({
-        multHigher: Number(r.multHigher) || 0,
-        multLower: Number(r.multLower) || 0,
-        probHigher: Number(r.probHigher) || 0,
-        probLower: Number(r.probLower) || 0,
-      });
+    if (r && (r.multHigher !== undefined || r.multLower !== undefined || r.higher !== undefined || r.lower !== undefined)) {
+      setOdds(oddsFrom(r));
     }
   };
 
@@ -101,7 +125,7 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
     busyRef.current = false;
     setBusy(false);
     if (!r) return;
-    roundSnapshot.save('hilo', { roundId: r.roundId, card: r.card, history: r.card ? [r.card] : [], streak: Number(r.streak) || 0, payout: Number(r.payout) || bet, bet, odds: { multHigher: Number(r.multHigher) || 0, multLower: Number(r.multLower) || 0, probHigher: Number(r.probHigher) || 0, probLower: Number(r.probLower) || 0 } });
+    roundSnapshot.save('hilo', { roundId: r.roundId, card: r.card, history: r.card ? [r.card] : [], streak: Number(r.streak) || 0, payout: Number(r.payout) || bet, bet, odds: oddsFrom(r) });
     setRoundId(r.roundId);
     setCard(r.card);
     setHistory(r.card ? [r.card] : []);
@@ -142,7 +166,7 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
     } else {
       setPayout(Number(r.payout) || 0);
       applyOdds(r);
-      saveSnap({ card: r.card, history: Array.isArray(r.history) && r.history.length ? r.history : [...history, r.card], streak: Number(r.streak) || 0, payout: Number(r.payout) || 0, odds: { multHigher: Number(r.multHigher) || 0, multLower: Number(r.multLower) || 0, probHigher: Number(r.probHigher) || 0, probLower: Number(r.probLower) || 0 } });
+      saveSnap({ card: r.card, history: Array.isArray(r.history) && r.history.length ? r.history : [...history, r.card], streak: Number(r.streak) || 0, payout: Number(r.payout) || 0, odds: oddsFrom(r) });
       setBanner({ kind: 'win', text: `Верно! Серия ${Number(r.streak) || 0} · можно забрать ${fmt(Number(r.payout) || 0)}` });
       audio.safe();
       haptic('success');
@@ -317,7 +341,11 @@ export function Keno({ ctx }: { ctx: Ctx }) {
     setLastTicket([...picks]);
     const r = await call(ctx, () => api.post('/api/games/keno', { bet, picks, risk }));
     if (!r) { playRef.current = false; setBusy(false); return; }
-    const drawn: number[] = Array.isArray(r.drawn) ? r.drawn.map(Number) : [];
+    // Сервер кладёт тираж в r.result (instantRound), а не в корень ответа —
+    // из-за этого шары «пропадали». Читаем оба места и сохраняем до
+    // следующего раунда / изменения выбора.
+    const src = r.result ?? r;
+    const drawn: number[] = (Array.isArray(src.drawn) ? src.drawn : Array.isArray(r.drawn) ? r.drawn : []).map(Number);
     // лототрон: шары выпадают последовательно, результат уже определён сервером
     drawn.forEach((n, i) => {
       const t = window.setTimeout(() => {
@@ -329,8 +357,9 @@ export function Keno({ ctx }: { ctx: Ctx }) {
     });
     const totalMs = 350 + drawn.length * 420 + 250;
     await wait(totalMs);
-    const matches = Number(r.matches) || 0;
-    const multiplier = Number(r.multiplier) || 0;
+    const matches = Number(src.matches ?? r.matches) || 0;
+    const multiplier = Number(src.multiplier ?? r.multiplier) || 0;
+    setRevealed(drawn); // финальный тираж остаётся на экране и на сетке
     const payout = Number(r.payout) || 0;
     setResult({ matches, multiplier, payout });
     if (payout > bet) { audio.win(payout >= bet * 5); haptic('success'); }

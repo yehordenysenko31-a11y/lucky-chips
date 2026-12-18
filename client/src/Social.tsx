@@ -173,12 +173,22 @@ export function ChatPanel({ ctx, scope, scopeId, botId, botIds, game, compact }:
   const [replyTo, setReplyTo] = useState<any>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const lastId = useRef(0);
+  const typingRef = useRef('');
+  const typingTimer = useRef(0);
+  const clearTyping = useCallback(() => {
+    typingRef.current = '';
+    window.clearTimeout(typingTimer.current);
+    setTyping('');
+  }, []);
+  useEffect(() => () => window.clearTimeout(typingTimer.current), []);
 
   const load = useCallback(async () => {
     try {
       const r = await api.get(`/api/chat?scope=${scope}&scopeId=${encodeURIComponent(scopeId)}&after=${lastId.current}`);
       if (r.reactions) setReactions(r.reactions);
       if (r.messages.length) {
+        // ответ бота уже пришёл — индикатор «печатает…» сразу снимаем
+        if (typingRef.current && r.messages.some((m: any) => String(m.authorName).includes(typingRef.current))) clearTyping();
         lastId.current = Math.max(lastId.current, ...r.messages.map((m: any) => m.id));
         setMessages(prev => {
           const ids = new Set(prev.map(m => m.id));
@@ -203,12 +213,20 @@ export function ChatPanel({ ctx, scope, scopeId, botId, botIds, game, compact }:
     try {
       const r = await api.post('/api/chat', { scope, scopeId, text: v, kind, botId, botIds, game, replyTo: replyTo?.id });
       setReplyTo(null);
-      await load();
       if (r.botMessage) {
-        setTyping(r.botMessage.authorName);
-        window.setTimeout(async () => { setTyping(''); await load(); }, 900 + Math.random() * 1200);
+        // Сначала «печатает…», потом ответ: раньше load() показывал ответ
+        // сразу, а индикатор висел уже после него.
+        const name = String(r.botMessage.authorName).replace(/ · BOT$/, '');
+        typingRef.current = name;
+        setTyping(name);
+        window.clearTimeout(typingTimer.current);
+        typingTimer.current = window.setTimeout(async () => { clearTyping(); await load(); }, 900 + Math.random() * 1200);
+        // страховочный таймаут: индикатор не висит дольше 4 секунд
+        window.setTimeout(clearTyping, 4000);
+      } else {
+        await load();
       }
-    } catch (e: any) { ctx.toast(e.message); }
+    } catch (e: any) { clearTyping(); ctx.toast(e.message); }
   };
 
   return (

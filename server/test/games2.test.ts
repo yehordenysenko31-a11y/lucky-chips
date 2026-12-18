@@ -93,6 +93,35 @@ describe('scratch tickets', () => {
       expect(r.cells).toHaveLength(8);
     }
   });
+  it('displayed symbols match payout exactly; prize symbols never look like pearls/XP cells', () => {
+    for (const t of SCRATCH_TICKETS) {
+      // 💎/⭐ are the client icons for pearls/XP filler cells — a prize
+      // symbol must never reuse them (3 pearls cells looked like a prize)
+      for (const p of t.prizes) expect(['💎', '⭐']).not.toContain(p.symbol);
+      expect(scratchExactRtp(t.id)).toBeCloseTo(0.96, 10);
+      const rng = mulberry(999 + t.price);
+      const prizeSymbols = t.prizes.map(p => p.symbol);
+      for (let i = 0; i < 5000; i++) {
+        const r = generateScratch(t.id, rng);
+        const counts = new Map<string, number>();
+        for (const c of r.cells) {
+          if (c.type === 'symbol') counts.set(String(c.value), (counts.get(String(c.value)) ?? 0) + 1);
+          if (c.type === 'pearls' || c.type === 'xp')
+            expect(prizeSymbols).not.toContain(String(c.value));
+        }
+        const triple = [...counts.entries()].find(([, n]) => n >= 3);
+        if (!triple) {
+          expect(r.payoutChips).toBe(0);
+        } else {
+          expect(triple[1]).toBe(3);
+          const prize = t.prizes.find(p => p.symbol === triple[0]);
+          expect(prize, `${t.id} ${triple[0]}`).toBeTruthy();
+          expect(r.payoutChips).toBe(Math.round(t.price * prize!.mult));
+        }
+        expect(r.payoutPearls).toBe(r.cells.filter(c => c.type === 'pearls').length);
+      }
+    }
+  }, 30000);
   it('simulation 200k per ticket: RTP 90-99%, payout matches 3-of-a-kind', () => {
     for (const t of SCRATCH_TICKETS) {
       const rng = mulberry(12345 + t.price);

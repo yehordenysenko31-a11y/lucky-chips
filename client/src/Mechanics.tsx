@@ -45,7 +45,15 @@ function Reel({ symbols, spinning, win, delay }: { symbols: string[]; spinning: 
   const stripRef = useRef<HTMLDivElement>(null);
   const [strip, setStrip] = useState<string[]>(symbols);
   useEffect(() => {
-    if (!spinning) { setStrip(symbols); return; }
+    if (!spinning) {
+      // ВАЖНО: после спина лента остаётся сдвинутой на -(26)*65px; если просто
+      // заменить символы тремя финальными, колонка уезжает за пределы окна и
+      // выглядит пустой/белой. Сбрасываем transform/transition/filter.
+      const el = stripRef.current;
+      if (el) { el.style.transition = 'none'; el.style.transform = 'translateY(0)'; el.style.filter = 'none'; }
+      setStrip(symbols);
+      return;
+    }
     const pool = ['cherry', 'bell', 'bar', 'diamond', 'seven_gold', 'moon', 'star', 'crown', 'wild', 'scatter', 'horseshoe', 'lemon'];
     const filler = Array.from({ length: 26 }, () => pool[Math.floor(Math.random() * pool.length)]);
     const full = [...filler, symbols[0], symbols[1], symbols[2]];
@@ -57,7 +65,8 @@ function Reel({ symbols, spinning, win, delay }: { symbols: string[]; spinning: 
       el.style.filter = 'blur(2.5px)';
       requestAnimationFrame(() => requestAnimationFrame(() => {
         el.style.transition = `transform ${2.6 + delay}s cubic-bezier(.15,.75,.25,1), filter .5s`;
-        el.style.transform = `translateY(-${(full.length - 3) * 65.33}px)`;
+        const symH = (el.firstElementChild as HTMLElement | null)?.offsetHeight || 65.33;
+        el.style.transform = `translateY(-${(full.length - 3) * symH}px)`;
         window.setTimeout(() => { el.style.filter = 'none'; audio.slotStop(); haptic('light'); }, (2.6 + delay) * 1000 - 120);
       }));
     }
@@ -343,9 +352,11 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
+  // Баланс обновляем СРАЗУ по ответу сервера (и при приземлении), без
+  // искусственной задержки 600 мс — иначе шапка отстаёт от результата.
   const scheduleRefresh = () => {
     window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => { void ctxRef.current.refresh(); }, 600);
+    void ctxRef.current.refresh();
   };
 
   useEffect(() => {
@@ -530,6 +541,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
           ball.result = r;
           ball.pending = false;
           setSession(s => ({ ...s, launched: s.launched + 1, wagered: s.wagered + bet }));
+          void ctxRef.current.refresh(); // баланс сразу по ответу сервера
         })
         .catch((e: any) => {
           // запрос упал: шар убираем без результата, выплату не выдумываем
@@ -708,6 +720,15 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
     <GameShell ctx={ctx} title="Кости" rtp={95}>
       <div className="card felt mech-dice-stage">
         <div className="mech-dice-scene">
+          {/* 2D-подложка: если 3D-куб не отрисовался (flattening в Telegram Web),
+              кость с результатом всё равно видна. Во время броска скрыта. */}
+          <div className="mech-die-flat" style={{ opacity: busy ? 0 : 1 }} aria-hidden={busy}>
+            <div className="mech-die-pips">
+              {Array.from({ length: 9 }, (_, i) => (
+                <span key={i} className={PIPS[result?.roll ?? 5].includes(i) ? 'mech-pip on' : 'mech-pip'} />
+              ))}
+            </div>
+          </div>
           <div className="mech-dice-cam">
           <div className="mech-dice-lift" ref={liftRef}>
             <div className="mech-die" ref={cubeRef}>
@@ -868,6 +889,10 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
     <GameShell ctx={ctx} title="Орёл и решка" rtp={97}>
       <div className="card mech-coin-stage">
         <div className="mech-coin-scene">
+          {/* 2D-подложка монеты на случай, если 3D не отрисовался в Telegram Web */}
+          <div className="mech-coin-flat" style={{ opacity: phase === 'air' || phase === 'edge' ? 0 : 1 }} aria-hidden={phase === 'air' || phase === 'edge'}>
+            <GoldCoin side={landed ?? side} size={150} />
+          </div>
           <div className="mech-coin-lift" ref={liftRef}>
             <div className="mech-coin" ref={coinRef}>
               <div className="mech-coin-face"><GoldCoin side="heads" size={150} /></div>

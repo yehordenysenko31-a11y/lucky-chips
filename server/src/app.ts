@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  openDb, getOrCreateUser, wallet, applyTx, idempotent, ApiError, today, dayOffset,
+  openDb, getOrCreateUser, wallet, applyTx, idempotent, ApiError, today, dayOffset, dailyBonusState,
   questView, userStats, finishRound, createRound, updateRoundState, checkAchievements, achievementMetrics, recordExternalRound, type DB, type UserRow,
 } from './db.js';
 import { CONFIG, levelFromXp, maxBetForLevel } from './config.js';
@@ -85,7 +85,6 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
 
   function mePayload(user: UserRow) {
     const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id) as UserRow;
-    const bonus = db.prepare('SELECT * FROM daily_bonus WHERE user_id=?').get(user.id) as any;
     const w = wallet(db, user.id);
     const s = settings(user.id);
     const equippedRows = db.prepare('SELECT slot,item_id FROM equipped WHERE user_id=?').all(user.id) as any[];
@@ -99,9 +98,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || fresh.language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze' },
       equipped: Object.fromEntries(equippedRows.map(r => [r.slot, r.item_id])),
       inventory,
-      // 5.0: bonus is always claimable (owner requirement, virtual chips);
-      // reward cycles 1000→5000 by claim count, 7th claim also pays pearls.
-      dailyBonus: { canClaim: true, streak: bonus.streak, cycleDay: (bonus.streak % 7) + 1, nextReward: CONFIG.dailyBonus[bonus.streak % 7] },
+      // 6.1: once per calendar day (server UTC), consecutive-day streak,
+      // reward cycles 1000→5000, cycle day 7 also pays pearls.
+      dailyBonus: dailyBonusState(db, user.id),
       rescue: { available: w.chips < CONFIG.limits.minBet && Date.now() - fresh.last_rescue_at > CONFIG.rescueCooldownHours * 3600000, amount: CONFIG.rescueChips },
       quests: questView(db, user.id),
       achievements: ACHIEVEMENTS_V2.map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(achievementMetrics(db, user.id)[a.metric] ?? 0, a.target) })),
@@ -160,26 +159,41 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.get('/api/me', async (req) => mePayload(req.user!));
 
   // ---------- Economy ----------
-  // 5.0: the bonus is available at any moment, with no waiting period or
-  // reservation — explicit owner requirement. Chips/pearls are virtual only
-  // (no purchase, cash-out or transfer), so an always-available bonus cannot
-  // create real-money value. Reward cycles by claim count: 1000→5000,
-  // every 7th claim also pays pearls, then the cycle restarts.
-  // Idempotency of a single request is preserved by idempotent().
+  // 6.1: classic daily bonus — ONE claim per calendar day by server UTC
+  // time (the 5.0 always-available bonus was an infinite farm; owner
+  // reclassified it as a bug). Consecutive days build the streak and walk
+  // the 1000→5000 cycle; cycle day 7 also pays pearls, the next day the
+  // cycle restarts at day 1; missing a day resets the streak to day 1.
+  // Double-claim is impossible even under races with different idempotency
+  // keys: conditional UPDATE + UNIQUE(user_id, day) row, inside the
+  // idempotent() transaction. Same key replays the stored response.
   app.post('/api/daily-bonus/claim', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
+    const day = today();
     const bonus = db.prepare('SELECT * FROM daily_bonus WHERE user_id=?').get(user.id) as any;
-    const cycleDay = (bonus.streak % 7) + 1; // 1..7 position in the reward cycle
+    const already = db.prepare('SELECT day FROM daily_bonus_claims WHERE user_id=? AND day=?').get(user.id, day);
+    if (bonus.last_claim_day === day || already)
+      throw new ApiError(409, 'Ежедневный бонус уже получен сегодня. Следующий — завтра.');
+    const streak = bonus.last_claim_day === dayOffset(-1) ? bonus.streak + 1 : 1;
+    const cycleDay = ((streak - 1) % 7) + 1; // 1..7 position in the reward cycle
     const reward = CONFIG.dailyBonus[cycleDay - 1];
-    const streak = bonus.streak + 1; // total claims; drives the cycle + achievements
-    db.prepare('UPDATE daily_bonus SET last_claim_day=?, streak=? WHERE user_id=?').run(today(), streak, user.id);
-    applyTx(db, user.id, 'chips', reward, 'daily_bonus', `claim:${streak}`);
-    let pearls = 0;
-    if (cycleDay === 7) { pearls = CONFIG.dailyBonusDay7Pearls; applyTx(db, user.id, 'pearls', pearls, 'daily_bonus', 'cycle7'); }
+    const pearls = cycleDay === 7 ? CONFIG.dailyBonusDay7Pearls : 0;
+    const upd = db.prepare(`UPDATE daily_bonus SET last_claim_day=?, streak=?
+      WHERE user_id=? AND (last_claim_day IS NULL OR last_claim_day<>?)`)
+      .run(day, streak, user.id, day);
+    if (upd.changes !== 1) throw new ApiError(409, 'Ежедневный бонус уже получен сегодня. Следующий — завтра.');
+    db.prepare(`INSERT INTO daily_bonus_claims(user_id,day,cycle_day,reward,pearls,claimed_at)
+      VALUES (?,?,?,?,?,?)`).run(user.id, day, cycleDay, reward, pearls, Date.now());
+    applyTx(db, user.id, 'chips', reward, 'daily_bonus', `claim:${day}`);
+    if (pearls) applyTx(db, user.id, 'pearls', pearls, 'daily_bonus', `claim:${day}:cycle7`);
     checkAchievements(db, user.id);
+    const state = dailyBonusState(db, user.id);
     return {
-      reward, pearls, streak, cycleDay, canClaim: true,
-      nextReward: CONFIG.dailyBonus[streak % 7], wallet: wallet(db, user.id),
+      reward, pearls, streak, cycleDay, claimedCycleDay: cycleDay,
+      canClaim: false, nextCycleDay: state.nextCycleDay, nextReward: state.nextReward,
+      nextPearls: state.nextPearls, lastClaimDay: day,
+      nextClaimAt: state.nextClaimAt, nextClaimInSeconds: state.nextClaimInSeconds,
+      wallet: wallet(db, user.id),
     };
   }));
 

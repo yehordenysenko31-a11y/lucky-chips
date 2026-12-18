@@ -1,7 +1,6 @@
 /** Economy simulation: 30 days, 3 play styles, 2000 players each.
- * Inflow: start 5000, bonus cycle 1000->5000 (5.0: claimable any time;
- * simulated conservatively as ONE claim per active day — unlimited claims
- * are an owner-design farm for virtual chips, noted in the report),
+ * Inflow: start 5000, bonus cycle 1000->5000 (6.1: one claim per calendar
+ * day, simulated as one claim per active day),
  * quest rewards, rescue.
  * Outflow: house edge on wager (RTP 97% rounds), shop collection, weekly VIP pass.
  * Bets scale mildly with balance (players raise stakes as they get richer), capped.

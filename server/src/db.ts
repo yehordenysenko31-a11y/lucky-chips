@@ -41,6 +41,7 @@ interface RawDb {
   exec(sql: string): void;
   close(): void;
   sync?: () => unknown;
+  transaction?: (fn: (...args: never[]) => unknown) => (...args: never[]) => unknown;
 }
 
 // libsql ships types, but its Options type lacks authToken/syncPeriod, so we
@@ -132,16 +133,23 @@ export class DB {
   transaction<T extends (...args: never[]) => unknown>(fn: T): T {
     return ((...args: never[]) => {
       if (this.inTransaction) return fn(...args);
-      this.raw.exec('BEGIN');
       this.inTransaction = true;
       try {
-        const result = fn(...args);
-        this.raw.exec('COMMIT');
-        this.inTransaction = false;
-        return result;
-      } catch (err) {
-        this.raw.exec('ROLLBACK');
-        throw err;
+        // libsql remote mode: BEGIN/COMMIT via exec() do not form an
+        // interactive transaction on the primary; use its native
+        // transaction() when available.
+        if (this.replica && this.raw.transaction) {
+          return this.raw.transaction(fn as never)(...args);
+        }
+        this.raw.exec('BEGIN');
+        try {
+          const result = fn(...args);
+          this.raw.exec('COMMIT');
+          return result;
+        } catch (err) {
+          try { this.raw.exec('ROLLBACK'); } catch { /* original error wins */ }
+          throw err;
+        }
       } finally {
         this.inTransaction = false;
       }

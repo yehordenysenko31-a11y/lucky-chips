@@ -55,7 +55,7 @@ function openLibsqlReplica(path: string, turso: TursoConfig): RawDb {
   const Database = require('libsql') as LibsqlConstructor;
   // syncPeriod (seconds) is a background safety net; manual syncs below are
   // the primary mechanism (before/after transactions, after migrations).
-  return new Database(path, { syncUrl: turso.syncUrl, authToken: turso.authToken, syncPeriod: 5, readYourWrites: true });
+  return new Database(path, { syncUrl: turso.syncUrl, authToken: turso.authToken, readYourWrites: true });
 }
 
 // libsql get() decorates rows with `_metadata: {duration}` — strip it so API
@@ -68,7 +68,7 @@ function stripMeta(row: unknown): unknown {
   return row;
 }
 
-const SYNC_THROTTLE_MS = 2000;
+const SYNC_THROTTLE_MS = 30000;
 
 export class DB {
   private raw: RawDb;
@@ -127,16 +127,12 @@ export class DB {
   transaction<T extends (...args: never[]) => unknown>(fn: T): T {
     return ((...args: never[]) => {
       if (this.inTransaction) return fn(...args);
-      // See other instances' writes before reading balances inside the tx.
-      this.syncNow();
       this.raw.exec('BEGIN');
       this.inTransaction = true;
       try {
         const result = fn(...args);
         this.raw.exec('COMMIT');
         this.inTransaction = false;
-        // Own write already went to the primary; pull anything concurrent.
-        this.syncNow();
         return result;
       } catch (err) {
         this.raw.exec('ROLLBACK');

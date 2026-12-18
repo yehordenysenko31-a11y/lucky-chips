@@ -824,7 +824,7 @@ export function RouletteWheel({
 
 export type GameArtName =
   | 'blackjack' | 'roulette' | 'slots' | 'slots2' | 'mines'
-  | 'crash' | 'dice' | 'coin' | 'plinko' | 'poker';
+  | 'dice' | 'coin' | 'plinko' | 'poker' | 'hilo' | 'keno' | 'scratch';
 
 function Stars({ n = 26, seed = 7 }: { n?: number; seed?: number }) {
   const pts = Array.from({ length: n }, (_, i) => {
@@ -937,7 +937,9 @@ export function GameCardArt({ game }: { game: GameArtName | string }) {
     slots: ['#4a2c05', '#2a1a04', '#140b02'],
     slots2: ['#2a1a52', '#1a0f38', '#0b0620'],
     mines: ['#123a4a', '#0a2432', '#05141d'],
-    crash: ['#13294d', '#0b1a36', '#050d1f'],
+    hilo: ['#0d4a5c', '#083242', '#041c26'],
+    keno: ['#4a0d3a', '#320826', '#1a0414'],
+    scratch: ['#5c3a05', '#3d2604', '#1c1102'],
     dice: ['#3d2a63', '#261845', '#120a28'],
     coin: ['#5c4305', '#3a2a04', '#1c1302'],
     plinko: ['#0d4a42', '#07302b', '#031a17'],
@@ -1006,30 +1008,52 @@ export function GameCardArt({ game }: { game: GameArtName | string }) {
         </>
       )}
 
-      {game === 'crash' && (
+      {game === 'hilo' && (
         <>
-          <Stars n={34} seed={3} />
-          <circle cx="348" cy="42" r="19" fill="#f7ead0" opacity="0.92" />
-          <circle cx="340" cy="36" r="16" fill="#13294d" opacity="0.85" />
-          <g fill="#ffffff" opacity="0.16" className="art-drift" style={anim()}>
-            <ellipse cx="86" cy="66" rx="52" ry="14" /><ellipse cx="118" cy="56" rx="36" ry="12" />
-            <ellipse cx="300" cy="104" rx="58" ry="13" /><ellipse cx="272" cy="94" rx="34" ry="11" />
+          <ellipse cx="200" cy="238" rx="250" ry="72" fill="#0a3d4a" stroke="#c9a44a" strokeWidth="2" opacity="0.9" />
+          <g className="art-float" style={anim()}>
+            <g transform="translate(128 40) rotate(-8 36 50)"><PlayingCard rank="7" suit="diamonds" width={76} /></g>
+            <g transform="translate(206 30) rotate(8 36 50)"><PlayingCard rank="?" suit="?" width={76} faceDown /></g>
           </g>
-          <path d="M18 214 C110 206 190 168 252 104 C282 73 312 52 356 40" fill="none"
-            stroke="#f5b921" strokeWidth="3.4" strokeDasharray="9 7" strokeLinecap="round" opacity="0.9" />
-          <g transform="translate(176 44) rotate(-13 110 48)" className="art-float" style={anim()}>
-            <JetPlane width={216} />
+          <path d="M96 66 L120 40 L144 66" fill="none" stroke="#2ee6a8" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M262 92 L286 118 L310 92" fill="none" stroke="#ff7a7a" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+          <ChipStack x={48} y={198} values={[100, 500]} />
+          <g transform="translate(318 196)"><Chip value={1000} size={46} /></g>
+        </>
+      )}
+
+      {game === 'keno' && (
+        <>
+          <circle cx="200" cy="104" r="86" fill="rgba(255,255,255,.06)" stroke="#e879f9" strokeWidth="3" />
+          <circle cx="200" cy="104" r="86" fill="none" stroke="#fff" strokeWidth="1" opacity="0.25" />
+          {[[150,140,'#e11d48',7],[196,152,'#2563eb',23],[242,138,'#059669',41],[172,108,'#d97706',58],[226,104,'#7c3aed',66],[200,70,'#0891b2',80],[156,82,'#db2777',12],[248,84,'#65a30d',34]].map(([x,y,c,n],i) => (
+            <g key={i} className={i % 2 ? 'art-float' : 'art-sway'} style={anim()}>
+              <circle cx={x as number} cy={y as number} r="21" fill={c as string} />
+              <circle cx={(x as number) - 7} cy={(y as number) - 8} r="6" fill="#fff" opacity="0.5" />
+              <text x={x as number} y={(y as number) + 6} textAnchor="middle" fontSize="17" fontWeight="900" fill="#fff">{n}</text>
+            </g>
+          ))}
+          <ChipStack x={40} y={200} values={[50, 250]} />
+          <g transform="translate(326 198)"><Chip value={500} size={44} /></g>
+        </>
+      )}
+
+      {game === 'scratch' && (
+        <>
+          <g transform="rotate(-5 200 120)">
+            <rect x="92" y="34" width="216" height="168" rx="16" fill="#2a1a05" stroke="#d4af37" strokeWidth="3" />
+            <text x="200" y="66" textAnchor="middle" fontSize="21" fontWeight="900" fill="#ffd76a" letterSpacing="2">GOLDEN FORTUNE</text>
+            {[0,1,2,3].map(r => [0,1].map(c => (
+              <g key={`${r}-${c}`}>
+                <rect x={116 + c * 88} y={80 + r * 30} width="80" height="24" rx="7" fill={r === 1 && c === 0 ? '#0d5c3a' : '#c8ccd4'} />
+                {r === 1 && c === 0
+                  ? <text x={156 + c * 88} y={97 + r * 30} textAnchor="middle" fontSize="15" fontWeight="900" fill="#2ee6a8">★ 1000</text>
+                  : <text x={156 + c * 88} y={97 + r * 30} textAnchor="middle" fontSize="14" fontWeight="900" fill="#6b7280">?</text>}
+              </g>
+            )))}
           </g>
-          <g fill="#050d1f">
-            {[0, 34, 66, 104, 140, 182, 220, 262, 300, 338, 368].map((x, i) => (
-              <rect key={i} x={x} y={196 + (i % 3) * 9} width="34" height="52" />
-            ))}
-          </g>
-          <g fill="#ffd95e" opacity="0.9">
-            {Array.from({ length: 26 }, (_, i) => (
-              <rect key={i} x={(i * 53) % 392 + 4} y={206 + ((i * 29) % 26)} width="3.4" height="4.6" opacity={0.45 + (i % 4) * 0.15} />
-            ))}
-          </g>
+          <g transform="translate(300 168) rotate(18 30 30)"><GoldCoin side="heads" size={62} /></g>
+          <ChipStack x={42} y={200} values={[100, 1000]} />
         </>
       )}
 

@@ -355,3 +355,153 @@ body{background:
 @keyframes artSway{0%,100%{transform:rotate(-3deg)}50%{transform:rotate(3deg)}}
 .art-twinkle{animation:artTwinkle 2.2s ease-in-out infinite}
 .art-sway{animation:artSway 3.6s ease-in-out infinite;transform-origin:center}
+
+/* ===== NewGames (Hi-Lo / Keno / Scratch / FortuneWheel), префикс ng- ===== */
+.ng-hilo-stage{display:flex;justify-content:center;align-items:center;min-height:160px;padding:8px 0;perspective:700px}
+.ng-hilo-history{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:4px 0 2px}
+.ng-keno-drum{display:flex;flex-wrap:wrap;gap:7px;justify-content:center;align-items:center;min-height:52px;
+  padding:10px;border-radius:16px;background:radial-gradient(ellipse at 50% 0%,rgba(255,215,106,.14),rgba(0,0,0,.32) 70%);
+  border:1px solid rgba(212,175,55,.35);box-shadow:inset 0 10px 24px rgba(0,0,0,.5)}
+.ng-keno-ball{width:38px;height:38px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  font-weight:900;font-size:15px;color:#241a04;
+  background:radial-gradient(circle at 32% 28%,#ffffff,#d9dee8 45%,#8d97ab 100%);
+  box-shadow:0 6px 14px rgba(0,0,0,.55),inset 0 -4px 8px rgba(0,0,0,.25)}
+.ng-keno-ball.hit{background:radial-gradient(circle at 32% 28%,#d8ffe9,#2ee6a8 55%,#0d7a52 100%);color:#04241a;
+  box-shadow:0 0 18px rgba(46,230,168,.75),0 6px 14px rgba(0,0,0,.55)}
+.ng-keno-ball-ghost{opacity:.45;animation:ngPulse 0.7s ease-in-out infinite alternate}
+@keyframes ngPulse{from{transform:scale(.92)}to{transform:scale(1.06)}}
+.ng-keno-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin-top:12px}
+.ng-keno-cell{aspect-ratio:1;border-radius:10px;font-weight:800;font-size:14px;color:var(--text);
+  background:linear-gradient(150deg,rgba(255,255,255,.09),rgba(255,255,255,.03));
+  border:1px solid rgba(212,175,55,.28);transition:transform .12s,background .15s,box-shadow .15s}
+.ng-keno-cell:active{transform:scale(.93)}
+.ng-keno-cell.picked{background:linear-gradient(160deg,#ffe08a,#d4af37 60%,#a8842a);color:#241a04;
+  border-color:var(--gold2);box-shadow:0 4px 14px rgba(212,175,55,.45)}
+.ng-keno-cell.drawn{background:rgba(229,72,77,.28);border-color:rgba(229,72,77,.6);color:#ffb3b6}
+.ng-keno-cell.hit{background:linear-gradient(160deg,#3ef0b2,#159a68);color:#04241a;border-color:#2ee6a8;
+  box-shadow:0 0 16px rgba(46,230,168,.8)}
+.ng-paytable{margin-top:8px;border:1px solid rgba(212,175,55,.3);border-radius:14px;padding:8px 12px;background:rgba(0,0,0,.22)}
+.ng-paytable-rows{display:grid;grid-template-columns:1fr 1fr;gap:2px 16px}
+.ng-paytable-row{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:8px;font-size:13px}
+.ng-paytable-row b{color:var(--gold2);min-width:44px}
+.ng-paytable-row.current{background:rgba(46,230,168,.16);outline:1px solid rgba(46,230,168,.55)}
+.ng-scratch-catalog{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.ng-scratch-card{border:1.5px solid;border-radius:18px;padding:14px;box-shadow:0 14px 34px rgba(0,0,0,.5)}
+.ng-scratch-ticket{border:1.5px solid;border-radius:20px;padding:14px;margin-top:12px;box-shadow:0 18px 44px rgba(0,0,0,.55)}
+.ng-scratch-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
+.ng-scratch-cell{position:relative;border-radius:14px;overflow:hidden;aspect-ratio:300/168;
+  background:radial-gradient(circle at 50% 38%,rgba(255,215,106,.2),rgba(0,0,0,.42) 78%);
+  border:1px solid rgba(255,215,106,.4)}
+.ng-scratch-cell.viewed{border-color:rgba(46,230,168,.75);box-shadow:0 0 14px rgba(46,230,168,.35)}
+.ng-scratch-under{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:6px;color:var(--text)}
+.ng-scratch-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:pointer;touch-action:none}
+.ng-scratch-badge{position:absolute;right:6px;bottom:5px;font-size:10.5px;font-weight:900;padding:2px 7px;border-radius:99px;
+  background:rgba(0,0,0,.62);color:#ffe9b0;pointer-events:none}
+.ng-scratch-cell.viewed .ng-scratch-badge{color:#2ee6a8}
+.ng-dust{position:absolute;width:5px;height:5px;border-radius:50%;pointer-events:none;z-index:3;
+  background:radial-gradient(circle,#f4f6fa,#9aa5b8);animation:ngDust .62s ease-out forwards}
+@keyframes ngDust{from{opacity:.95;transform:translate(0,0) scale(1)}to{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.35)}}
+.ng-wheel{width:min(100%,340px);height:auto;display:block;margin:10px auto 2px;
+  filter:drop-shadow(0 18px 36px rgba(0,0,0,.6))}
+.ng-wheel-progress{height:10px;border-radius:99px;background:rgba(255,255,255,.08);
+  border:1px solid rgba(212,175,55,.35);overflow:hidden;margin-top:8px}
+.ng-wheel-progress-fill{height:100%;border-radius:99px;transition:width .9s linear;
+  background:linear-gradient(90deg,#159a68,#2ee6a8 55%,#ffd76a)}
+.ng-wheel-row{display:flex;align-items:center;gap:9px;padding:6px 2px;border-bottom:1px solid rgba(255,255,255,.06);font-size:14px}
+.ng-wheel-row:last-child{border-bottom:none}
+.ng-rarity-dot{width:12px;height:12px;border-radius:50%;flex:none;box-shadow:inset 0 2px 3px rgba(255,255,255,.5),0 2px 6px rgba(0,0,0,.5)}
+@media (max-width:380px){.ng-keno-cell{font-size:12.5px;border-radius:8px}.ng-paytable-rows{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){.ng-keno-ball-ghost{animation:none}.ng-dust{display:none}}
+
+/* ===== Mechanics 3.0/4.0 (mech-) ===== */
+/* --- слот с рычагом --- */
+.mech-slot-wrap{display:flex;gap:4px;align-items:stretch}
+.mech-slot-machine{flex:1;min-width:0}
+.mech-lever{position:relative;width:58px;flex:none;touch-action:none;user-select:none;-webkit-user-select:none;
+  cursor:grab;border-radius:18px}
+.mech-lever:active{cursor:grabbing}
+.mech-lever-off{opacity:.45;pointer-events:none}
+.mech-lever-base{position:absolute;right:6px;top:34%;width:34px;height:120px;border-radius:12px;
+  background:linear-gradient(160deg,#3a3f4d,#171a22 60%,#262b36);
+  border:1px solid rgba(212,175,55,.45);box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 10px 22px rgba(0,0,0,.55)}
+.mech-bolt{position:absolute;width:7px;height:7px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#f4f6fa,#8b93a5 55%,#454c5c);box-shadow:inset 0 -1px 2px rgba(0,0,0,.6)}
+.mech-bolt-tl{left:5px;top:6px}.mech-bolt-tr{right:5px;top:6px}
+.mech-bolt-bl{left:5px;bottom:6px}.mech-bolt-br{right:5px;bottom:6px}
+.mech-lever-rod{position:absolute;right:19px;top:calc(34% + 60px);width:8px;height:0;
+  transform-origin:50% 0;will-change:transform;z-index:3}
+.mech-lever-shaft{position:absolute;left:0;bottom:0;width:8px;height:128px;border-radius:5px;
+  background:linear-gradient(90deg,#6d7484,#e8ecf4 35%,#ffffff 50%,#aab2c4 70%,#565e6e);
+  box-shadow:2px 3px 8px rgba(0,0,0,.55)}
+.mech-lever-knob{position:absolute;left:50%;bottom:118px;width:42px;height:42px;margin-left:-21px;border-radius:50%;
+  background:radial-gradient(circle at 32% 28%,#ffb3ab,#e5484d 42%,#a3131c 78%,#6d0a10);
+  box-shadow:inset -4px -6px 12px rgba(0,0,0,.45),inset 3px 4px 8px rgba(255,255,255,.35),0 10px 18px rgba(0,0,0,.6)}
+.mech-lever-hub{position:absolute;right:11px;top:calc(34% + 60px);width:24px;height:24px;margin-top:-12px;border-radius:50%;z-index:4;
+  background:radial-gradient(circle at 35% 30%,#f4f6fa,#9aa3b5 55%,#3c4352);
+  border:1px solid rgba(0,0,0,.5);box-shadow:0 4px 10px rgba(0,0,0,.6),inset 0 -2px 4px rgba(0,0,0,.45)}
+.mech-lever-hint{position:absolute;right:0;bottom:6px;width:58px;text-align:center;
+  font-size:11px;font-weight:800;color:var(--muted);letter-spacing:.4px}
+.mech-auto-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+.mech-auto-btn{display:flex;flex-direction:column;gap:2px;padding:10px 4px;border-radius:14px;
+  background:rgba(255,255,255,.06);border:1px solid var(--border);font-size:14px}
+.mech-auto-btn span{font-size:11px;color:var(--muted);font-weight:600}
+.mech-auto-btn:active{transform:scale(.96)}
+/* --- плинко: липкая панель --- */
+.mech-plinko-bar{position:sticky;bottom:calc(84px + env(safe-area-inset-bottom));z-index:30;margin-top:12px;
+  padding:10px;border-radius:18px;background:rgba(16,16,24,.92);backdrop-filter:blur(14px);
+  border:1px solid rgba(212,175,55,.35);box-shadow:0 14px 34px rgba(0,0,0,.6)}
+.mech-plinko-row{display:flex;gap:7px;align-items:stretch;margin-bottom:9px}
+.mech-plinko-half{width:46px;flex:none;padding:10px 0}
+.mech-plinko-bet{flex:1;min-width:0;text-align:center;font-size:17px;font-weight:800}
+.mech-count-seg{display:flex;flex:none;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.mech-count-seg button{padding:0 11px;font-weight:900;font-size:14px;color:var(--muted);background:rgba(255,255,255,.04)}
+.mech-count-seg button.sel{color:#241a04;background:linear-gradient(180deg,#ffe08a,#d4af37)}
+.mech-plinko-play{font-size:16px;padding:15px 18px}
+/* --- кость 3D --- */
+.mech-dice-stage{margin-top:12px;text-align:center;padding:8px 14px 18px;overflow:hidden}
+.mech-dice-scene{position:relative;height:250px;perspective:760px;perspective-origin:50% -12%}
+.mech-dice-lift{position:absolute;left:50%;bottom:64px;width:110px;height:110px;margin-left:-55px;will-change:transform}
+.mech-die{position:relative;width:110px;height:110px;transform-style:preserve-3d;will-change:transform}
+.mech-die-face{position:absolute;inset:0;border-radius:20px;backface-visibility:hidden;
+  background:linear-gradient(150deg,#ffffff,#e9e2cf 70%,#d8cdb2);
+  border:1px solid rgba(120,100,60,.35);
+  box-shadow:inset 0 0 0 3px rgba(255,255,255,.65),inset 0 -10px 18px rgba(120,90,40,.22)}
+.mech-die-pips{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
+  width:100%;height:100%;padding:17px;box-sizing:border-box}
+.mech-pip{width:19px;height:19px;border-radius:50%;place-self:center;opacity:0}
+.mech-pip.on{opacity:1;background:radial-gradient(circle at 38% 32%,#4a4a58,#101018 72%);
+  box-shadow:inset 0 2px 4px rgba(0,0,0,.85),0 1px 1px rgba(255,255,255,.8)}
+.mech-dice-shadow{position:absolute;left:50%;bottom:38px;width:118px;height:26px;margin-left:-59px;border-radius:50%;
+  background:rgba(0,0,0,.85);opacity:.55;filter:blur(5px);will-change:transform,opacity,filter}
+.mech-dice-result{font-size:24px;font-weight:900;min-height:32px;color:var(--gold2)}
+.mech-history{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px}
+.mech-choice-row{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.mech-choice{padding:14px 0;border-radius:14px;font-size:19px;font-weight:900;
+  background:rgba(255,255,255,.06);border:1px solid var(--border);color:var(--text)}
+.mech-choice.sel{color:#241a04;background:linear-gradient(180deg,#ffe08a,#d4af37);border-color:transparent}
+.mech-choice:active{transform:scale(.95)}
+/* --- монета --- */
+.mech-coin-stage{margin-top:12px;text-align:center;padding:10px 14px 20px;overflow:hidden}
+.mech-coin-scene{position:relative;height:262px;perspective:800px}
+.mech-coin-lift{position:absolute;left:50%;bottom:56px;width:150px;height:150px;margin-left:-75px;will-change:transform}
+.mech-coin{position:relative;width:150px;height:150px;transform-style:preserve-3d;will-change:transform}
+.mech-coin-face{position:absolute;inset:0;backface-visibility:hidden;-webkit-backface-visibility:hidden}
+.mech-coin-back{transform:rotateY(180deg)}
+.mech-coin-shadow{position:absolute;left:50%;bottom:30px;width:128px;height:24px;margin-left:-64px;border-radius:50%;
+  background:rgba(0,0,0,.85);opacity:.5;filter:blur(5px);will-change:transform,opacity,filter}
+@media (prefers-reduced-motion:reduce){ .mech-lever-rod{transition:none!important} }
+
+/* 3.0 topbar compact */
+.topbar{gap:7px}
+.topbar .balance{flex-direction:column;gap:4px;margin-left:auto}
+.topbar .pill{padding:3px 9px;font-size:13px;justify-content:center}
+.icon-btn{width:36px;height:36px;font-size:16px;border-radius:11px}
+.avatar-chip{align-items:flex-start}
+.pot-label{top:31%}
+
+/* dice camera: look from above so the top face (the result) is readable */
+.mech-dice-scene{height:272px;perspective:900px;perspective-origin:50% 30%}
+.mech-dice-cam{position:absolute;inset:0;transform:rotateX(-27deg);transform-style:preserve-3d}
+.mech-dice-lift{bottom:78px}
+.mech-dice-lift{transform-style:preserve-3d}

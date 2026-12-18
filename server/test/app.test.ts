@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { buildApp, validateInitData } from '../src/app.js';
 import { roulettePayout, rouletteBetNumbers, SLOT_MACHINES, slotsExactRtp, PLINKO_TABLES, plinkoExactRtp, minesMultiplier, handValue } from '../src/games.js';
 import { ACHIEVEMENTS_V2, LEVEL_REWARDS } from '../src/progression.js';
-import { hashSeed, crashPointFromSeed, minePositionsFromSeed, newServerSeed } from '../src/rng.js';
+import { hashSeed, minePositionsFromSeed, newServerSeed } from '../src/rng.js';
 import { ITEMS } from '../src/catalog.js';
 
 let app: any, db: any;
@@ -66,7 +66,7 @@ describe('ledger & idempotency', () => {
   });
   it('ledger sums to balance', async () => {
     const h = await readyUser();
-    await post('/api/games/dice', { bet: 200, target: 50, direction: 'under' }, h);
+    await post('/api/games/dice', { bet: 200, betType: 'parity', value: 'even' }, h);
     await post('/api/games/plinko', { bet: 100, risk: 'med' }, h);
     await post('/api/daily-bonus/claim', {}, h);
     const me = await get('/api/me', h);
@@ -139,10 +139,8 @@ describe('game math', () => {
 });
 
 describe('provably fair', () => {
-  it('crash and mines derive deterministically from seeds', () => {
+  it('mines derive deterministically from seeds; crash is removed', async () => {
     const seed = newServerSeed();
-    expect(crashPointFromSeed(seed, 'client', 1)).toBe(crashPointFromSeed(seed, 'client', 1));
-    expect(crashPointFromSeed(seed, 'client', 1)).toBeGreaterThanOrEqual(1);
     const pos = minePositionsFromSeed(seed, 'client', 1, 5);
     expect(pos).toHaveLength(5);
     expect(new Set(pos).size).toBe(5);
@@ -181,21 +179,20 @@ describe('full rounds', () => {
     const me = await get('/api/me', h);
     expect(me.body.wallet.chips).toBe(5000 - 100 + state.payout);
   });
-  it('crash cashout settles with revealed seed', async () => {
+  it('crash and Moonlight slots are removed (4.0)', async () => {
     const h = await readyUser();
-    const start = await post('/api/games/crash/start', { bet: 100, autoCashout: 1.5 }, h);
-    expect(start.body.bots.every((b: any) => b.isBot && b.name.includes('бот'))).toBe(true);
-    const out = await post('/api/games/crash/cashout', { roundId: start.body.roundId }, h);
-    expect(out.body.finished).toBe(true);
-    expect(out.body.serverSeed).toBeTruthy();
-    expect(hashSeed(out.body.serverSeed)).toBe(start.body.serverSeedHash);
+    const crash = await post('/api/games/crash/start', { bet: 100 }, h);
+    expect(crash.status).toBe(404);
+    const moon = await post('/api/games/slots', { bet: 50, machineId: 'emerald' }, h);
+    expect(moon.status).toBe(410);
   });
+
   it('all instant games settle', async () => {
     const h = await readyUser();
     for (const [url, payload] of [
       ['/api/games/roulette', { bets: [{ type: 'red', amount: 50 }] }],
-      ['/api/games/slots', { bet: 50, machineId: 'emerald' }],
-      ['/api/games/dice', { bet: 50, target: 30, direction: 'over' }],
+      ['/api/games/slots', { bet: 50, machineId: 'golden' }],
+      ['/api/games/dice', { bet: 50, betType: 'exact', value: 5 }],
       ['/api/games/coin', { bet: 50, side: 'tails' }],
       ['/api/games/plinko', { bet: 50, risk: 'high' }],
     ] as const) {

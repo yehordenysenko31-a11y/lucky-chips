@@ -13,11 +13,14 @@ import { ITEMS, QUEST_POOL } from './catalog.js';
 import { ACHIEVEMENTS_V2, LEVEL_REWARDS, WEEKLY_QUESTS, rewardForLevel } from './progression.js';
 import {
   newShoe, handValue, isBlackjack, roulettePayout, SLOT_MACHINES, spinSlotsOnce,
-  minesMultiplier, crashMultiplierAt, diceMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, PLINKO_ROW_OPTIONS, rouletteBetNumbers, ROULETTE_MULTIPLIERS, ROULETTE_ORDER,
+  minesMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, PLINKO_ROW_OPTIONS, rouletteBetNumbers, ROULETTE_MULTIPLIERS, ROULETTE_ORDER,
   dropPlinko, randInt, type Card, type RouletteBet,
 } from './games.js';
-import { newServerSeed, hashSeed, crashPointFromSeed, minePositionsFromSeed } from './rng.js';
+import { newServerSeed, hashSeed, minePositionsFromSeed } from './rng.js';
 import { createTable, startHand, applyAction, botDecide, publicView, type PokerTable, type PokerAction } from './poker.js';
+import { registerApp3 } from './app3.js';
+import { KENO_TABLES, KENO_DRAW } from './games2.js';
+import { HALLS } from './config.js';
 
 export interface AppOptions { dbPath?: string; botToken?: string; allowDevAuth?: boolean; requireInitData?: boolean; clientDist?: string; logger?: boolean }
 
@@ -91,9 +94,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const level = levelFromXp(fresh.xp);
     const claimedLevels = new Set((db.prepare('SELECT level FROM level_rewards_claimed WHERE user_id=?').all(user.id) as any[]).map(r => r.level));
     return {
-      user: { id: fresh.id, nickname: fresh.nickname, xp: fresh.xp, level, createdAt: fresh.created_at, xpForNext: CONFIG.xp.levelXp(level + 1), xpForLevel: CONFIG.xp.levelXp(level), maxMultiplier: fresh.max_multiplier, clientSeed: fresh.client_seed },
+      user: { id: fresh.id, gameId: fresh.game_id, nickname: fresh.nickname, country: fresh.country, language: fresh.language, appearance: JSON.parse(fresh.appearance || '{}'), registered: !!fresh.registered, favoriteGame: fresh.favorite_game, xp: fresh.xp, level, createdAt: fresh.created_at, xpForNext: CONFIG.xp.levelXp(level + 1), xpForLevel: CONFIG.xp.levelXp(level), maxMultiplier: fresh.max_multiplier, clientSeed: fresh.client_seed },
       wallet: w,
-      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]') },
+      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || fresh.language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze' },
       equipped: Object.fromEntries(equippedRows.map(r => [r.slot, r.item_id])),
       inventory,
       dailyBonus: { canClaim: bonus.last_claim_day !== today(), streak: bonus.streak, nextReward: CONFIG.dailyBonus[Math.min(bonus.last_claim_day === dayOffset(-1) ? bonus.streak : 0, 6)] },
@@ -134,7 +137,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.get('/api/config', async () => ({
     games: CONFIG.games, limits: CONFIG.limits, dailyBonus: CONFIG.dailyBonus,
     slotMachines: SLOT_MACHINES, plinkoTables: PLINKO_TABLES, plinkoRows: PLINKO_ROW_OPTIONS, rouletteOrder: ROULETTE_ORDER, rouletteMultipliers: ROULETTE_MULTIPLIERS, coinMultiplier: COIN_MULTIPLIER,
-    nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass,
+    nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass, keno: { draw: KENO_DRAW, tables: KENO_TABLES }, halls: HALLS,
   }));
   app.get('/api/me', async (req) => mePayload(req.user!));
 
@@ -216,11 +219,11 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   }));
 
   // ---------- Shop / profile ----------
-  app.get('/api/shop', async () => ({ items: ITEMS }));
+  app.get('/api/shop', async () => ({ items: ITEMS.filter(i => !i.id.startsWith('wheel_')) }));
   app.post('/api/shop/buy', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const item = ITEMS.find(i => i.id === body(req).itemId);
-    if (!item) throw new ApiError(404, 'Предмет не найден');
+    if (!item || item.id.startsWith('wheel_')) throw new ApiError(404, 'Предмет не найден');
     const owned = db.prepare('SELECT 1 FROM inventory WHERE user_id=? AND item_id=?').get(user.id, item.id);
     if (owned) throw new ApiError(409, 'Предмет уже у вас есть');
     const level = levelFromXp((db.prepare('SELECT xp FROM users WHERE id=?').get(user.id) as any).xp);
@@ -244,7 +247,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   });
   app.post('/api/profile/nickname', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const nickname = String(body(req).nickname ?? '').trim();
-    if (nickname.length < 2 || nickname.length > 24) throw new ApiError(400, 'Ник: от 2 до 24 символов');
+    if (!/^[\p{L}\p{N}_ .-]{2,24}$/u.test(nickname)) throw new ApiError(400, 'Ник: 2–24 символа, буквы, цифры, _ . -');
+    if (db.prepare('SELECT id FROM users WHERE lower(nickname)=lower(?) AND id<>?').get(nickname, req.user!.id))
+      throw new ApiError(409, 'Этот никнейм уже занят');
     applyTx(db, req.user!.id, 'chips', -CONFIG.nicknameChangeCost, 'nickname', null);
     db.prepare('UPDATE users SET nickname=? WHERE id=?').run(nickname, req.user!.id);
     return { nickname, wallet: wallet(db, req.user!.id) };
@@ -271,6 +276,15 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
         jsonArr(b.pinnedAchievements, s.pinned_achievements || '[]'),
         jsonArr(b.outfits, s.outfits || '[]'),
         user.id);
+    db.prepare(`UPDATE settings SET language=?, bot_chat_enabled=?, hide_status=?, hide_feed=?, invite_policy=?, hall=? WHERE user_id=?`)
+      .run(
+        ['ru','en','uk','de','es','fr','tr','kk','pl','pt'].includes(b.language) ? b.language : (s.language || ''),
+        b.botChatEnabled !== undefined ? (b.botChatEnabled ? 1 : 0) : (s.bot_chat_enabled ?? 1),
+        b.hideStatus !== undefined ? (b.hideStatus ? 1 : 0) : (s.hide_status ?? 0),
+        b.hideFeed !== undefined ? (b.hideFeed ? 1 : 0) : (s.hide_feed ?? 0),
+        ['all','friends','none'].includes(b.invitePolicy) ? b.invitePolicy : (s.invite_policy || 'friends'),
+        HALLS.some(h => h.id === b.hall) ? b.hall : (s.hall || 'bronze'),
+        user.id);
     if (typeof b.clientSeed === 'string' && b.clientSeed.length >= 4 && b.clientSeed.length <= 64)
       db.prepare('UPDATE users SET client_seed=? WHERE id=?').run(b.clientSeed, user.id);
     return mePayload(user);
@@ -291,9 +305,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const { game, serverSeed, clientSeed, nonce, mines } = body(req);
     if (!serverSeed || !clientSeed || nonce === undefined) throw new ApiError(400, 'Нужны serverSeed, clientSeed и nonce');
     const hash = hashSeed(String(serverSeed));
-    if (game === 'crash') return { hash, crashPoint: crashPointFromSeed(String(serverSeed), String(clientSeed), Number(nonce)) };
     if (game === 'mines') return { hash, minePositions: minePositionsFromSeed(String(serverSeed), String(clientSeed), Number(nonce), Math.min(24, Math.max(1, Number(mines) || 3))) };
-    throw new ApiError(400, 'Проверка доступна для краша и мин');
+    throw new ApiError(400, 'Проверка доступна для мин');
   });
 
   // ---------- Blackjack ----------
@@ -418,6 +431,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.post('/api/games/slots', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const bet = guardBet(user, body(req).bet);
+    if (body(req).machineId === 'emerald') throw new ApiError(410, 'Автомат «Лунный свет» удалён из игры');
     const machine = SLOT_MACHINES.find(m => m.id === body(req).machineId) ?? SLOT_MACHINES[0];
     const spin = spinSlotsOnce(machine);
     let totalMult = spin.multiplier;
@@ -437,14 +451,21 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.post('/api/games/dice', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const bet = guardBet(user, body(req).bet);
-    const target = Number(body(req).target);
-    const direction = body(req).direction === 'over' ? 'over' : 'under';
-    if (!Number.isInteger(target) || target < 2 || target > 98) throw new ApiError(400, 'Цель 2–98');
-    const { prob, multiplier } = diceMultiplier(target, direction);
-    const roll = randInt(10000) / 100;
-    const win = direction === 'under' ? roll < target : roll > target;
+    const betType = body(req).betType;
+    const value = body(req).value;
+    const roll = randInt(6) + 1;
+    let win = false; let multiplier = 0;
+    if (betType === 'exact') {
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < 1 || n > 6) throw new ApiError(400, 'Число от 1 до 6');
+      win = roll === n; multiplier = 5.7;
+    } else if (betType === 'parity') {
+      win = (value === 'even') === (roll % 2 === 0); multiplier = 1.94;
+    } else if (betType === 'range') {
+      win = value === 'low' ? roll <= 3 : roll >= 4; multiplier = 1.94;
+    } else throw new ApiError(400, 'Тип ставки: exact, parity или range');
     const payout = win ? Math.floor(bet * multiplier) : 0;
-    return instantRound(user, 'dice', bet, { payout, state: { roll, target, direction, prob, multiplier, win } });
+    return instantRound(user, 'dice', bet, { payout, state: { roll, betType, value, multiplier, win } });
   }));
 
   app.post('/api/games/coin', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
@@ -528,61 +549,6 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     return minesView(round.id, st, { payout, net: payout - st.bet, wallet: wallet(db, user.id), ...fin });
   }));
 
-  // ---------- Crash (provably fair) ----------
-  const BOT_NAMES = ['ChipMaster (бот)', 'LuckyFox (бот)', 'NeonCat (бот)', 'GoldRush (бот)', 'Velvet (бот)', 'AceHigh (бот)', 'MoonBet (бот)', 'SilentJ (бот)'];
-  app.post('/api/games/crash/start', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
-    const user = req.user!;
-    const bet = guardBet(user, body(req).bet);
-    const autoCashout = body(req).autoCashout ? Number(body(req).autoCashout) : null;
-    if (autoCashout !== null && (!(autoCashout >= 1.01) || autoCashout > 1000)) throw new ApiError(400, 'Авто-вывод: от ×1.01');
-    applyTx(db, user.id, 'chips', -bet, 'bet', 'crash');
-    const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id) as UserRow;
-    const nonce = fresh.nonce + 1;
-    db.prepare('UPDATE users SET nonce=? WHERE id=?').run(nonce, user.id);
-    const serverSeed = newServerSeed();
-    const crashPoint = crashPointFromSeed(serverSeed, fresh.client_seed, nonce);
-    const bots = BOT_NAMES.slice(0, 6).map(name => {
-      const target = Math.round((1.1 + randInt(400) / 100) * 100) / 100;
-      return { name, bet: 50 * (1 + randInt(20)), cashoutAt: target < crashPoint ? target : null, isBot: true };
-    });
-    const st = { bet, autoCashout, crashPoint, startedAt: Date.now(), serverSeed, hash: hashSeed(serverSeed), clientSeed: fresh.client_seed, nonce, bots, finished: false };
-    const roundId = createRound(db, user.id, 'crash', bet, st, { serverSeed, hash: st.hash, clientSeed: fresh.client_seed, nonce });
-    const history = (db.prepare(`SELECT state FROM game_rounds WHERE user_id=? AND game='crash' AND status='finished' ORDER BY id DESC LIMIT 20`).all(user.id) as any[])
-      .map(r => JSON.parse(r.state).crashPoint);
-    return { roundId, game: 'crash', bet, autoCashout, startedAt: st.startedAt, serverSeedHash: st.hash, clientSeed: st.clientSeed, nonce, bots, history, wallet: wallet(db, user.id) };
-  }));
-  function crashSettle(user: UserRow, round: any, st: any) {
-    const elapsed = Date.now() - st.startedAt;
-    const current = crashMultiplierAt(elapsed);
-    st.finished = true;
-    let payout = 0; let cashedAt: number | null = null;
-    if (st.autoCashout && st.autoCashout < st.crashPoint && current >= st.autoCashout) {
-      cashedAt = st.autoCashout;
-    } else if (current < st.crashPoint) {
-      cashedAt = Math.max(1, current);
-    }
-    if (cashedAt !== null) payout = Math.floor(st.bet * cashedAt);
-    const fin = finishRound(db, round.id, payout, st);
-    return { roundId: round.id, game: 'crash', finished: true, crashPoint: st.crashPoint, cashedAt, payout, bet: st.bet, net: payout - st.bet, serverSeed: st.serverSeed, serverSeedHash: st.hash, clientSeed: st.clientSeed, nonce: st.nonce, bots: st.bots, wallet: wallet(db, user.id), ...fin };
-  }
-  app.post('/api/games/crash/cashout', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
-    const user = req.user!;
-    const round = loadRound(user, body(req).roundId, 'crash');
-    return crashSettle(user, round, JSON.parse(round.state));
-  }));
-  app.get('/api/games/crash/state', async (req) => {
-    const user = req.user!;
-    const roundId = (req.query as any).roundId;
-    const round = db.prepare('SELECT * FROM game_rounds WHERE id=? AND user_id=? AND game=?').get(roundId, user.id, 'crash') as any;
-    if (!round) throw new ApiError(404, 'Раунд не найден');
-    const st = JSON.parse(round.state);
-    if (round.status === 'finished') return { roundId: round.id, finished: true, crashPoint: st.crashPoint, payout: round.payout };
-    const current = crashMultiplierAt(Date.now() - st.startedAt);
-    if (current >= st.crashPoint || (st.autoCashout && current >= st.autoCashout && st.autoCashout < st.crashPoint)) {
-      return db.transaction(() => crashSettle(user, round, st))();
-    }
-    return { roundId: round.id, finished: false, multiplier: current, startedAt: st.startedAt };
-  });
   app.get('/api/games/active', async (req) => {
     const rows = db.prepare(`SELECT id,game,state FROM game_rounds WHERE user_id=? AND status='active' ORDER BY id DESC LIMIT 5`).all(req.user!.id) as any[];
     return { active: rows.map(r => ({ roundId: r.id, game: r.game })) };
@@ -628,10 +594,18 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const botCount = Math.min(6, Math.max(3, Number(body(req).botCount) || 5));
     const difficulty = ['easy', 'normal', 'hard'].includes(body(req).difficulty) ? body(req).difficulty : 'normal';
     const smallBlind = [5, 10, 25, 50].includes(Number(body(req).smallBlind)) ? Number(body(req).smallBlind) : 10;
-    const buyIn = guardBet(user, Number(body(req).buyIn) || smallBlind * 100);
-    if (buyIn < smallBlind * 20) throw new ApiError(400, `Минимальный бай-ин — ${smallBlind * 20} фишек`);
+    const minBuyIn = Math.max(smallBlind * 20, Number(body(req).minBuyIn) || smallBlind * 20);
+    const maxBuyIn = Math.max(minBuyIn, Number(body(req).maxBuyIn) || smallBlind * 200);
+    const buyIn = guardBet(user, Math.min(maxBuyIn, Math.max(minBuyIn, Number(body(req).buyIn) || smallBlind * 100)));
     applyTx(db, user.id, 'chips', -buyIn, 'poker_buyin', `bots:${botCount}`);
     const table = createTable({ botCount, difficulty, smallBlind, bigBlind: smallBlind * 2, playerStack: buyIn, botStacks: buyIn, playerName: user.nickname });
+    // bots sit with 85–100% of the player's buy-in (natural spread)
+    const botNames = Array.isArray(body(req).botNames) ? body(req).botNames : [];
+    for (let i = 1; i < table.players.length; i++) {
+      table.players[i].stack = Math.round(buyIn * (0.85 + (randInt(16) / 100)));
+      const nm = String(botNames[i - 1] ?? '').slice(0, 24).trim();
+      if (nm) table.players[i].name = nm;
+    }
     const sess: PokerSession = { table, buyIn, handStartStack: buyIn, handRecorded: false };
     startHand(sess.table);
     sess.handStartStack = sess.table.players[0].stack + sess.table.players[0].totalBet;
@@ -682,10 +656,24 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     }
     pokerRecordHand(user, sess);
     const stack = sess.table.players[0].stack;
+    try { db.prepare('INSERT INTO poker_hand_history(user_id,summary,net,created_at) VALUES (?,?,?,?)')
+      .run(user.id, `Сессия против ботов, бай-ин ${sess.buyIn}`, stack - sess.buyIn, Date.now()); } catch { /* table may not exist in old tests */ }
     if (stack > 0) applyTx(db, user.id, 'chips', stack, 'poker_cashout', `session:${row.id}`);
     db.prepare("UPDATE poker_sessions SET status='closed', state=?, updated_at=? WHERE id=?").run(JSON.stringify(sess), Date.now(), row.id);
     checkAchievements(db, user.id);
     return { cashedOut: stack, buyIn: sess.buyIn, net: stack - sess.buyIn, wallet: wallet(db, user.id) };
+  }));
+  app.post('/api/games/poker/rebuy', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
+    const user = req.user!;
+    const { row, sess } = loadPoker(user, body(req).sessionId);
+    if (sess.table.street !== 'finished' && sess.table.street !== 'showdown')
+      throw new ApiError(409, 'Докупка доступна только между раздачами');
+    const amount = guardBet(user, Number(body(req).amount) || sess.buyIn);
+    applyTx(db, user.id, 'chips', -amount, 'poker_rebuy', `session:${row.id}`);
+    sess.table.players[0].stack += amount;
+    sess.buyIn += amount;
+    savePoker(row, sess);
+    return pokerView(row.id, sess, [], { wallet: wallet(db, user.id) });
   }));
   app.get('/api/games/poker/active', async (req) => {
     const row = db.prepare('SELECT * FROM poker_sessions WHERE user_id=? AND status=? ORDER BY id DESC LIMIT 1').get(req.user!.id, 'active') as any;
@@ -693,6 +681,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const sess = JSON.parse(row.state) as PokerSession;
     return { session: pokerView(row.id, sess) };
   });
+
+  registerApp3(app, db, { body, idemKey, settings, guardBet, instantRound, mePayload });
 
   // ---------- Static client (production) ----------
   const dist = opts.clientDist ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'client', 'dist');

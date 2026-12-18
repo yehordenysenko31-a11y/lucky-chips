@@ -676,3 +676,23 @@ export function publicView(table: PokerTable): PublicPokerView {
     legalActions: table.currentPlayer === 0 ? legalActions(table, 0) : null,
   };
 }
+
+/** Per-viewer view for online tables: only the viewer's own cards are visible
+ *  (plus revealed showdown hands). Never leaks other players' hole cards. */
+export function viewerView(table: PokerTable, viewerIdx: number): PublicPokerView {
+  const { deck: _deck, players, ...rest } = table;
+  return {
+    ...structuredClone(rest),
+    players: players.map((p, i) => {
+      const { holeCards, acted: _a, raiseLocked: _r, ...pub } = p;
+      const reveal = i === viewerIdx || (table.showdownReached && !p.folded);
+      return {
+        ...structuredClone(pub),
+        holeCards: reveal ? structuredClone(holeCards) : null,
+        isDealer: i === table.dealerIndex,
+        isCurrent: i === table.currentPlayer,
+      };
+    }),
+    legalActions: table.currentPlayer === viewerIdx ? legalActions(table, viewerIdx) : null,
+  };
+}

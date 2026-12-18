@@ -62,7 +62,7 @@ export type AchievementMetric =
   | 'rounds' | 'wins' | 'wagered' | 'max_multiplier' | 'level' | 'items'
   | 'bonus_streak' | 'distinct_games' | 'big_win' | 'shop_spent' | 'quests_done'
   | 'poker_hands' | 'crash_cashouts' | 'mines_cleared' | 'roulette_wins'
-  | 'slots_spins' | 'blackjack_wins';
+  | 'slots_spins' | 'blackjack_wins' | 'hilo_wins' | 'keno_rounds' | 'scratch_tickets' | 'wheel_spins' | 'friends_count';
 
 export interface AchievementV2 {
   id: string; name: string; desc: string; icon: string;
@@ -116,8 +116,6 @@ const NEW_ACHIEVEMENTS: AchievementV2[] = [
   { id: 'poker_10', name: 'За покерным столом', desc: 'Сыграть 10 раздач в покер', icon: '♠️', pearls: 5, metric: 'poker_hands', target: 10 },
   { id: 'poker_100', name: 'Покерный профи', desc: 'Сыграть 100 раздач в покер', icon: '🃏', pearls: 20, metric: 'poker_hands', target: 100 },
   { id: 'poker_500', name: 'Акула покера', desc: 'Сыграть 500 раздач в покер', icon: '🦈', pearls: 30, chips: 20000, metric: 'poker_hands', target: 500 },
-  { id: 'crash_25', name: 'Пилот', desc: 'Успешно забрать выигрыш в краше 25 раз', icon: '✈️', pearls: 8, metric: 'crash_cashouts', target: 25 },
-  { id: 'crash_200', name: 'Ас', desc: 'Успешно забрать выигрыш в краше 200 раз', icon: '🛩️', pearls: 15, metric: 'crash_cashouts', target: 200 },
   { id: 'mines_10', name: 'Сапёр', desc: 'Забрать выигрыш в минах 10 раз', icon: '💣', pearls: 5, metric: 'mines_cleared', target: 10 },
   { id: 'mines_100', name: 'Главный сапёр', desc: 'Забрать выигрыш в минах 100 раз', icon: '🧨', pearls: 12, metric: 'mines_cleared', target: 100 },
   { id: 'roulette_25', name: 'Колесо фортуны', desc: 'Выиграть в рулетку 25 раз', icon: '🎡', pearls: 8, metric: 'roulette_wins', target: 25 },
@@ -126,6 +124,11 @@ const NEW_ACHIEVEMENTS: AchievementV2[] = [
   { id: 'slots_1000', name: 'Барабанщик', desc: 'Сделать 1000 спинов', icon: '🥁', pearls: 17, metric: 'slots_spins', target: 1000 },
   { id: 'blackjack_25', name: 'Карточный игрок', desc: 'Выиграть в блэкджек 25 раз', icon: '🂡', pearls: 8, metric: 'blackjack_wins', target: 25 },
   { id: 'blackjack_200', name: 'Гроза дилеров', desc: 'Выиграть в блэкджек 200 раз', icon: '🂱', pearls: 15, metric: 'blackjack_wins', target: 200 },
+  { id: 'hilo_25', name: 'Интуиция', desc: 'Выиграть 25 раундов Hi-Lo', icon: '🃏', pearls: 8, metric: 'hilo_wins', target: 25 },
+  { id: 'keno_50', name: 'Лототрон', desc: 'Сыграть 50 билетов в Кено', icon: '🎱', pearls: 8, metric: 'keno_rounds', target: 50 },
+  { id: 'scratch_25', name: 'Серебряный слой', desc: 'Стереть 25 скретч-билетов', icon: '🎟️', pearls: 8, metric: 'scratch_tickets', target: 25 },
+  { id: 'wheel_10', name: 'Любимец фортуны', desc: 'Крутить колесо фортуны 10 раз', icon: '🎡', pearls: 10, metric: 'wheel_spins', target: 10 },
+  { id: 'friends_5', name: 'Компания', desc: 'Добавить 5 друзей', icon: '👥', pearls: 10, metric: 'friends_count', target: 5 },
 ];
 
 export const ACHIEVEMENTS_V2: AchievementV2[] = [...LEGACY, ...NEW_ACHIEVEMENTS];
@@ -143,7 +146,7 @@ export const WEEKLY_QUESTS: QuestDef[] = [
   { id: 'w_blackjack_40', name: '40 раундов в блэкджек', metric: 'game:blackjack', target: 40, rewardChips: 3500, rewardPearls: 4 },
   { id: 'w_roulette_40', name: '40 раундов в рулетку', metric: 'game:roulette', target: 40, rewardChips: 3500, rewardPearls: 4 },
   { id: 'w_slots_100', name: '100 спинов в слотах', metric: 'game:slots', target: 100, rewardChips: 4000, rewardPearls: 5 },
-  { id: 'w_crash_30', name: '30 полётов в краше', metric: 'game:crash', target: 30, rewardChips: 3500, rewardPearls: 4 },
   { id: 'w_mines_30', name: '30 раундов в минах', metric: 'game:mines', target: 30, rewardChips: 3500, rewardPearls: 4 },
   { id: 'w_mult_5', name: 'Выигрыш с множителем ×5+', metric: 'mult5', target: 3, rewardChips: 6000, rewardPearls: 8 },
+
 ];

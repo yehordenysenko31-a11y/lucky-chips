@@ -174,6 +174,100 @@ function seed(db: DB) {
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
   const qcols = db.prepare(`PRAGMA table_info(quests)`).all() as any[];
   if (!qcols.some(c => c.name === 'period')) db.exec("ALTER TABLE quests ADD COLUMN period TEXT NOT NULL DEFAULT 'daily'");
+
+  // ---------- 3.0 migrations (additive only) ----------
+  const ucols = db.prepare(`PRAGMA table_info(users)`).all() as any[];
+  const addU = (name: string, ddl: string) => { if (!ucols.some(c => c.name === name)) db.exec(`ALTER TABLE users ADD COLUMN ${ddl}`); };
+  addU('game_id', 'game_id INTEGER');
+  addU('country', "country TEXT NOT NULL DEFAULT ''");
+  addU('language', "language TEXT NOT NULL DEFAULT ''");
+  addU('appearance', "appearance TEXT NOT NULL DEFAULT '{}'");
+  addU('registered', 'registered INTEGER NOT NULL DEFAULT 0');
+  addU('status', "status TEXT NOT NULL DEFAULT 'online'");
+  addU('favorite_game', "favorite_game TEXT NOT NULL DEFAULT ''");
+  // permanent public game ID, does not reveal Telegram id
+  db.exec('UPDATE users SET game_id=100000+id WHERE game_id IS NULL');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_game_id ON users(game_id)');
+  // existing players already passed age gate in 1.0/2.0: mark registered if age confirmed
+  db.exec(`UPDATE users SET registered=1 WHERE id IN (SELECT user_id FROM settings WHERE age_confirmed=1)`);
+  const scols = db.prepare(`PRAGMA table_info(settings)`).all() as any[];
+  const addS = (name: string, ddl: string) => { if (!scols.some(c => c.name === name)) db.exec(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
+  addS('language', "language TEXT NOT NULL DEFAULT ''");
+  addS('bot_chat_enabled', 'bot_chat_enabled INTEGER NOT NULL DEFAULT 1');
+  addS('hide_status', 'hide_status INTEGER NOT NULL DEFAULT 0');
+  addS('hide_feed', 'hide_feed INTEGER NOT NULL DEFAULT 0');
+  addS('invite_policy', "invite_policy TEXT NOT NULL DEFAULT 'friends'");
+  addS('hall', "hall TEXT NOT NULL DEFAULT 'bronze'");
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS friends(
+    user_id INTEGER NOT NULL, friend_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, friend_id));
+  CREATE TABLE IF NOT EXISTS blocks(
+    user_id INTEGER NOT NULL, blocked_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, blocked_id));
+  CREATE TABLE IF NOT EXISTS presence(
+    user_id INTEGER PRIMARY KEY, last_seen INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'online', room_id INTEGER, game TEXT);
+  CREATE TABLE IF NOT EXISTS rooms(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+    game TEXT NOT NULL, host_id INTEGER NOT NULL, is_private INTEGER NOT NULL DEFAULT 0,
+    password TEXT, max_players INTEGER NOT NULL DEFAULT 6,
+    min_bet INTEGER NOT NULL DEFAULT 10, max_bet INTEGER NOT NULL DEFAULT 500,
+    hall TEXT NOT NULL DEFAULT 'bronze', allow_bots INTEGER NOT NULL DEFAULT 1,
+    state TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS room_members(
+    room_id INTEGER NOT NULL, user_id INTEGER NOT NULL, seat INTEGER NOT NULL,
+    stack INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL,
+    PRIMARY KEY(room_id, user_id));
+  CREATE TABLE IF NOT EXISTS chat_messages(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, scope_id TEXT NOT NULL,
+    author_id INTEGER NOT NULL, author_name TEXT NOT NULL, text TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text', reply_to INTEGER, created_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_chat_scope ON chat_messages(scope, scope_id, id);
+  CREATE TABLE IF NOT EXISTS bot_profiles(
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, game_id INTEGER UNIQUE NOT NULL,
+    country TEXT NOT NULL, gender TEXT NOT NULL, appearance TEXT NOT NULL,
+    wealth TEXT NOT NULL, level INTEGER NOT NULL, personality TEXT NOT NULL,
+    chat_style TEXT NOT NULL, capital INTEGER NOT NULL, favorite_game TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS activity(
+    user_id INTEGER NOT NULL, day TEXT NOT NULL,
+    active_seconds INTEGER NOT NULL DEFAULT 0,
+    spins_earned INTEGER NOT NULL DEFAULT 0, spins_used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, day));
+  CREATE TABLE IF NOT EXISTS wheel_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+    segment_id TEXT NOT NULL, label TEXT NOT NULL, reward TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS scratch_tickets(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, ticket_id TEXT NOT NULL,
+    cells TEXT NOT NULL, payout_chips INTEGER NOT NULL, payout_pearls INTEGER NOT NULL,
+    payout_xp INTEGER NOT NULL, scratched TEXT NOT NULL DEFAULT '[]',
+    claimed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS tournaments(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, game TEXT NOT NULL,
+    entry INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open', code TEXT, host_id INTEGER, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS tournament_entries(
+    tournament_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    chips INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL,
+    PRIMARY KEY(tournament_id, user_id));
+  CREATE TABLE IF NOT EXISTS feed_events(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+    type TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS feed_reactions(
+    event_id INTEGER NOT NULL, user_id INTEGER NOT NULL, reaction TEXT NOT NULL,
+    PRIMARY KEY(event_id, user_id));
+  CREATE TABLE IF NOT EXISTS poker_hand_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+    summary TEXT NOT NULL, net INTEGER NOT NULL, created_at INTEGER NOT NULL);
+  `);
+  // 4.0: crash removed — refund any unfinished crash rounds exactly once
+  const crashActive = db.prepare(`SELECT id,user_id,bet FROM game_rounds WHERE game='crash' AND status='active'`).all() as any[];
+  for (const r of crashActive) {
+    db.prepare(`UPDATE game_rounds SET status='finished', payout=?, finished_at=? WHERE id=?`).run(r.bet, Date.now(), r.id);
+    applyTx(db, r.user_id, 'chips', r.bet, 'crash_removed_refund', `round:${r.id}`);
+  }
   const insItem = db.prepare(`INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?)`);
   const insAch = db.prepare(`INSERT OR REPLACE INTO achievements VALUES (?,?,?,?,?,?)`);
   db.transaction(() => {
@@ -182,7 +276,7 @@ function seed(db: DB) {
   })();
 }
 
-export interface UserRow { id: number; telegram_id: string; nickname: string; xp: number; client_seed: string; nonce: number; max_multiplier: number; last_rescue_at: number; created_at: number }
+export interface UserRow { id: number; telegram_id: string; nickname: string; xp: number; client_seed: string; nonce: number; max_multiplier: number; last_rescue_at: number; created_at: number; game_id: number; country: string; language: string; appearance: string; registered: number; status: string; favorite_game: string }
 
 export function getOrCreateUser(db: DB, telegramId: string, nickname: string): UserRow {
   const existing = db.prepare('SELECT * FROM users WHERE telegram_id=?').get(telegramId) as UserRow | undefined;
@@ -194,6 +288,7 @@ export function getOrCreateUser(db: DB, telegramId: string, nickname: string): U
     db.prepare('INSERT INTO wallets(user_id,chips,pearls) VALUES (?,?,?)').run(id, 0, 0);
     db.prepare('INSERT INTO settings(user_id, music_volume, music_enabled) VALUES (?,?,0)').run(id, 0.15);
     db.prepare('INSERT INTO daily_bonus(user_id) VALUES (?)').run(id);
+    db.prepare('UPDATE users SET game_id=? WHERE id=?').run(100000 + id, id);
     applyTx(db, id, 'chips', CONFIG.startChips, 'start_bonus', null);
     return db.prepare('SELECT * FROM users WHERE id=?').get(id) as UserRow;
   })();
@@ -343,6 +438,11 @@ export function achievementMetrics(db: DB, userId: number): Record<string, numbe
     roulette_wins: perWins('roulette'),
     slots_spins: per('slots'),
     blackjack_wins: perWins('blackjack'),
+    hilo_wins: perWins('hilo'),
+    keno_rounds: per('keno'),
+    scratch_tickets: per('scratch'),
+    wheel_spins: q(`SELECT COUNT(*) c FROM wheel_history WHERE user_id=?`),
+    friends_count: q(`SELECT COUNT(*) c FROM friends WHERE (user_id=? OR friend_id=user_id) AND status='accepted'`),
   };
 }
 function checkAchievements(db: DB, userId: number): string[] {

@@ -17,7 +17,7 @@ export function shuffle<T>(arr: T[]): T[] {
   return a;
 }
 
-// ---- Provably fair (crash & mines) ----
+// ---- Provably fair (mines) ----
 export function newServerSeed(): string {
   return randomBytes(32).toString('hex');
 }
@@ -26,15 +26,6 @@ export function hashSeed(serverSeed: string): string {
 }
 function hmacHex(serverSeed: string, clientSeed: string, nonce: number, game: string): string {
   return createHmac('sha256', serverSeed).update(`${clientSeed}:${nonce}:${game}`).digest('hex');
-}
-/** Crash point from fair hash. House edge 3%: P(crash >= x) ≈ 0.97/x for x>1. */
-export function crashPointFromSeed(serverSeed: string, clientSeed: string, nonce: number): number {
-  const hex = hmacHex(serverSeed, clientSeed, nonce, 'crash');
-  const h = parseInt(hex.slice(0, 13), 16); // 52 bits
-  const e = 2 ** 52;
-  if (h % 33 === 0) return 1.0; // instant bust ≈3%
-  const point = Math.floor((100 * e - h) / (e - h)) / 100;
-  return Math.max(1.0, Math.min(point, 10000));
 }
 /** Mine positions (0..24) from fair hash via Fisher–Yates driven by HMAC stream. */
 export function minePositionsFromSeed(serverSeed: string, clientSeed: string, nonce: number, mines: number): number[] {

@@ -8,8 +8,15 @@
  * Music is OFF by default; enabling it starts at 15% volume.
  *
  * Buses: music / sfx / ui, each with its own volume, plus a global mute.
- * One shared AudioContext, voice limiting + throttling per effect, and
- * automatic suspend/resume with page visibility.
+ * One shared AudioContext, per-effect + global voice limiting, throttling,
+ * a glue compressor into a brick-wall peak limiter, and automatic
+ * suspend/resume with page visibility.
+ *
+ * Softness rules for effects (user feedback: blackjack/roulette were harsh):
+ * card/chip/roulette sounds are filtered noise, not tonal pings; no loud
+ * sine partials above ~2 kHz in everyday effects; every envelope attacks
+ * over >= 4 ms; effect volumes are conservative and the limiter catches
+ * accidental stacking (e.g. many Plinko balls at once).
  */
 
 const mtof = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
@@ -109,6 +116,10 @@ interface Deck {
 class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: DynamicsCompressorNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
+  /** Effect reverb sends go through this gain so stopGameSounds() can cut
+   *  effect tails without touching the music reverb. */
+  private sfxReverbSend: GainNode | null = null;
   private musicBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
@@ -130,6 +141,11 @@ class AudioEngine {
   winSound = 'coins';
 
   private voiceState = new Map<string, { last: number; active: number }>();
+  /** Global simultaneous-effect budget across all effect types. */
+  private activeVoices = 0;
+  private static readonly MAX_GLOBAL_VOICES = 12;
+  private wheelLoop: { src: AudioBufferSourceNode; gain: GainNode; lfo: OscillatorNode } | null = null;
+  private scratchLoopNodes: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
 
   /* ---------------------------------------------------------- lifecycle */
 
@@ -138,7 +154,7 @@ class AudioEngine {
    *  setMusicVolume with a positive value via settings). */
   start() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended' && !document.hidden) void this.ctx.resume();
+      if (this.ctx.state !== 'running' && !document.hidden) void this.ctx.resume();
       return;
     }
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -152,7 +168,16 @@ class AudioEngine {
     this.master.ratio.value = 4;
     this.master.attack.value = 0.004;
     this.master.release.value = 0.24;
-    this.master.connect(ctx.destination);
+    // Brick-wall peak limiter after the glue compressor: stacking effects
+    // (Plinko balls, chip clicks) can never spike above this ceiling.
+    this.limiter = ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -7;
+    this.limiter.knee.value = 0;
+    this.limiter.ratio.value = 20;
+    this.limiter.attack.value = 0.002;
+    this.limiter.release.value = 0.18;
+    this.master.connect(this.limiter);
+    this.limiter.connect(ctx.destination);
 
     // Generated stereo impulse reverb (exponentially decaying noise).
     this.reverb = ctx.createConvolver();
@@ -170,6 +195,9 @@ class AudioEngine {
     this.musicBus = mkBus();
     this.sfxBus = mkBus();
     this.uiBus = mkBus();
+    this.sfxReverbSend = ctx.createGain();
+    this.sfxReverbSend.gain.value = 1;
+    this.sfxReverbSend.connect(this.reverb);
 
     // Shared white-noise buffer for brushes and effects.
     const len = ctx.sampleRate * 2;
@@ -188,7 +216,7 @@ class AudioEngine {
       this.wasPlayingBeforeHidden = this.ctx.state === 'running';
       if (this.wasPlayingBeforeHidden) void this.ctx.suspend();
     } else if (this.wasPlayingBeforeHidden) {
-      void this.ctx.resume();
+      void this.ctx.resume().then(() => this.applyVolumes());
     }
   };
 
@@ -380,7 +408,7 @@ class AudioEngine {
   /* ---------------------------------------------------------- instruments */
 
   /** Rhodes electric piano: sine fundamental + soft harmonics + tremolo. */
-  private rhodes(midi: number, time: number, velocity: number, dur: number, dest: GainNode, melody = false) {
+  private rhodes(midi: number, time: number, velocity: number, dur: number, dest: GainNode, melody = false, reverbTarget: AudioNode | null = null) {
     const ctx = this.ctx!;
     const freq = mtof(midi);
     const out = ctx.createGain();
@@ -399,7 +427,7 @@ class AudioEngine {
     const send = ctx.createGain();
     send.gain.value = 0.35;
     lp.connect(send);
-    send.connect(this.reverb!);
+    send.connect(reverbTarget ?? this.reverb!);
 
     const partials: Array<[number, number]> = [[1, 1], [2, 0.32], [3, 0.1], [4.2, 0.045]];
     for (const [mult, amp] of partials) {
@@ -512,48 +540,62 @@ class AudioEngine {
 
   /* ---------------------------------------------------------- effect core */
 
-  /** Voice limiting + throttling so rapid repeats never stack into noise. */
+  /** Voice limiting + throttling so rapid repeats never stack into noise.
+   *  Also enforces the global simultaneous-voice budget. */
   private gate(name: string, throttleMs: number, maxVoices: number, voiceMs: number): boolean {
     if (!this.ctx) return false;
+    if (this.activeVoices >= AudioEngine.MAX_GLOBAL_VOICES) return false;
     const now = performance.now();
     const state = this.voiceState.get(name) ?? { last: 0, active: 0 };
     if (now - state.last < throttleMs || state.active >= maxVoices) return false;
     state.last = now;
     state.active++;
+    this.activeVoices++;
     this.voiceState.set(name, state);
-    window.setTimeout(() => { state.active = Math.max(0, state.active - 1); }, voiceMs);
+    window.setTimeout(() => {
+      state.active = Math.max(0, state.active - 1);
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+    }, voiceMs);
     return true;
   }
 
+  /** Soft tone: >= 5 ms attack, gentle lowpass so nothing pierces. */
   private tone(
-    freq: number, dur: number, type: OscillatorType = 'sine', vol = 0.15,
+    freq: number, dur: number, type: OscillatorType = 'sine', vol = 0.1,
     delay = 0, slideTo?: number, bus: GainNode | null = this.sfxBus, reverbSend = 0,
   ) {
     if (!this.ctx || !bus) return;
     const now = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 4200;
+    lp.Q.value = 0.4;
     osc.type = type;
     osc.frequency.setValueAtTime(Math.max(20, freq), now);
     if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur);
     gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(vol, now + 0.006);
+    gain.gain.linearRampToValueAtTime(vol, now + Math.max(0.005, Math.min(0.02, dur * 0.25)));
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    osc.connect(gain);
+    osc.connect(lp);
+    lp.connect(gain);
     gain.connect(bus);
-    if (reverbSend > 0 && this.reverb) {
+    if (reverbSend > 0) {
       const send = this.ctx.createGain();
       send.gain.value = reverbSend;
       gain.connect(send);
-      send.connect(this.reverb);
+      send.connect(bus === this.sfxBus && this.sfxReverbSend ? this.sfxReverbSend : this.reverb!);
     }
     osc.start(now);
     osc.stop(now + dur + 0.05);
   }
 
+  /** Filtered-noise burst with a smooth attack (default >= 4 ms). */
   private noiseBurst(
     dur: number, vol: number, filterType: BiquadFilterType, freq: number,
     delay = 0, q = 1, bus: GainNode | null = this.sfxBus, sweepTo?: number,
+    attack = 0.005,
   ) {
     if (!this.ctx || !bus) return;
     const now = this.ctx.currentTime + delay;
@@ -561,182 +603,415 @@ class AudioEngine {
     const f = this.ctx.createBiquadFilter();
     f.type = filterType;
     f.frequency.setValueAtTime(freq, now);
-    if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, now + dur);
+    if (sweepTo) f.frequency.exponentialRampToValueAtTime(Math.max(40, sweepTo), now + dur);
     f.Q.value = q;
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0, now);
-    g.gain.linearRampToValueAtTime(vol, now + Math.min(0.01, dur * 0.2));
+    g.gain.linearRampToValueAtTime(vol, now + Math.max(0.004, Math.min(attack, dur * 0.6)));
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     src.connect(f); f.connect(g); g.connect(bus);
     src.start(now, rand(0, 1.5));
     src.stop(now + dur + 0.05);
   }
 
-  /** One ceramic chip click: short noise tick + resonant body. */
+  /** One ceramic chip contact: soft filtered tick + low body, no ping. */
   private chipClick(delay: number, vol: number, baseFreq: number) {
-    this.noiseBurst(0.035, vol, 'bandpass', baseFreq, delay, 6);
-    this.tone(baseFreq * 0.62, 0.045, 'triangle', vol * 0.35, delay);
-    this.tone(baseFreq * 1.47, 0.03, 'sine', vol * 0.18, delay);
+    this.noiseBurst(0.04, vol, 'bandpass', baseFreq, delay, 2.5);
+    this.tone(baseFreq * 0.42, 0.05, 'triangle', vol * 0.3, delay);
   }
 
-  /* ---------------------------------------------------------- effects */
+  /** Stop every game effect (loops, scheduled notes, reverb tails) when
+   *  leaving a game. Music and UI sounds keep working. */
+  stopGameSounds() {
+    this.rouletteWheelStop();
+    this.scratchStop();
+    if (!this.ctx || !this.master) return;
+    const now = this.ctx.currentTime;
+    const oldBus = this.sfxBus;
+    const oldSend = this.sfxReverbSend;
+    if (oldBus) {
+      oldBus.gain.cancelScheduledValues(now);
+      oldBus.gain.setTargetAtTime(0, now, 0.03);
+      window.setTimeout(() => oldBus.disconnect(), 250);
+    }
+    if (oldSend) {
+      oldSend.gain.cancelScheduledValues(now);
+      oldSend.gain.setTargetAtTime(0, now, 0.03);
+      window.setTimeout(() => oldSend.disconnect(), 250);
+    }
+    this.sfxBus = this.ctx.createGain();
+    this.sfxBus.connect(this.master);
+    this.sfxReverbSend = this.ctx.createGain();
+    this.sfxReverbSend.connect(this.reverb!);
+    this.voiceState.clear();
+    this.activeVoices = 0;
+    this.applyVolumes();
+  }
+
+  /** Settings preview buttons. */
+  previewSound(kind: 'music' | 'sfx' | 'ui' | 'card' | 'chip' | 'wheel') {
+    this.start();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    switch (kind) {
+      case 'music':
+        if (this.musicBus) {
+          [53, 57, 60, 64].forEach((n, i) =>
+            this.rhodes(n, now + i * 0.03, 0.22, 1.4, this.musicBus!, true));
+        }
+        break;
+      case 'ui': this.click(); break;
+      case 'card': this.cardSlide(); window.setTimeout(() => this.cardFlip(), 260); break;
+      case 'chip': this.chip(); break;
+      case 'wheel':
+        for (let i = 0; i < 6; i++) {
+          window.setTimeout(() => this.wheelClick(1 - i / 7), i * (70 + i * 35));
+        }
+        break;
+      default: this.chipSoft(); window.setTimeout(() => this.cardSlide(), 200);
+    }
+  }
+
+  /* ---------------------------------------------------------- ui / chips */
 
   click() {
     if (!this.gate('click', 40, 3, 120)) return;
-    this.tone(840, 0.05, 'sine', 0.05, 0, 620, this.uiBus);
-    this.noiseBurst(0.02, 0.02, 'highpass', 4000, 0, 1, this.uiBus);
+    this.tone(660, 0.05, 'sine', 0.035, 0, 520, this.uiBus);
+    this.noiseBurst(0.025, 0.012, 'lowpass', 2600, 0, 0.7, this.uiBus);
+  }
+
+  /** Single gentle chip-on-chip contact. */
+  chipSoft() {
+    if (!this.gate('chipSoft', 45, 4, 200)) return;
+    this.chipClick(0, 0.07, rand(2300, 3000));
   }
 
   chip() {
     if (!this.gate('chip', 45, 4, 250)) return;
-    const base = rand(3200, 4200);
-    this.chipClick(0, 0.16, base);
-    this.chipClick(rand(0.035, 0.06), 0.12, base * rand(0.85, 1.1));
-    this.chipClick(rand(0.08, 0.11), 0.08, base * rand(0.9, 1.2));
+    const base = rand(2400, 3200);
+    this.chipClick(0, 0.1, base);
+    this.chipClick(rand(0.04, 0.065), 0.075, base * rand(0.85, 1.05));
+    this.chipClick(rand(0.09, 0.12), 0.05, base * rand(0.9, 1.1));
   }
 
   chipStack() {
     if (!this.gate('chipStack', 90, 3, 500)) return;
     for (let i = 0; i < 6; i++) {
-      this.chipClick(i * rand(0.03, 0.05), 0.15 - i * 0.012, rand(2800, 4300));
+      this.chipClick(i * rand(0.035, 0.055), 0.095 - i * 0.008, rand(2200, 3300));
     }
-    this.noiseBurst(0.12, 0.05, 'lowpass', 900, 0.16);
+    this.noiseBurst(0.14, 0.035, 'lowpass', 700, 0.18);
   }
 
-  card() {
-    if (!this.gate('card', 50, 4, 300)) return;
-    this.noiseBurst(0.14, 0.1, 'bandpass', 1600, 0, 0.8, this.sfxBus, 900);
-    this.noiseBurst(0.05, 0.05, 'highpass', 5000, 0.09);
+  /* ---------------------------------------------------------- cards */
+
+  /** Card sliding over felt: soft filtered-noise swish, no tone. */
+  cardSlide() {
+    if (!this.gate('cardSlide', 50, 4, 350)) return;
+    this.noiseBurst(0.24, 0.05, 'bandpass', rand(1200, 1500), 0, 0.7, this.sfxBus, 650, 0.07);
+    this.noiseBurst(0.16, 0.022, 'lowpass', 2400, 0.02, 0.7, this.sfxBus, 1200, 0.05);
   }
 
+  /** Quiet card flip: two short paper swishes. */
+  cardFlip() {
+    if (!this.gate('cardFlip', 60, 4, 300)) return;
+    this.noiseBurst(0.09, 0.04, 'bandpass', 1500, 0, 0.8, this.sfxBus, 900, 0.03);
+    this.noiseBurst(0.08, 0.032, 'bandpass', 1100, 0.09, 0.8, this.sfxBus, 700, 0.03);
+  }
+
+  card() { this.cardSlide(); }
+
+  /** Riffle shuffle: series of soft paper bursts, low and warm. */
   shuffle() {
-    if (!this.gate('shuffle', 200, 2, 900)) return;
-    for (let i = 0; i < 9; i++) {
-      this.noiseBurst(0.07, rand(0.05, 0.1), 'bandpass', rand(1200, 2200), i * 0.07, 0.9);
+    if (!this.gate('shuffle', 250, 2, 1100)) return;
+    for (let i = 0; i < 14; i++) {
+      this.noiseBurst(0.06, rand(0.025, 0.05), 'bandpass', rand(850, 1500),
+        i * rand(0.04, 0.055), 0.8, this.sfxBus, undefined, 0.02);
     }
-    this.noiseBurst(0.2, 0.07, 'bandpass', 1400, 0.68, 0.8, this.sfxBus, 800);
+    this.noiseBurst(0.28, 0.04, 'bandpass', 1000, 0.78, 0.7, this.sfxBus, 600, 0.09);
+    this.chipClick(1.02, 0.04, 2400);
   }
 
-  rouletteTick() {
-    if (!this.gate('rouletteTick', 35, 4, 120)) return;
-    this.noiseBurst(0.025, 0.07, 'bandpass', rand(2600, 3400), 0, 5);
-    this.tone(rand(1500, 1900), 0.03, 'triangle', 0.025);
+  /* ---------------------------------------------------------- roulette */
+
+  /** Soft wooden tick (ball over a separator / pocket divider). */
+  rouletteTick() { this.ballClick(0.5); }
+
+  ballClick(intensity = 0.6) {
+    if (!this.gate('ballClick', 30, 4, 140)) return;
+    const v = clamp01(intensity);
+    this.noiseBurst(0.035, 0.015 + 0.04 * v, 'bandpass', rand(1100, 1500), 0, 2.2);
+    this.tone(rand(620, 780), 0.04, 'triangle', 0.008 + 0.016 * v);
   }
 
-  /** Decelerating ball clicks around the rim, ~2.4 s. */
+  /** Ball settling into a pocket: quiet low thock. */
+  ballPocket() {
+    if (!this.gate('ballPocket', 150, 2, 450)) return;
+    this.tone(250, 0.16, 'sine', 0.075, 0, 175, this.sfxBus, 0.25);
+    this.noiseBurst(0.06, 0.045, 'lowpass', 750, 0, 0.8);
+    this.chipClick(0.1, 0.03, 2200);
+  }
+
+  ballStop() { this.ballPocket(); }
+
+  /** Low wooden-wheel rumble loop with slow modulation. Call
+   *  rouletteWheelStop() when the wheel stops (or stopGameSounds()). */
+  rouletteWheelStart() {
+    if (!this.ctx || !this.sfxBus || this.wheelLoop) return;
+    const ctx = this.ctx;
+    const src = this.noiseSource();
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 320;
+    lp.Q.value = 0.6;
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.045, now + 0.6);
+    // Slow amplitude wobble, like a heavy wheel turning.
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.9;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.012;
+    lfo.connect(lfoGain);
+    lfoGain.connect(gain.gain);
+    src.connect(lp); lp.connect(gain); gain.connect(this.sfxBus);
+    src.start(now, rand(0, 1.5));
+    lfo.start(now);
+    this.wheelLoop = { src, gain, lfo };
+  }
+
+  rouletteWheelStop() {
+    if (!this.ctx || !this.wheelLoop) return;
+    const { src, gain, lfo } = this.wheelLoop;
+    this.wheelLoop = null;
+    const now = this.ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setTargetAtTime(0, now, 0.25);
+    window.setTimeout(() => { try { src.stop(); lfo.stop(); } catch { /* already stopped */ } }, 900);
+  }
+
+  /** Decelerating soft ball clicks around the rim, ~2.4 s. */
   rouletteBall() {
     if (!this.gate('rouletteBall', 400, 1, 2600)) return;
     let t = 0;
-    let interval = 0.055;
+    let interval = 0.06;
     while (t < 2.3) {
-      this.noiseBurst(0.025, 0.09 * (1 - t / 3.2), 'bandpass', rand(2400, 3300), t, 5);
+      const decay = 1 - t / 3.4;
+      this.noiseBurst(0.035, 0.05 * decay, 'bandpass', rand(1150, 1550), t, 2.2);
+      this.tone(rand(640, 800), 0.035, 'triangle', 0.014 * decay, t);
       t += interval;
       interval *= 1.13;
     }
-    this.ballStopAt(t + 0.05);
+    window.setTimeout(() => this.ballPocket(), (t + 0.05) * 1000);
   }
 
   rouletteSpin() {
-    if (!this.gate('rouletteSpin', 400, 1, 3000)) return;
-    this.noiseBurst(1.6, 0.035, 'bandpass', 500, 0, 2, this.sfxBus, 1100);
+    if (!this.gate('rouletteSpin', 400, 1, 3200)) return;
+    this.rouletteWheelStart();
     this.rouletteBall();
+    window.setTimeout(() => this.rouletteWheelStop(), 2600);
   }
 
-  private ballStopAt(delay: number) {
-    this.tone(290, 0.16, 'sine', 0.11, delay, 210);
-    this.noiseBurst(0.05, 0.08, 'bandpass', 950, delay, 3);
-    this.chipClick(delay + 0.09, 0.05, 2600);
+  /* ---------------------------------------------------------- coin */
+
+  /** Light metallic ring at the toss (quiet, lowpassed). */
+  coinToss() {
+    if (!this.gate('coinToss', 120, 2, 500)) return;
+    const base = rand(1750, 1950);
+    this.tone(base, 0.32, 'sine', 0.028, 0, base * 0.99, this.sfxBus, 0.3);
+    this.tone(base * 1.34, 0.2, 'sine', 0.014, 0, undefined, this.sfxBus, 0.3);
+    this.noiseBurst(0.05, 0.02, 'bandpass', 1600, 0, 1.5);
   }
 
-  ballStop() {
-    if (!this.gate('ballStop', 150, 2, 400)) return;
-    this.ballStopAt(0);
+  /** Coin hitting the surface; intensity 0..1 scales volume and ring. */
+  coinBounce(intensity = 0.7) {
+    if (!this.gate('coinBounce', 45, 4, 350)) return;
+    const v = clamp01(intensity);
+    this.tone(rand(1150, 1350), 0.14 + 0.12 * v, 'sine', 0.012 + 0.04 * v, 0, undefined, this.sfxBus, 0.25);
+    this.tone(rand(300, 360), 0.07, 'triangle', 0.02 + 0.035 * v, 0, 220);
+    this.noiseBurst(0.04, 0.015 + 0.03 * v, 'bandpass', 1300, 0, 2);
+  }
+
+  /** Coin spinning on its edge: rapid soft ticks settling down. */
+  coinEdge() {
+    if (!this.gate('coinEdge', 200, 1, 1000)) return;
+    let t = 0;
+    let interval = 0.035;
+    while (t < 0.75) {
+      this.noiseBurst(0.025, 0.028 * (1 - t), 'bandpass', rand(1400, 1800), t, 2.5);
+      t += interval;
+      interval *= 1.16;
+    }
+  }
+
+  coinLand() {
+    if (!this.gate('coinLand', 120, 2, 600)) return;
+    this.coinBounce(1);
+    this.tone(rand(1500, 1650), 0.3, 'sine', 0.03, 0.02, undefined, this.sfxBus, 0.35);
+  }
+
+  /** Full flip sequence synced to a ~0.9 s animation: toss, two decaying
+   *  bounces, edge spin, land. Callers needing exact sync should call
+   *  coinToss/coinBounce/coinEdge/coinLand at their own event moments. */
+  coinFlip() {
+    if (!this.gate('coinFlip', 200, 1, 1600)) return;
+    this.coinToss();
+    window.setTimeout(() => this.coinBounce(0.85), 620);
+    window.setTimeout(() => this.coinBounce(0.5), 800);
+    window.setTimeout(() => this.coinEdge(), 920);
+    window.setTimeout(() => this.coinLand(), 1720);
+  }
+
+  /* ---------------------------------------------------------- fortune wheel / lever / scratch */
+
+  /** Mechanical separator click for the fortune wheel. The caller drives
+   *  timing from the wheel angle; velocity 0..1 scales volume/tone. */
+  wheelClick(velocity = 0.6) {
+    if (!this.gate('wheelClick', 24, 4, 120)) return;
+    const v = clamp01(velocity);
+    this.noiseBurst(0.03, 0.012 + 0.035 * v, 'bandpass', rand(850, 1250), 0, 2);
+    this.tone(rand(420, 540), 0.035, 'triangle', 0.006 + 0.014 * v);
+  }
+
+  /** Slot lever being pulled: ratchet clicks + spring creak. */
+  leverPull() {
+    if (!this.gate('leverPull', 150, 2, 700)) return;
+    for (let i = 0; i < 5; i++) {
+      this.noiseBurst(0.03, 0.03 + i * 0.006, 'bandpass', rand(700, 1000), i * 0.07, 2.5);
+    }
+    this.tone(190, 0.3, 'triangle', 0.03, 0, 130);
+  }
+
+  /** Lever mechanism engaging at the bottom of the pull. */
+  leverClick() {
+    if (!this.gate('leverClick', 100, 2, 400)) return;
+    this.noiseBurst(0.045, 0.07, 'bandpass', 650, 0, 2);
+    this.tone(240, 0.09, 'triangle', 0.06, 0, 160);
+    this.chipClick(0.05, 0.035, 2300);
+  }
+
+  /** Quiet scratching loop while the finger moves over a scratch card. */
+  scratchStart() {
+    if (!this.ctx || !this.sfxBus || this.scratchLoopNodes) return;
+    const ctx = this.ctx;
+    const src = this.noiseSource();
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1700;
+    bp.Q.value = 0.7;
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.028, now + 0.08);
+    src.connect(bp); bp.connect(gain); gain.connect(this.sfxBus);
+    src.start(now, rand(0, 1.5));
+    this.scratchLoopNodes = { src, gain };
+  }
+
+  scratchStop() {
+    if (!this.ctx || !this.scratchLoopNodes) return;
+    const { src, gain } = this.scratchLoopNodes;
+    this.scratchLoopNodes = null;
+    const now = this.ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setTargetAtTime(0, now, 0.04);
+    window.setTimeout(() => { try { src.stop(); } catch { /* already stopped */ } }, 250);
+  }
+
+  /** One short scratch stroke (alternative to the loop). */
+  scratchTick() {
+    if (!this.gate('scratchTick', 40, 3, 160)) return;
+    this.noiseBurst(0.11, 0.03, 'bandpass', rand(1500, 2000), 0, 0.7, this.sfxBus, 1100, 0.035);
+  }
+
+  /* ---------------------------------------------------------- dice / slots / plinko */
+
+  diceBounce(intensity = 0.7) {
+    if (!this.gate('diceBounce', 45, 4, 250)) return;
+    const v = clamp01(intensity);
+    this.noiseBurst(0.045, 0.02 + 0.055 * v, 'bandpass', rand(750, 1100), 0, 2);
+    this.tone(rand(260, 380), 0.06, 'triangle', 0.015 + 0.04 * v, 0, 190);
+  }
+
+  diceLand() {
+    if (!this.gate('diceLand', 120, 2, 400)) return;
+    this.diceBounce(1);
+    this.noiseBurst(0.09, 0.04, 'lowpass', 600, 0.02);
+  }
+
+  diceRoll() {
+    if (!this.gate('diceRoll', 250, 2, 1200)) return;
+    let t = 0;
+    for (let i = 0; i < 7; i++) {
+      const v = 1 - i / 9;
+      this.noiseBurst(0.045, 0.075 * v, 'bandpass', rand(750, 1150), t, 2);
+      this.tone(rand(270, 400), 0.055, 'triangle', 0.045 * v, t, 200);
+      t += rand(0.08, 0.15);
+    }
+    window.setTimeout(() => this.diceLand(), (t + 0.04) * 1000);
   }
 
   slotStop() {
     if (!this.gate('slotStop', 60, 5, 300)) return;
-    this.noiseBurst(0.05, 0.12, 'bandpass', 700, 0, 2);
-    this.tone(180, 0.09, 'triangle', 0.12, 0, 120);
-    this.chipClick(0.03, 0.06, 3400);
+    this.noiseBurst(0.06, 0.07, 'bandpass', 560, 0, 1.8);
+    this.tone(165, 0.1, 'triangle', 0.08, 0, 115);
+    this.chipClick(0.035, 0.035, 2400);
   }
+
+  /** Wooden peg knock; pitch 0..1 maps across roughly an octave.
+   *  Hard-capped at 4 simultaneous voices for many-ball drops. */
+  plinkoPeg(pitch?: number) {
+    if (!this.gate('plinkoPeg', 40, 4, 200)) return;
+    const p = pitch === undefined ? Math.random() : clamp01(pitch);
+    const freq = 540 * Math.pow(2, p * 0.85) * rand(0.97, 1.03);
+    this.tone(freq, 0.08, 'sine', 0.055, 0, freq * 0.85, this.sfxBus, 0.2);
+    this.noiseBurst(0.025, 0.02, 'bandpass', freq * 2.2, 0, 3);
+  }
+
+  /* ---------------------------------------------------------- other games */
 
   mine() { this.mineBoom(); }
 
   mineBoom() {
     if (!this.gate('mineBoom', 250, 2, 900)) return;
-    this.noiseBurst(0.55, 0.32, 'lowpass', 900, 0, 0.7, this.sfxBus, 120);
-    this.tone(95, 0.55, 'sine', 0.32, 0, 38, this.sfxBus, 0.4);
-    this.noiseBurst(0.2, 0.1, 'bandpass', 2400, 0.02, 1);
+    this.noiseBurst(0.55, 0.24, 'lowpass', 800, 0, 0.7, this.sfxBus, 110);
+    this.tone(92, 0.55, 'sine', 0.26, 0, 38, this.sfxBus, 0.4);
+    this.noiseBurst(0.18, 0.06, 'bandpass', 1800, 0.02, 1);
   }
 
   safe() { this.safeCell(); }
 
   safeCell() {
     if (!this.gate('safeCell', 60, 4, 400)) return;
-    // Soft major-third chime, Rhodes-flavoured.
     if (!this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;
-    this.rhodes(76, now, 0.14, 0.5, this.sfxBus, true); // E5
-    this.rhodes(79, now + 0.07, 0.12, 0.6, this.sfxBus, true); // G5
+    this.rhodes(76, now, 0.12, 0.5, this.sfxBus, true, this.sfxReverbSend); // E5
+    this.rhodes(79, now + 0.07, 0.1, 0.6, this.sfxBus, true, this.sfxReverbSend); // G5
   }
 
   plane() { this.planeTakeoff(); }
 
   planeTakeoff() {
     if (!this.gate('planeTakeoff', 500, 1, 2600)) return;
-    // Filtered jet noise swelling up, no piercing tone.
-    this.noiseBurst(2.2, 0.11, 'bandpass', 380, 0, 1.2, this.sfxBus, 1500);
-    this.noiseBurst(2.2, 0.05, 'highpass', 2400, 0.3, 0.7, this.sfxBus, 5200);
-    this.tone(130, 2.0, 'triangle', 0.035, 0, 330, this.sfxBus, 0.3);
+    this.noiseBurst(2.2, 0.09, 'bandpass', 360, 0, 1.2, this.sfxBus, 1300, 0.4);
+    this.tone(125, 2.0, 'triangle', 0.03, 0, 300, this.sfxBus, 0.3);
   }
 
   crashBoom() {
     if (!this.gate('crashBoom', 300, 2, 1100)) return;
-    this.noiseBurst(0.7, 0.3, 'lowpass', 1400, 0, 0.7, this.sfxBus, 90);
-    this.tone(150, 0.7, 'triangle', 0.2, 0, 42, this.sfxBus, 0.5);
-    this.noiseBurst(0.35, 0.08, 'bandpass', 3200, 0.03, 1, this.sfxBus, 700);
+    this.noiseBurst(0.7, 0.24, 'lowpass', 1200, 0, 0.7, this.sfxBus, 90);
+    this.tone(145, 0.7, 'triangle', 0.16, 0, 42, this.sfxBus, 0.5);
+    this.noiseBurst(0.32, 0.05, 'bandpass', 2400, 0.03, 1, this.sfxBus, 600);
   }
 
-  coinFlip() {
-    if (!this.gate('coinFlip', 150, 2, 900)) return;
-    // Spinning coin: metallic partials with tremolo-like beating.
-    for (let i = 0; i < 7; i++) {
-      const f = 2100 + Math.sin(i * 1.7) * 500;
-      this.tone(f, 0.09, 'triangle', 0.045, i * 0.085);
-      this.tone(f * 1.51, 0.06, 'sine', 0.02, i * 0.085);
-    }
-    this.chipClick(0.68, 0.1, 3000);
-    this.tone(1560, 0.25, 'sine', 0.05, 0.68, undefined, this.sfxBus, 0.4);
-  }
-
-  diceRoll() {
-    if (!this.gate('diceRoll', 250, 2, 1100)) return;
-    let t = 0;
-    for (let i = 0; i < 8; i++) {
-      this.noiseBurst(0.04, rand(0.08, 0.15), 'bandpass', rand(900, 1700), t, 3);
-      this.tone(rand(300, 520), 0.05, 'triangle', 0.06, t);
-      t += rand(0.07, 0.16);
-    }
-    this.noiseBurst(0.08, 0.14, 'bandpass', 800, t + 0.05, 2);
-    this.tone(210, 0.12, 'triangle', 0.1, t + 0.05, 150);
-  }
-
-  /** Wooden peg knock; pitch 0..1 maps across roughly an octave. */
-  plinkoPeg(pitch?: number) {
-    if (!this.gate('plinkoPeg', 28, 6, 180)) return;
-    const p = pitch === undefined ? Math.random() : clamp01(pitch);
-    const freq = 620 * Math.pow(2, p * 0.9) * rand(0.97, 1.03);
-    this.tone(freq, 0.07, 'sine', 0.09, 0, freq * 0.82, this.sfxBus, 0.25);
-    this.tone(freq * 2.76, 0.035, 'sine', 0.028);
-    this.noiseBurst(0.02, 0.035, 'bandpass', freq * 3, 0, 4);
-  }
+  /* ---------------------------------------------------------- outcomes */
 
   lose() {
     if (!this.gate('lose', 250, 2, 900)) return;
     if (!this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;
-    this.rhodes(57, now, 0.16, 0.7, this.sfxBus, true); // A3
-    this.rhodes(53, now + 0.18, 0.15, 0.9, this.sfxBus, true); // F3
+    this.rhodes(57, now, 0.14, 0.7, this.sfxBus, true, this.sfxReverbSend); // A3
+    this.rhodes(53, now + 0.18, 0.13, 0.9, this.sfxBus, true, this.sfxReverbSend); // F3
   }
 
   levelUp() {
@@ -744,7 +1019,7 @@ class AudioEngine {
     if (!this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;
     [65, 69, 72, 76, 79].forEach((note, i) => {
-      this.rhodes(note, now + i * 0.11, 0.18, 1.1, this.sfxBus!, true);
+      this.rhodes(note, now + i * 0.11, 0.16, 1.1, this.sfxBus!, true, this.sfxReverbSend);
     });
     this.chipStack();
   }
@@ -754,8 +1029,8 @@ class AudioEngine {
     this.chipStack();
     if (!this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;
-    this.rhodes(72, now + 0.22, 0.14, 0.7, this.sfxBus, true);
-    this.rhodes(76, now + 0.32, 0.14, 0.9, this.sfxBus, true);
+    this.rhodes(72, now + 0.22, 0.12, 0.7, this.sfxBus, true, this.sfxReverbSend);
+    this.rhodes(76, now + 0.32, 0.12, 0.9, this.sfxBus, true, this.sfxReverbSend);
   }
 
   bigWin() { this.win(true); }
@@ -766,31 +1041,30 @@ class AudioEngine {
     const now = this.ctx.currentTime;
     const kind = this.winSound;
     if (kind === 'fanfare' || kind === 'royal') {
-      // Warm brass-ish stack: triangle + soft square through lowpass feel.
       [60, 64, 67, 72].forEach((note, i) => {
-        this.tone(mtof(note), 0.5, 'triangle', 0.13, i * 0.12, undefined, this.sfxBus, 0.5);
-        this.tone(mtof(note) / 2, 0.5, 'sine', 0.07, i * 0.12);
+        this.tone(mtof(note), 0.5, 'triangle', 0.11, i * 0.12, undefined, this.sfxBus, 0.5);
+        this.tone(mtof(note) / 2, 0.5, 'sine', 0.06, i * 0.12);
       });
       if (big) {
         [67, 71, 74, 79].forEach((note, i) => {
-          this.tone(mtof(note), 0.6, 'triangle', 0.13, 0.5 + i * 0.12, undefined, this.sfxBus, 0.5);
+          this.tone(mtof(note), 0.6, 'triangle', 0.11, 0.5 + i * 0.12, undefined, this.sfxBus, 0.5);
         });
       }
     } else if (kind === 'jazz') {
       [67, 71, 74, 78, 81].forEach((note, i) => {
-        this.rhodes(note, now + i * 0.1, 0.17, 0.8, this.sfxBus!, true);
+        this.rhodes(note, now + i * 0.1, 0.15, 0.8, this.sfxBus!, true, this.sfxReverbSend);
       });
     } else {
-      // Default: soft jazz arpeggio (Cmaj9) + a few ceramic chip clicks.
+      // Default: soft jazz arpeggio (Cmaj9) + a few ceramic chip contacts.
       const arp = big ? [60, 64, 67, 71, 74, 79, 83] : [60, 64, 67, 71, 74];
       arp.forEach((note, i) => {
-        this.rhodes(note, now + i * 0.09, 0.19, 1.0, this.sfxBus!, true);
+        this.rhodes(note, now + i * 0.09, 0.17, 1.0, this.sfxBus!, true, this.sfxReverbSend);
       });
       const clicks = big ? 10 : 5;
       for (let i = 0; i < clicks; i++) {
-        this.chipClick(0.15 + i * rand(0.05, 0.09), 0.07, rand(3000, 4400));
+        this.chipClick(0.15 + i * rand(0.05, 0.09), 0.045, rand(2400, 3300));
       }
-      if (big) this.bass(36, now, 0.5, 1.2, this.sfxBus);
+      if (big) this.bass(36, now, 0.45, 1.2, this.sfxBus);
     }
   }
 }

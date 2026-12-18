@@ -10,7 +10,7 @@ const it = (id: string, name: string, category: string, rarity: Rarity, priceChi
 const it2 = (id: string, name: string, category: string, rarity: Rarity, priceChips: number, pricePearls: number, levelReq: number, icon: string, variant: string, hue: number, c1: string, c2: string): ItemDef =>
   ({ id, name, category, rarity, priceChips, pricePearls, levelReq, visual: { icon, c1, c2, variant, hue } });
 
-/** 142 items. Direct purchase at a visible price — no loot boxes, no randomness. */
+/** 142 shop items + wheel exclusives. Direct purchase at a visible price — no loot boxes, no randomness. */
 export const ITEMS: ItemDef[] = [
   // Одежда
   it('cloth_suit_black', 'Чёрный смокинг', 'clothing', 'rare', 8000, 0, 2, 'suit', '#1a1a22', '#d4af37'),
@@ -165,6 +165,17 @@ export const ITEMS: ItemDef[] = [
   it2('anim_supernova', 'Анимация «Сверхновая»', 'victory_anim', 'mythic', 0, 210, 66, '💥', 'supernova', 20, '#ff7a18', '#ffffff'),
   it2('sound_slot_bell', 'Звук «Колокольчик»', 'win_sound', 'uncommon', 4800, 0, 4, '🔔', 'slot_bell', 45, '#ffd700', '#ffffff'),
   it2('sound_chips_stack', 'Звук «Стопка фишек»', 'win_sound', 'rare', 13500, 0, 9, '🪙', 'chip_stack', 155, '#2ee6a8', '#ffd700'),
+  // 3.0: wheel-of-fortune exclusives (not sold in shop; filtered by id prefix)
+  it2('wheel_frame_fortune', 'Рамка «Колесо фортуны»', 'frame', 'rare', 0, 0, 1, '🎡', 'fortune_frame', 45, '#d4af37', '#7c2d12'),
+  it2('wheel_cloth_lucky', 'Пиджак «Счастливчик»', 'clothing', 'epic', 0, 0, 1, '🍀', 'lucky_jacket', 140, '#0b3d2e', '#ffd700'),
+  it2('wheel_hat_clover', 'Шляпа с клевером', 'hat', 'common', 0, 0, 1, '🎩', 'clover_hat', 140, '#14532d', '#2ee6a8'),
+  it2('wheel_emoji_spin', 'Реакция «Крутится!»', 'emoji', 'uncommon', 0, 0, 1, '🎡', 'spin_emoji', 45, '#ffd700', '#ff5ca8'),
+  it2('wheel_title_fortune', 'Титул «Любимец фортуны»', 'title', 'epic', 0, 0, 1, '🍀', 'fortune_title', 140, '#0b3d2e', '#ffd700'),
+  it2('wheel_chips_fortune', 'Фишки «Фортуна»', 'chip_style', 'legendary', 0, 0, 1, '🪙', 'fortune_chips', 45, '#b8860b', '#fff3c4'),
+  it2('wheel_mask_gold', 'Золотая маска колеса', 'mask', 'legendary', 0, 0, 1, '🎭', 'gold_mask', 45, '#8a6d1f', '#ffe98a'),
+  it2('wheel_bg_casino_night', 'Фон «Ночь в казино»', 'background', 'mythic', 0, 0, 1, '🌃', 'casino_night', 260, '#0b1026', '#ff2e4d'),
+  it2('wheel_card_fortune', 'Рубашка «Фортуна»', 'card_back', 'mythic', 0, 0, 1, '🂠', 'fortune_back', 45, '#3b0764', '#ffd700'),
+  it2('wheel_watch_fortune', 'Часы «Фортуна»', 'watch', 'mythic', 0, 0, 1, '⌚', 'fortune_watch', 45, '#1a1a22', '#ffd700'),
   it2('sound_legend', 'Звук «Легенда»', 'win_sound', 'mythic', 220000, 0, 62, '🎺', 'legend_sound', 45, '#ffd700', '#ff2e4d'),
 ];
 
@@ -193,5 +204,7 @@ export const QUEST_POOL: QuestDef[] = [
   { id: 'q_blackjack_5', name: '5 раундов в блэкджек', metric: 'game:blackjack', target: 5, rewardChips: 250, rewardPearls: 0 },
   { id: 'q_roulette_5', name: '5 раундов в рулетку', metric: 'game:roulette', target: 5, rewardChips: 250, rewardPearls: 0 },
   { id: 'q_slots_10', name: '10 спинов в слотах', metric: 'game:slots', target: 10, rewardChips: 300, rewardPearls: 0 },
+  { id: 'q_hilo_5', name: '5 раундов в Hi-Lo', metric: 'game:hilo', target: 5, rewardChips: 300, rewardPearls: 0 },
+  { id: 'q_keno_3', name: '3 билета в Кено', metric: 'game:keno', target: 3, rewardChips: 300, rewardPearls: 1 },
   { id: 'q_mult_3', name: 'Выигрыш с множителем ×3+', metric: 'mult3', target: 1, rewardChips: 450, rewardPearls: 1 },
 ];

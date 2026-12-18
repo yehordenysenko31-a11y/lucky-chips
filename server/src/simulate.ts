@@ -2,9 +2,9 @@
 import { writeFileSync } from 'node:fs';
 import {
   newShoe, handValue, isBlackjack, roulettePayout, SLOT_MACHINES, spinSlotsOnce, slotsExactRtp,
-  minesMultiplier, diceMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, plinkoExactRtp, dropPlinko, randInt,
+  minesMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, plinkoExactRtp, dropPlinko, randInt,
 } from './games.js';
-import { crashPointFromSeed, newServerSeed } from './rng.js';
+import { hiloProbabilities, drawKeno, kenoPayout, generateScratch, SCRATCH_TICKETS } from './games2.js';
 
 const N = Number(process.argv[2] ?? 100000);
 const results: Record<string, { rounds: number; wagered: number; returned: number; rtp: number; strategy: string }> = {};
@@ -67,19 +67,48 @@ for (const m of SLOT_MACHINES) {
   }
   record('mines', N, returned, `3 mines, cash out after 5 cells at x${mult}`);
 }
-// Crash: auto-cashout x2.00, provably-fair points
+// Hi-Lo: always pick the likelier side, cash out after 3 correct guesses
 {
   let returned = 0;
-  const seed = newServerSeed();
-  for (let i = 0; i < N; i++) if (crashPointFromSeed(seed, 'simulation', i) > 2.0) returned += 2.0;
-  record('crash', N, returned, 'auto-cashout x2.00');
+  for (let i = 0; i < N; i++) {
+    const deck = Array.from({ length: 52 }, (_, k) => 2 + (k % 13));
+    for (let k = deck.length - 1; k > 0; k--) { const j = randInt(k + 1); [deck[k], deck[j]] = [deck[j], deck[k]]; }
+    let current = deck.pop()!; const seen = [current]; let mult = 1; let alive = true;
+    for (let step = 0; step < 3; step++) {
+      const p = hiloProbabilities(current, seen);
+      const higher = p.higher >= p.lower;
+      const next = deck.pop()!;
+      if ((higher && next > current) || (!higher && next < current)) {
+        mult *= higher ? p.multHigher : p.multLower; current = next; seen.push(next);
+      } else { alive = false; break; }
+    }
+    if (alive) returned += mult;
+  }
+  record('hilo', N, returned, 'likelier side, cash out after 3');
 }
-// Dice under 50 / Coin / Plinko med
+// Keno: 5 picks, each risk
+for (const risk of ['low', 'med', 'high'] as const) {
+  let returned = 0;
+  const picks = [3, 11, 27, 42, 68];
+  for (let i = 0; i < N; i++) {
+    const drawn = drawKeno();
+    const matches = picks.filter(n => drawn.includes(n)).length;
+    returned += kenoPayout(risk, picks.length, matches);
+  }
+  record(`keno:${risk}`, N, returned, '5 picks, 12 drawn of 80');
+}
+// Scratch: exact RTP per ticket
+for (const t of SCRATCH_TICKETS) {
+  let returned = 0;
+  const n = Math.min(N, 100000);
+  for (let i = 0; i < n; i++) returned += generateScratch(t.id).payoutChips / t.price;
+  results[`scratch:${t.id}`] = { rounds: n, wagered: n, returned: Math.round(returned), rtp: Math.round(returned / n * 10000) / 100, strategy: `ticket ${t.price} chips` };
+}
+// Dice: exact number x5.7 / Coin / Plinko med
 {
   let returned = 0;
-  const { multiplier } = diceMultiplier(50, 'under');
-  for (let i = 0; i < N; i++) if (randInt(10000) / 100 < 50) returned += multiplier;
-  record('dice', N, returned, 'under 50');
+  for (let i = 0; i < N; i++) if (randInt(6) + 1 === 5) returned += 5.7;
+  record('dice', N, returned, 'exact number, pays x5.7');
 }
 {
   let returned = 0;

@@ -108,18 +108,6 @@ export const SLOT_MACHINES: SlotMachine[] = [
     ],
     scatter: { icon: 'SCATTER', weight: 10, pays: [3, 15, 75] },
   },
-  {
-    id: 'emerald', name: 'Лунный свет', theme: 'emerald', freeSpins: 10,
-    symbols: [
-      { id: 'star', icon: '⭐', weight: 24, pays: [1.2, 4.9, 17.6] },
-      { id: 'gem_purple', icon: '🔮', weight: 22, pays: [2.4, 6.9, 29.4] },
-      { id: 'moon', icon: '🌙', weight: 18, pays: [3.5, 11.8, 58.8] },
-      { id: 'crown', icon: '👑', weight: 14, pays: [5.9, 23.5, 141] },
-      { id: 'horseshoe', icon: '🧲', weight: 10, pays: [11.8, 58.8, 470] },
-      { id: 'moon_gem', icon: '💠', weight: 6, pays: [29.4, 235, 2350] },
-    ],
-    scatter: { icon: 'SCATTER', weight: 8, pays: [3, 15, 75] },
-  },
 ];
 
 export interface SlotSpin { reels: string[]; multiplier: number; scatters: number; winSymbol: string | null; winCount: number }
@@ -182,9 +170,6 @@ export function minesMultiplier(mines: number, revealedSafe: number): number {
 
 // ---------- Crash ----------
 export const CRASH_GROWTH = 0.12; // multiplier = e^(0.12 * seconds)
-export function crashMultiplierAt(elapsedMs: number): number {
-  return Math.floor(Math.exp(CRASH_GROWTH * elapsedMs / 1000) * 100) / 100;
-}
 
 // ---------- Dice / Coin / Plinko ----------
 export function diceMultiplier(target: number, direction: 'under' | 'over'): { prob: number; multiplier: number } {

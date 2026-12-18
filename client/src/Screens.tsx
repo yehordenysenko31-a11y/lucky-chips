@@ -3,7 +3,10 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { api, fmt } from './api';
 import { audio, MUSIC_TRACKS } from './audio';
 import { haptic } from './telegram';
-import Character, { type Item } from './Character';
+import Character, { DEFAULT_APPEARANCE, type Appearance, type Item } from './Character';
+import CharacterEditor from './CharacterEditor';
+import { LanguagePicker, PlayerCard, flagOf } from './Social';
+import { detectLang, type Lang } from './i18n';
 import type { Ctx } from './Games';
 
 export const CATEGORIES: [string, string][] = [
@@ -409,7 +412,7 @@ export function Path({ ctx, items }: { ctx: Ctx; items: Item[] }) {
 // ---------------- Profile ----------------
 const GAME_NAMES: Record<string, string> = {
   blackjack: 'Блэкджек', roulette: 'Рулетка', slots: 'Слоты', mines: 'Мины',
-  crash: 'Краш', dice: 'Кости', coin: 'Орёл и решка', plinko: 'Плинко', poker: 'Покер',
+  hilo: 'Hi-Lo', keno: 'Кено', scratch: 'Скретч', dice: 'Кости', coin: 'Орёл и решка', plinko: 'Плинко', poker: 'Покер',
 };
 
 export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
@@ -418,7 +421,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   const [nickname, setNickname] = useState('');
   const [leaderboard, setLeaderboard] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
-  const [fair, setFair] = useState({ game: 'crash', serverSeed: '', clientSeed: me.user.clientSeed, nonce: '', mines: 3 });
+  const [fair, setFair] = useState({ game: 'mines', serverSeed: '', clientSeed: me.user.clientSeed, nonce: '', mines: 3 });
   const [fairResult, setFairResult] = useState<any>(null);
   const [outfitName, setOutfitName] = useState('');
   const ownedItems = items.filter(i => me.inventory.includes(i.id));
@@ -642,6 +645,63 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         </div>
       </div>
 
+      <div className="section-title">Язык / Language</div>
+      <div className="card">
+        <LanguagePicker lang={(s.language || detectLang()) as Lang}
+          setLang={async (l) => { await saveSettings({ language: l }); }} />
+      </div>
+
+      <div className="section-title">Персонаж</div>
+      <div className="card">
+        <CharacterEditor
+          value={{ ...DEFAULT_APPEARANCE, ...(me.user.appearance ?? {}) } as Appearance}
+          equipped={me.equipped} items={items}
+          onChange={async (appearance) => {
+            await api.post('/api/profile/appearance', { appearance }).catch(() => {});
+            await ctx.refresh();
+          }} />
+      </div>
+
+      <PlayerCard ctx={ctx} items={items} />
+
+      <div className="section-title">Приватность и общение</div>
+      <div className="card">
+        <div className="setting-row">
+          <label>🤖 Общение с ботами в чате</label>
+          <button className={`switch ${s.botChatEnabled !== false ? 'on' : ''}`} aria-label="Боты в чате"
+            onClick={() => saveSettings({ botChatEnabled: s.botChatEnabled === false })} />
+        </div>
+        <div className="setting-row">
+          <label>Скрывать мой онлайн-статус</label>
+          <button className={`switch ${s.hideStatus ? 'on' : ''}`} aria-label="Скрыть статус"
+            onClick={() => saveSettings({ hideStatus: !s.hideStatus })} />
+        </div>
+        <div className="setting-row">
+          <label>Скрывать мои события из ленты друзей</label>
+          <button className={`switch ${s.hideFeed ? 'on' : ''}`} aria-label="Скрыть ленту"
+            onClick={() => saveSettings({ hideFeed: !s.hideFeed })} />
+        </div>
+        <div className="setting-row">
+          <label>Кто может приглашать за стол</label>
+          <div className="cat-row" style={{ margin: 0 }}>
+            {[['all', 'Все'], ['friends', 'Друзья'], ['none', 'Никто']].map(([id, name]) => (
+              <button key={id} className={`cat-chip ${(s.invitePolicy || 'friends') === id ? 'active' : ''}`}
+                onClick={() => saveSettings({ invitePolicy: id })}>{name}</button>
+            ))}
+          </div>
+        </div>
+        <div className="muted">Ваш игровой ID: <b>{me.user.gameId}</b> {flagOf(me.user.country)} — по нему вас находят друзья.</div>
+      </div>
+
+      <div className="section-title">Проверка звуков</div>
+      <div className="card">
+        <div className="btn-row">
+          {([['card', '🃏 Карты'], ['chip', '🪙 Фишки'], ['wheel', '🎡 Колесо'], ['ui', '🔔 Интерфейс'], ['sfx', '🎲 Эффекты'], ['music', '🎷 Музыка']] as const).map(([kind, name]) => (
+            <button key={kind} className="btn btn-ghost" onClick={() => { audio.start(); (audio as any).previewSound?.(kind); }}>{name}</button>
+          ))}
+        </div>
+      </div>
+
       <div className="section-title">Ответственная игра</div>
       <div className="card">
         <div className="muted" style={{ lineHeight: 1.55 }}>
@@ -659,9 +719,9 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
       <div className="card">
         <div className="muted">Ваш client seed: <b>{me.user.clientSeed}</b></div>
         <div className="cat-row">
-          {['crash', 'mines'].map(g => (
+          {['mines'].map(g => (
             <button key={g} className={`cat-chip ${fair.game === g ? 'active' : ''}`}
-              onClick={() => setFair({ ...fair, game: g })}>{g === 'crash' ? 'Краш' : 'Мины'}</button>
+              onClick={() => setFair({ ...fair, game: g })}>Мины</button>
           ))}
         </div>
         <input placeholder="Server seed (раскрыт после раунда)" style={{ width: '100%', marginBottom: 8 }}
@@ -685,7 +745,6 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         {fairResult && (
           <div className="fair-box" style={{ marginTop: 10 }}>
             SHA-256(server seed) = {fairResult.hash}<br />
-            {fairResult.crashPoint !== undefined && `Точка краша: ×${fairResult.crashPoint}`}
             {fairResult.minePositions && `Позиции мин: ${fairResult.minePositions.join(', ')}`}
           </div>
         )}

@@ -32,11 +32,13 @@ export const CONFIG = {
     roulette: { name: 'Рулетка', rtp: 97.3 },
     slots: { name: 'Слоты', rtp: 96.5 },
     mines: { name: 'Мины', rtp: 97.0 },
-    crash: { name: 'Краш', rtp: 97.0 },
     dice: { name: 'Кости', rtp: 97.0 },
     coin: { name: 'Орёл и решка', rtp: 97.0 },
     plinko: { name: 'Плинко', rtp: 96.5 },
     poker: { name: 'Покер', rtp: 0 }, // vs bots, no fixed RTP
+    hilo: { name: 'Hi-Lo', rtp: 97.0 },
+    keno: { name: 'Кено', rtp: 96.0 },
+    scratch: { name: 'Скретч-карты', rtp: 95.0 },
   } as Record<string, { name: string; rtp: number; decks?: number; blackjackPays?: number }>,
 };
 
@@ -48,3 +50,12 @@ export function levelFromXp(xp: number): number {
 export function maxBetForLevel(level: number): number {
   return level >= CONFIG.limits.vipLevel ? CONFIG.limits.vipMaxBet : CONFIG.limits.maxBet;
 }
+
+/** 3.0 game halls: access by level, bet ranges; math/RTP identical in every hall. */
+export const HALLS = [
+  { id: 'bronze', name: 'Bronze', level: 1, minBet: 10, maxBet: 500 },
+  { id: 'silver', name: 'Silver', level: 10, minBet: 50, maxBet: 2500 },
+  { id: 'gold', name: 'Gold', level: 25, minBet: 250, maxBet: 10000 },
+  { id: 'black', name: 'Black Room', level: 50, minBet: 1000, maxBet: 50000 },
+] as const;
+export type HallId = typeof HALLS[number]['id'];

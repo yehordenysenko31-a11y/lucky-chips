@@ -5,6 +5,8 @@ import { audio } from './audio';
 import { haptic } from './telegram';
 import { PlayingCard, Chip } from './art';
 import { GameShell, type Ctx } from './Games';
+import Character from './Character';
+import { ChatPanel } from './Social';
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 const RANK_LABEL = (r: number) => r === 14 ? 'A' : r === 13 ? 'K' : r === 12 ? 'Q' : r === 11 ? 'J' : String(r);
@@ -14,11 +16,17 @@ const PERSONALITY: Record<string, string> = {
   novice: 'новичок', bluffer: 'любитель блефа', unpredictable: 'непредсказуемый',
 };
 const AVA_COLORS = ['#7a1f2b', '#0e4d33', '#1c2b4a', '#5a3a8a', '#8a5a12', '#0f5a6b', '#6b1f4d'];
-const COMBOS = [
-  ['Стрит-флеш', '5 карт подряд одной масти'], ['Каре', '4 карты одного ранга'],
-  ['Фулл-хаус', 'тройка + пара'], ['Флеш', '5 карт одной масти'],
-  ['Стрит', '5 карт подряд'], ['Тройка', '3 карты одного ранга'],
-  ['Две пары', 'две разные пары'], ['Пара', '2 карты одного ранга'], ['Старшая карта', 'ничего из выше'],
+const COMBOS: [string, string, [string, string][]][] = [
+  ['Роял-флеш', 'Пять старших карт одной масти от десятки до туза', [['10','♠'],['J','♠'],['Q','♠'],['K','♠'],['A','♠']]],
+  ['Стрит-флеш', 'Пять карт подряд одной масти', [['6','♥'],['7','♥'],['8','♥'],['9','♥'],['10','♥']]],
+  ['Каре', 'Четыре карты одного ранга', [['K','♠'],['K','♥'],['K','♦'],['K','♣'],['7','♠']]],
+  ['Фулл-хаус', 'Тройка и пара', [['Q','♠'],['Q','♥'],['Q','♦'],['9','♣'],['9','♠']]],
+  ['Флеш', 'Пять карт одной масти', [['2','♦'],['6','♦'],['9','♦'],['J','♦'],['A','♦']]],
+  ['Стрит', 'Пять карт подряд разных мастей', [['5','♣'],['6','♦'],['7','♠'],['8','♥'],['9','♣']]],
+  ['Тройка (сет)', 'Три карты одного ранга', [['8','♠'],['8','♥'],['8','♦'],['K','♣'],['3','♠']]],
+  ['Две пары', 'Две разные пары', [['J','♠'],['J','♥'],['4','♦'],['4','♣'],['A','♠']]],
+  ['Пара', 'Две карты одного ранга', [['10','♠'],['10','♥'],['K','♦'],['7','♣'],['2','♠']]],
+  ['Старшая карта', 'Ни одной комбинации — решает старшая карта', [['A','♠'],['J','♥'],['8','♦'],['5','♣'],['3','♠']]],
 ];
 
 /** Rough current-hand label for the player (client-side hint only). */
@@ -57,6 +65,10 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
   const [raiseTo, setRaiseTo] = useState(0);
   const [showCombos, setShowCombos] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [botProfiles, setBotProfiles] = useState<any[]>([]);
+  const [history, setHistory] = useState<any[]>([]);
+  const [tableTheme, setTableTheme] = useState('emerald');
   const [message, setMessage] = useState('');
   const playingSteps = useRef(false);
 
@@ -64,6 +76,8 @@ export function Poker({ ctx }: { ctx: Ctx }) {
     api.get('/api/games/poker/active').then(r => {
       if (r.session) { setSession(r.session); setTable(r.session.table); }
     }).catch(() => {});
+    api.get('/api/bots?n=6').then(r => setBotProfiles(r.bots)).catch(() => {});
+    api.get('/api/poker/history').then(r => setHistory(r.history)).catch(() => {});
   }, []);
 
   const playSteps = async (steps: any[], finalTable: any) => {
@@ -84,7 +98,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   const start = async () => {
     setBusy(true); setMessage('');
     try {
-      const r = await api.post('/api/games/poker/start', { botCount, difficulty, smallBlind, buyIn });
+      const r = await api.post('/api/games/poker/start', { botCount, difficulty, smallBlind, buyIn, minBuyIn: smallBlind * 20, maxBuyIn: smallBlind * 200, botNames: botProfiles.slice(0, botCount).map((b: any) => b.name) });
       setSession(r);
       audio.shuffle();
       await playSteps(r.steps ?? [], r.table);
@@ -123,7 +137,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
     try {
       const r = await api.post('/api/games/poker/leave', { sessionId: session.sessionId });
       setMessage(`Вы покинули стол: забрали ${fmt(r.cashedOut)} фишек (бай-ин ${fmt(r.buyIn)}, итог ${r.net >= 0 ? '+' : ''}${fmt(r.net)})`);
-      setSession(null); setTable(null);
+      setSession(null); setTable(null); setConfirmLeave(false);
       audio.chipStack();
       await ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
@@ -142,10 +156,10 @@ export function Poker({ ctx }: { ctx: Ctx }) {
     if (i === 0) return { left: '50%', top: '96%' };
     const bots = total - 1;
     const t = (i - 1) / Math.max(1, bots - 1 || 1); // 0..1
-    const angle = Math.PI * (0.92 - t * 0.84); // left-bottom -> top -> right-bottom (upper arc)
-    const x = 50 + Math.cos(angle) * 44;
-    const y = 50 - Math.sin(angle) * 46;
-    return { left: `${x}%`, top: `${Math.max(6, y)}%` };
+    const angle = Math.PI * (0.90 - t * 0.80); // upper arc, clamped inside the table
+    const x = Math.min(86, Math.max(14, 50 + Math.cos(angle) * 38));
+    const y = Math.min(78, Math.max(10, 50 - Math.sin(angle) * 40));
+    return { left: `${x}%`, top: `${y}%` };
   };
 
   return (
@@ -183,15 +197,33 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               <button key={v} className={`cat-chip ${buyIn === v ? 'active' : ''}`} onClick={() => setBuyIn(v)}>{fmt(v)}</button>
             ))}
           </div>
+          <div className="muted">Оформление стола</div>
+          <div className="cat-row">
+            {[['emerald', 'Изумруд'], ['burgundy', 'Бордо'], ['sapphire', 'Сапфир'], ['black', 'Black Room']].map(([id, name]) => (
+              <button key={id} className={`cat-chip ${tableTheme === id ? 'active' : ''}`} onClick={() => setTableTheme(id)}>{name}</button>
+            ))}
+          </div>
+          <div className="muted" style={{ fontSize: 12.5 }}>
+            Боты сядут со стеками 85–100% от вашего бай-ина. Блайнды одинаковы для всех и не зависят от стека.
+          </div>
           <button className="btn btn-gold" disabled={busy} onClick={start} style={{ marginTop: 10 }}>
             Сесть за стол · {fmt(buyIn)}
           </button>
+          {history.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <div className="muted" style={{ fontWeight: 800 }}>История сессий</div>
+              {history.slice(0, 5).map((h: any, i: number) => (
+                <div key={i} className="lb-row"><span>{h.summary}</span>
+                  <span style={{ color: h.net >= 0 ? '#2ee6a8' : '#ff7a7a', fontWeight: 800 }}>{h.net >= 0 ? '+' : ''}{fmt(h.net)}</span></div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {session && table && (
         <>
-          <div className="poker-table">
+          <div className="poker-table" style={tableTheme === 'burgundy' ? { filter: 'hue-rotate(-55deg) saturate(1.1)' } : tableTheme === 'sapphire' ? { filter: 'hue-rotate(65deg)' } : tableTheme === 'black' ? { filter: 'saturate(.35) brightness(.75)' } : undefined}>
             <div className="pot-label">
               Банк: {fmt(table.pot)}{table.currentBet > 0 ? ` · ставка ${fmt(table.currentBet)}` : ''}
             </div>
@@ -229,11 +261,13 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                       </>
                     )}
                   </div>
-                  <div className="ava" style={{ background: `radial-gradient(circle at 35% 30%, ${AVA_COLORS[i % AVA_COLORS.length]}, #101018)` }}>
-                    {p.name.replace(/ \(бот\)/, '').slice(0, 1)}
-                    {p.isDealer && <span className="dealer-btn" style={{ right: -10, bottom: -6 }}>D</span>}
+                  <div style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
+                    {i === 0
+                      ? <Character appearance={ctx.me.user.appearance} equipped={ctx.me.equipped} size={46} variant="avatar" bare />
+                      : <Character appearance={botProfiles[i - 1]?.appearance} size={46} variant="avatar" bare />}
+                    {p.isDealer && <span className="dealer-btn" style={{ position: 'absolute', right: 2, bottom: 0 }}>D</span>}
                   </div>
-                  <div className="pname">{p.name.replace(/ \(бот\)/, '').split(' ')[0]}{p.isBot ? <span style={{ opacity: .65, fontWeight: 600 }}> · бот</span> : null}</div>
+                  <div className="pname">{p.name.replace(/ \(бот\)/, '')}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
                   <div className="pstack">{fmt(p.stack)}{p.allIn ? ' · ALL-IN' : ''}</div>
                   {p.betThisRound > 0 && (
                     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4 }}>
@@ -283,7 +317,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                   <button className="btn btn-gold" disabled={busy || (me?.stack ?? 0) <= 0} onClick={next}>Следующая раздача</button>
                   <button className="btn btn-ghost" disabled={busy} onClick={leave}>Покинуть стол</button>
                 </div>
-                {(me?.stack ?? 0) <= 0 && <div className="muted" style={{ marginTop: 8 }}>Стек закончился — покиньте стол и сядьте заново.</div>}
+                {(me?.stack ?? 0) <= 0 && <div className="muted" style={{ marginTop: 8 }}>Стек закончился — докупите фишки ниже или покиньте стол.</div>}
               </motion.div>
             )}
           </AnimatePresence>
@@ -326,21 +360,53 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               Ход: {table.players[table.currentPlayer]?.name}…
             </div>
           )}
-          {!handOver && (
-            <button className="btn btn-ghost" disabled={busy} onClick={leave} style={{ marginTop: 12 }}>
-              Выйти из-за стола (после раздачи)
+          <button className="btn btn-red" style={{ marginTop: 12 }}
+            onClick={() => handOver ? leave() : setConfirmLeave(true)}>
+            Покинуть стол
+          </button>
+          {handOver && (me?.stack ?? 0) <= 0 && (
+            <button className="btn btn-gold" disabled={busy} style={{ marginTop: 10 }}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const r = await api.post('/api/games/poker/rebuy', { sessionId: session.sessionId, amount: buyIn });
+                  setSession(r); setTable(r.table); await ctx.refresh();
+                } catch (e: any) { ctx.toast(e.message); }
+                finally { setBusy(false); }
+              }}>
+              Докупить {fmt(buyIn)} фишек
             </button>
           )}
+          <ChatPanel ctx={ctx} scope="global" scopeId={`poker-solo-${session.sessionId}`}
+            botIds={botProfiles.slice(0, botCount).map((b: any) => b.id)} game="poker" compact />
         </>
       )}
 
+      {confirmLeave && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h2>Покинуть стол?</h2>
+            <p className="muted">Вы действительно хотите покинуть стол? Текущая рука будет сброшена. Фишки, уже внесённые в банк, останутся в раздаче.</p>
+            <div className="btn-row">
+              <button className="btn btn-red" disabled={busy} onClick={leave}>Покинуть стол</button>
+              <button className="btn btn-ghost" onClick={() => setConfirmLeave(false)}>Остаться</button>
+            </div>
+          </div>
+        </div>
+      )}
       <button className="btn btn-ghost" style={{ marginTop: 14 }} onClick={() => setShowCombos(s => !s)}>
         {showCombos ? 'Скрыть комбинации' : 'Справочник комбинаций'}
       </button>
       {showCombos && (
         <div className="card" style={{ marginTop: 10 }}>
-          {COMBOS.map(([name, desc], i) => (
-            <div key={name} className="lb-row"><span><b>{i + 1}. {name}</b></span><span className="muted">{desc}</span></div>
+          {COMBOS.map(([name, desc, cards], i) => (
+            <div key={name} style={{ padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,.06)' }}>
+              <div style={{ fontWeight: 900 }}>{i + 1}. {name}</div>
+              <div style={{ display: 'flex', gap: 5, margin: '7px 0' }}>
+                {cards.map(([rank, suit], ci) => <PlayingCard key={ci} rank={rank} suit={suit} width={40} />)}
+              </div>
+              <div className="muted">{desc}</div>
+            </div>
           ))}
         </div>
       )}

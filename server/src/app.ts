@@ -14,20 +14,47 @@ import { ACHIEVEMENTS_V2, LEVEL_REWARDS, WEEKLY_QUESTS, rewardForLevel } from '.
 import {
   newShoe, handValue, isBlackjack, roulettePayout, SLOT_MACHINES, spinSlotsOnce,
   minesMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, PLINKO_ROW_OPTIONS, rouletteBetNumbers, ROULETTE_MULTIPLIERS, ROULETTE_ORDER,
-  dropPlinko, randInt, rouletteBetsError, rouletteBetsTotal, type Card, type RouletteBet,
+  dropPlinko, plinkoChances, plinkoVolatility, plinkoExactRtp, PLINKO_ALL_ROW_OPTIONS, randInt, rouletteBetsError, rouletteBetsTotal, type Card, type RouletteBet,
 } from './games.js';
-import { newServerSeed, hashSeed, minePositionsFromSeed } from './rng.js';
+import { newServerSeed, hashSeed, minePositionsFromSeed, plinkoPathFromSeed } from './rng.js';
 import { createTable, startHand, applyAction, botDecide, publicView, type PokerTable, type PokerAction } from './poker.js';
 import { registerApp3 } from './app3.js';
-import { KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MAX_PICKS } from './games2.js';
+import { KENO_TABLE, KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MIN_PICKS, KENO_MAX_PICKS, kenoExactRtp, kenoWinChance, kenoProfitChance } from './games2.js';
 import { HALLS } from './config.js';
 
 // Static catalog/config payloads: built once per process, zero DB queries.
 const SHOP_PAYLOAD = { items: ITEMS.filter(i => !i.id.startsWith('wheel_')) };
+const KENO_RTP: Record<number, number> = {};
+const KENO_WIN_CHANCE: Record<number, number> = {};
+const KENO_PROFIT_CHANCE: Record<number, number> = {};
+for (let picks = KENO_MIN_PICKS; picks <= KENO_MAX_PICKS; picks++) {
+  KENO_RTP[picks] = Math.round(kenoExactRtp(picks) * 10000) / 10000;
+  KENO_WIN_CHANCE[picks] = Math.round(kenoWinChance(picks) * 10000) / 10000;
+  KENO_PROFIT_CHANCE[picks] = Math.round(kenoProfitChance(picks) * 10000) / 10000;
+}
+const PLINKO_CHANCES: Record<number, number[]> = {};
+const PLINKO_VOLATILITY: Record<number, Record<string, number>> = {};
+const PLINKO_RTP: Record<number, Record<string, number>> = {};
+for (const rows of PLINKO_ALL_ROW_OPTIONS) {
+  PLINKO_CHANCES[rows] = plinkoChances(rows).map(p => Math.round(p * 1e6) / 1e6);
+  PLINKO_VOLATILITY[rows] = {};
+  PLINKO_RTP[rows] = {};
+  for (const risk of ['low', 'med', 'high']) {
+    PLINKO_VOLATILITY[rows][risk] = Math.round(plinkoVolatility(PLINKO_TABLES[rows][risk]) * 10000) / 10000;
+    PLINKO_RTP[rows][risk] = Math.round(plinkoExactRtp(PLINKO_TABLES[rows][risk]) * 10000) / 10000;
+  }
+}
 const CONFIG_PAYLOAD = {
   games: CONFIG.games, limits: CONFIG.limits, dailyBonus: CONFIG.dailyBonus,
-  slotMachines: SLOT_MACHINES, plinkoTables: PLINKO_TABLES, plinkoRows: PLINKO_ROW_OPTIONS, rouletteOrder: ROULETTE_ORDER, rouletteMultipliers: ROULETTE_MULTIPLIERS, coinMultiplier: COIN_MULTIPLIER,
-  nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass, keno: { field: KENO_FIELD, draw: KENO_DRAW, maxPicks: KENO_MAX_PICKS, tables: KENO_TABLES }, halls: HALLS,
+  slotMachines: SLOT_MACHINES, plinkoTables: PLINKO_TABLES, plinkoRows: PLINKO_ROW_OPTIONS,
+  plinko: { rows: PLINKO_ROW_OPTIONS, legacyRows: [10, 14], tables: PLINKO_TABLES, chances: PLINKO_CHANCES, volatility: PLINKO_VOLATILITY, rtp: PLINKO_RTP },
+  rouletteOrder: ROULETTE_ORDER, rouletteMultipliers: ROULETTE_MULTIPLIERS, coinMultiplier: COIN_MULTIPLIER,
+  nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass,
+  keno: {
+    field: KENO_FIELD, draw: KENO_DRAW, minPicks: KENO_MIN_PICKS, maxPicks: KENO_MAX_PICKS,
+    table: KENO_TABLE, tables: KENO_TABLES, rtp: KENO_RTP, winChance: KENO_WIN_CHANCE, profitChance: KENO_PROFIT_CHANCE,
+  },
+  halls: HALLS,
 };
 
 export interface AppOptions { dbPath?: string; botToken?: string; allowDevAuth?: boolean; requireInitData?: boolean; clientDist?: string; logger?: boolean }
@@ -377,11 +404,16 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       .map(r => ({ ...r, multiplier: Math.round(r.multiplier * 100) / 100 })),
   }));
   app.post('/api/fair/verify', async (req) => {
-    const { game, serverSeed, clientSeed, nonce, mines } = body(req);
+    const { game, serverSeed, clientSeed, nonce, mines, rows } = body(req);
     if (!serverSeed || !clientSeed || nonce === undefined) throw new ApiError(400, 'Нужны serverSeed, clientSeed и nonce');
     const hash = hashSeed(String(serverSeed));
     if (game === 'mines') return { hash, minePositions: minePositionsFromSeed(String(serverSeed), String(clientSeed), Number(nonce), Math.min(24, Math.max(1, Number(mines) || 3))) };
-    throw new ApiError(400, 'Проверка доступна для мин');
+    if (game === 'plinko') {
+      const r = [8, 10, 12, 14, 16].includes(Number(rows)) ? Number(rows) : 12;
+      const path = plinkoPathFromSeed(String(serverSeed), String(clientSeed), Number(nonce), r);
+      return { hash, path, cell: path.reduce((a, b) => a + b, 0) };
+    }
+    throw new ApiError(400, 'Проверка доступна для мин и плинко');
   });
 
   // ---------- Blackjack ----------
@@ -554,12 +586,26 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const bet = guardBet(user, body(req).bet);
     if (body(req).risk !== undefined && !['low','med','high'].includes(body(req).risk)) throw new ApiError(400, 'risk: low, med или high');
     const risk = (body(req).risk ?? 'med') as 'low' | 'med' | 'high';
-    if (body(req).rows !== undefined && !(PLINKO_ROW_OPTIONS as readonly number[]).includes(body(req).rows)) throw new ApiError(400, 'rows: 8, 10, 12, 14 или 16');
+    if (body(req).rows !== undefined && !(PLINKO_ALL_ROW_OPTIONS as readonly number[]).includes(body(req).rows)) throw new ApiError(400, 'rows: 8, 12 или 16');
     const rows = (body(req).rows ?? 12) as number;
-    const { path, bin } = dropPlinko(rows);
-    const multiplier = PLINKO_TABLES[rows][risk][bin];
+    // Provably fair (mines pattern): path is derived from a fresh server
+    // seed committed by hash; seed is revealed in the response and anyone
+    // can recompute the path via POST /api/fair/verify {game:'plinko'}.
+    const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id) as UserRow;
+    const nonce = fresh.nonce + 1;
+    db.prepare('UPDATE users SET nonce=? WHERE id=?').run(nonce, user.id);
+    const serverSeed = newServerSeed();
+    const path = plinkoPathFromSeed(serverSeed, fresh.client_seed, nonce, rows);
+    const cell = path.reduce((a, b) => a + b, 0);
+    const multiplier = PLINKO_TABLES[rows][risk][cell];
     const payout = Math.floor(bet * multiplier);
-    return instantRound(user, 'plinko', bet, { payout, state: { risk, rows, path, bin, multiplier } });
+    return instantRound(user, 'plinko', bet, {
+      payout,
+      state: {
+        risk, rows, path, cell, bin: cell, multiplier,
+        serverSeedHash: hashSeed(serverSeed), serverSeed, clientSeed: fresh.client_seed, nonce,
+      },
+    });
   }));
 
   // ---------- Mines (provably fair) ----------

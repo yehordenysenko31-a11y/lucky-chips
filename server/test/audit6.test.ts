@@ -64,7 +64,7 @@ describe('audit6: bet validation matrix', () => {
     expect((await post('/api/games/slots', { bet: 10, machineId: 'emerald' }, h)).status).toBe(410);
     expect((await post('/api/games/keno', { bet: 10, picks: [1, 2], risk: 'wild' }, h)).status).toBe(400);
     expect((await post('/api/games/keno', { bet: 10, picks: [1, 1], risk: 'low' }, h)).status).toBe(400);
-    expect((await post('/api/games/keno', { bet: 10, picks: [1, 2, 3, 4, 5, 6], risk: 'low' }, h)).status).toBe(400);
+    expect((await post('/api/games/keno', { bet: 10, picks: [1,2,3,4,5,6,7,8,9,10,11], risk: 'low' }, h)).status).toBe(400);
     expect((await post('/api/games/mines/start', { bet: 10, mines: 0 }, h)).status).toBe(400);
     expect((await post('/api/games/mines/start', { bet: 10, mines: 25 }, h)).status).toBe(400);
     expect(await chipsOf(h)).toBe(5000); // nothing was charged
@@ -168,7 +168,7 @@ describe('audit6: every game full round', () => {
     }
   });
 
-  it('slots, dice (all types), coin, plinko (all rows/risks), keno (picks 1..5 x risks)', async () => {
+  it('slots, dice (all types), coin, plinko (all rows/risks), keno (picks 1..10 x risks)', async () => {
     const h = await ready();
     const uid = await uidOf(h);
     applyTx(db, uid, 'chips', 100000, 'test_fund', null);
@@ -184,10 +184,10 @@ describe('audit6: every game full round', () => {
       expect(r.body.result.path).toHaveLength(rows);
       expect(r.body.payout).toBe(Math.floor(10 * PLINKO_TABLES[rows][risk][r.body.result.bin]));
     }
-    for (let picks = 1; picks <= 5; picks++) for (const risk of ['low', 'med', 'high']) {
+    for (let picks = 1; picks <= 10; picks++) for (const risk of ['low', 'med', 'high']) {
       const r = await post('/api/games/keno', { bet: 10, picks: Array.from({ length: picks }, (_, i) => i + 1), risk }, h);
       expect(r.status).toBe(200);
-      expect(r.body.result.drawn).toHaveLength(5);
+      expect(r.body.result.drawn).toHaveLength(20);
     }
   });
 
@@ -256,9 +256,9 @@ describe('audit6: every game full round', () => {
       const rtp = plinkoExactRtp(PLINKO_TABLES[rows][risk]);
       expect(rtp).toBeGreaterThan(0.95); expect(rtp).toBeLessThan(0.98);
     }
-    for (const risk of ['low', 'med', 'high'] as const) for (let p = 1; p <= 5; p++) {
-      const rtp = kenoExactRtp(risk, p);
-      expect(rtp).toBeGreaterThan(0.95); expect(rtp).toBeLessThan(0.98);
+    for (let p = 1; p <= 10; p++) { // 7.0 keno target RTP 92-94%
+      const rtp = kenoExactRtp(p);
+      expect(rtp).toBeGreaterThanOrEqual(0.92); expect(rtp).toBeLessThanOrEqual(0.94);
     }
     for (const t of SCRATCH_TICKETS) {
       const rtp = scratchExactRtp(t.id);

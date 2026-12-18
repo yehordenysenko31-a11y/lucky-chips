@@ -44,35 +44,46 @@ const SYMBOL_NAMES: Record<string, string> = {
 function Reel({ symbols, spinning, win, delay }: { symbols: string[]; spinning: boolean; win: boolean; delay: number }) {
   const stripRef = useRef<HTMLDivElement>(null);
   const [strip, setStrip] = useState<string[]>(symbols);
+  const animRef = useRef<Animation | null>(null);
   useEffect(() => {
-    if (!spinning) {
-      // ВАЖНО: после спина лента остаётся сдвинутой на -(26)*65px; если просто
-      // заменить символы тремя финальными, колонка уезжает за пределы окна и
-      // выглядит пустой/белой. Сбрасываем transform/transition/filter.
-      const el = stripRef.current;
-      if (el) { el.style.transition = 'none'; el.style.transform = 'translateY(0)'; el.style.filter = 'none'; }
-      setStrip(symbols);
-      return;
-    }
+    if (!spinning) return; // лента НЕ перестраивается при остановке: финальные
+    // символы уже в конце ленты, позиция вычислена до старта анимации
     const pool = ['cherry', 'bell', 'bar', 'diamond', 'seven_gold', 'moon', 'star', 'crown', 'wild', 'scatter', 'horseshoe', 'lemon'];
     const filler = Array.from({ length: 26 }, () => pool[Math.floor(Math.random() * pool.length)]);
     const full = [...filler, symbols[0], symbols[1], symbols[2]];
     setStrip(full);
     const el = stripRef.current;
-    if (el) {
-      el.style.transition = 'none';
-      el.style.transform = 'translateY(0)';
-      el.style.filter = 'blur(2.5px)';
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        el.style.transition = `transform ${2.6 + delay}s cubic-bezier(.15,.75,.25,1), filter .5s`;
-        const symH = (el.firstElementChild as HTMLElement | null)?.offsetHeight || 65.33;
-        el.style.transform = `translateY(-${(full.length - 3) * symH}px)`;
-        window.setTimeout(() => { el.style.filter = 'none'; audio.slotStop(); haptic('light'); }, (2.6 + delay) * 1000 - 120);
-      }));
-    }
-  }, [spinning, symbols, delay]);
+    if (!el) return;
+    animRef.current?.cancel();
+    el.style.transform = 'translateY(0)';
+    el.style.filter = 'none';
+    const raf = requestAnimationFrame(() => {
+      const symH = (el.firstElementChild as HTMLElement | null)?.offsetHeight || 65.33;
+      const dist = (full.length - 3) * symH;
+      const dur = (2.6 + delay) * 1000;
+      el.style.willChange = 'transform';
+      // Лёгкий blur только на максимальной скорости (0.8px, символы читаемы),
+      // к остановке filter полностью none; мягкий отскок +8px и точный финал.
+      const anim = el.animate([
+        { transform: 'translateY(0)', filter: 'blur(0.8px)', offset: 0 },
+        { transform: `translateY(${-(dist - 14)}px)`, filter: 'blur(0.4px)', offset: 0.78 },
+        { transform: `translateY(${-(dist + 8)}px)`, filter: 'none', offset: 0.93 },
+        { transform: `translateY(${-dist}px)`, filter: 'none', offset: 1 },
+      ], { duration: dur, easing: 'cubic-bezier(.18,.72,.28,1)', fill: 'forwards' });
+      animRef.current = anim;
+      anim.onfinish = () => {
+        anim.cancel(); // снимаем fill: остаётся точный transform без дробного scale
+        el.style.transform = `translateY(${-dist}px)`;
+        el.style.filter = 'none';
+        el.style.willChange = 'auto';
+        audio.slotStop(); haptic('light');
+      };
+    });
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spinning]);
   return (
-    <div className={`reel-col ${win ? 'win' : ''}`}>
+    <div className={`reel-col ${win ? 'win' : ''} ${spinning ? 'spinning' : ''}`}>
       <div className="reel-strip" ref={stripRef}>
         {strip.map((s, i) => (
           <div className="reel-sym" key={i}><SlotSymbol symbol={SYMBOL_ART[s] ?? 'star'} size={52} /></div>
@@ -316,16 +327,22 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
   );
 }
 
-// ============================ PLINKO: НЕПРЕРЫВНЫЙ ЗАПУСК ============================
+// ============================ PLINKO: ТРАЕКТОРИЯ ПО СЕРВЕРНОМУ PATH ============================
 
 interface MBall {
-  id: number; x: number; y: number; vx: number; vy: number; rot: number;
-  path: number[]; row: number; bin: number; bet: number;
-  done: boolean; doneAt: number; result: any; hue: number;
-  /** 5.0: шар уже падает, а серверный результат ещё не пришёл */
-  pending: boolean;
+  id: number; bet: number; rows: number; hue: number;
+  /** серверный путь: 0=влево, 1=вправо по каждому ряду; null пока ждём ответ */
+  path: number[] | null; bin: number; result: any;
+  startAt: number; landedAt: number; done: boolean; pegHit: number;
 }
-const PLINKO_MAX_BALLS = 25;
+const PLINKO_MAX_BALLS = 60;
+const PLINKO_ROW_MS = 240; // время прохождения одного ряда
+
+const binomProb = (rows: number, k: number) => {
+  let c = 1;
+  for (let i = 0; i < k; i++) c = (c * (rows - i)) / (i + 1);
+  return c / 2 ** rows;
+};
 
 export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
   const [bet, setBet] = useState(50);
@@ -338,10 +355,9 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const ballsRef = useRef<MBall[]>([]);
-  const tempIdRef = useRef(-1); // временные id оптимистичных шариков
+  const tempIdRef = useRef(-1);
   const pegGlowRef = useRef<Map<string, number>>(new Map());
-  const landedRef = useRef<{ bin: number; until: number } | null>(null);
-  const refreshTimer = useRef(0);
+  const landedRef = useRef<Map<number, number>>(new Map()); // bin -> until
   const lastPegSound = useRef(0);
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
@@ -351,33 +367,28 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
   tableRef.current = table;
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
-
-  // Баланс обновляем СРАЗУ по ответу сервера (и при приземлении), без
-  // искусственной задержки 600 мс — иначе шапка отстаёт от результата.
-  const scheduleRefresh = () => {
-    window.clearTimeout(refreshTimer.current);
-    void ctxRef.current.refresh();
-  };
+  const rtp = table.length === rows + 1
+    ? table.reduce((sum, m, k) => sum + binomProb(rows, k) * m, 0) * 100 : null;
+  const edgeChance = binomProb(rows, 0) * 100;
 
   useEffect(() => {
     let alive = true;
-    let last = performance.now();
     let raf = 0;
     const loop = (now: number) => {
       if (!alive) return;
-      const dt = Math.min(0.033, (now - last) / 1000);
-      last = now;
       const canvas = canvasRef.current, wrap = wrapRef.current;
       const rows = rowsRef.current, table = tableRef.current;
       if (canvas && wrap) {
         const w = wrap.clientWidth;
         const spacingX = w / (rows + 2);
-        const topY = 34;
+        const topY = 40;
         const spacingY = Math.min(30, 400 / rows);
-        const boardH = topY + rows * spacingY + 46;
+        const binY = topY + rows * spacingY + 14;
+        const boardH = binY + 44;
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(boardH * dpr)) {
-          canvas.width = w * dpr; canvas.height = boardH * dpr; canvas.style.height = boardH + 'px';
+          canvas.width = Math.round(w * dpr); canvas.height = Math.round(boardH * dpr);
+          canvas.style.height = boardH + 'px';
         }
         const c = canvas.getContext('2d')!;
         c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -387,7 +398,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
         for (let r = 0; r < rows; r++) {
           for (let i = 0; i <= r; i++) {
             const glow = pegGlowRef.current.get(`${r}:${i}`) ?? 0;
-            const fresh = now - glow < 260;
+            const fresh = now - glow < 240;
             c.beginPath();
             c.arc(pegX(r, i), pegY(r), fresh ? 5.2 : 4, 0, Math.PI * 2);
             c.fillStyle = fresh ? '#ffd76a' : '#c9c2ae';
@@ -396,13 +407,11 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
             c.fill(); c.shadowBlur = 0;
           }
         }
-        const binY = topY + rows * spacingY + 8;
-        const landedBin = landedRef.current && now < landedRef.current.until ? landedRef.current.bin : null;
         for (let b = 0; b <= rows; b++) {
           const bx = w / 2 + (b - rows / 2) * spacingX;
           const mult = table[b] ?? 0;
-          const landed = landedBin === b;
-          c.fillStyle = landed ? 'rgba(46,230,168,.85)'
+          const landed = (landedRef.current.get(b) ?? 0) > now;
+          c.fillStyle = landed ? 'rgba(46,230,168,.9)'
             : mult >= 10 ? 'rgba(199,125,255,.5)' : mult >= 2 ? 'rgba(212,175,55,.5)'
             : mult >= 1 ? 'rgba(46,230,168,.35)' : 'rgba(229,72,77,.32)';
           const bw = spacingX - 3;
@@ -414,101 +423,83 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
           c.textAlign = 'center';
           c.fillText(`×${mult >= 10 ? Math.round(mult) : mult}`, bx, binY + 19);
         }
-        const gravity = 620;
-        for (const ball of ballsRef.current) {
-          if (ball.done) continue;
-          ball.vy = Math.min(ball.vy + gravity * dt, 260);
-          ball.x += ball.vx * dt;
-          ball.y += ball.vy * dt;
-          ball.rot += ball.vx * dt * 0.06;
-          const targetRowY = pegY(ball.row);
-          if (!ball.pending && ball.path.length && ball.y >= targetRowY - 6 && ball.row < rows) {
-            const rights = ball.path.slice(0, ball.row + 1).reduce((a, b) => a + b, 0);
-            const nextX = w / 2 + (rights - (ball.row + 1) / 2) * spacingX
-              + (ball.path[ball.row] === 1 ? spacingX / 2 : -spacingX / 2) * 0.4;
-            ball.vx += (nextX - ball.x) * 3.2 * dt * 8;
-            ball.vx *= 0.92;
+        // позиция шарика: строго по серверному path.
+        // Точка k (0..rows): после k шагов rights=sum(path[0..k-1]),
+        // x = center + (rights - k/2)*spacingX, y = pegY(k) (k=rows -> binY).
+        const ballPos = (ball: MBall) => {
+          if (!ball.path) {
+            // ответ сервера ещё не пришёл: шарик ждёт над первым штырём
+            return { x: w / 2, y: topY - 22 + Math.sin(now / 180 + ball.id) * 3, step: -1 };
           }
-          for (let r = 0; r < rows; r++) {
-            if (Math.abs(ball.y - pegY(r)) > 16) continue;
-            for (let i = 0; i <= r; i++) {
-              const px = pegX(r, i), py = pegY(r);
-              const dx = ball.x - px, dy = ball.y - py;
-              const dist = Math.hypot(dx, dy);
-              if (dist < 11 && dist > 0.01) {
-                const nx = dx / dist, ny = dy / dist;
-                ball.x = px + nx * 11;
-                ball.y = py + ny * 11;
-                const dot = ball.vx * nx + ball.vy * ny;
-                if (dot < 0) {
-                  ball.vx = (ball.vx - 2 * dot * nx) * 0.52;
-                  ball.vy = (ball.vy - 2 * dot * ny) * 0.52;
-                  // пока результат не пришёл — временная траектория по знаку vx
-                  const dir = ball.path[r] !== undefined ? (ball.path[r] === 1 ? 1 : -1) : (ball.vx >= 0 ? 1 : -1);
-                  ball.vx += dir * 26;
-                  pegGlowRef.current.set(`${r}:${i}`, now);
-                  if (now - lastPegSound.current > 45) { // не перегружаем звук при 25 шариках
-                    lastPegSound.current = now;
-                    audio.plinkoPeg(r / rows);
-                  }
-                  if (ball.row <= r) ball.row = r + 1;
-                }
+          const path = ball.path;
+          const total = path.length;
+          const elapsed = now - ball.startAt;
+          const ft = Math.min(total, elapsed / PLINKO_ROW_MS);
+          const k = Math.min(total - 1, Math.floor(ft));
+          const frac = ft - k;
+          const rightsAt = (n: number) => path.slice(0, n).reduce((a, b) => a + b, 0);
+          const x0 = w / 2 + (rightsAt(k) - k / 2) * spacingX;
+          const x1 = w / 2 + (rightsAt(k + 1) - (k + 1) / 2) * spacingX;
+          const y0 = k === 0 ? topY - spacingY : pegY(k - 1) + spacingY * 0; // старт над первым рядом
+          const yStart = k === 0 ? topY - spacingY : pegY(k);
+          const yEnd = k + 1 >= total ? binY - 6 : pegY(k + 1);
+          void y0;
+          // дуга отскока от штыря: быстрый старт, замедление у следующего штыря
+          const e = frac * frac * (3 - 2 * frac);
+          const x = x0 + (x1 - x0) * e;
+          const y = yStart + (yEnd - yStart) * frac - Math.sin(frac * Math.PI) * spacingY * 0.22;
+          return { x, y, step: k, rights: rightsAt(k) };
+        };
+        for (const ball of ballsRef.current) {
+          if (ball.done || !ball.path) continue;
+          const elapsed = now - ball.startAt;
+          const step = Math.floor(elapsed / PLINKO_ROW_MS);
+          if (step > ball.pegHit && step <= ball.path.length) {
+            ball.pegHit = step;
+            if (step >= 1 && step <= ball.path.length) {
+              const rights = ball.path.slice(0, step - 1).reduce((a, b) => a + b, 0);
+              pegGlowRef.current.set(`${step - 1}:${rights}`, now);
+              if (now - lastPegSound.current > 45) {
+                lastPegSound.current = now;
+                audio.plinkoPeg(step / ball.path.length);
               }
             }
           }
-          if (ball.x < 12) { ball.x = 12; ball.vx = Math.abs(ball.vx) * 0.6; }
-          if (ball.x > w - 12) { ball.x = w - 12; ball.vx = -Math.abs(ball.vx) * 0.6; }
-          if (ball.pending) {
-            // результат ещё не пришёл: шар не приземляется в случайную корзину,
-            // а мягко зависает над корзинами до ответа сервера
-            if (ball.y >= binY - 18) {
-              ball.y = binY - 18 + Math.sin(now / 150 + ball.id) * 3;
-              ball.vy = 0;
-              ball.vx *= 0.88;
-            }
-          } else if (ball.y > binY - 110) {
-            // результат известен: мягко доводим шар к настоящей корзине
-            const binX = w / 2 + (ball.bin - rows / 2) * spacingX;
-            ball.vx += (binX - ball.x) * 2.6 * dt * 6;
-            ball.vx *= 0.94;
-          }
-          if (!ball.pending && ball.result && ball.y >= binY - 4) {
+          if (elapsed >= ball.path.length * PLINKO_ROW_MS && ball.result) {
             ball.done = true;
-            ball.doneAt = now;
-            ball.y = binY - 4;
-            ball.x = w / 2 + (ball.bin - rows / 2) * spacingX;
-            landedRef.current = { bin: ball.bin, until: now + 1400 };
+            ball.landedAt = now;
+            landedRef.current.set(ball.bin, now + 1400);
             const r = ball.result;
             setLastResult({ ...r, _k: ball.id });
             setSession(s => ({ ...s, returned: s.returned + (r.payout ?? ball.bet + (r.net ?? 0)) }));
             setActive(a => Math.max(0, a - 1));
             if (r.net > 0) { audio.win(r.net >= r.bet * 5); haptic('success'); }
             else { audio.lose(); haptic('error'); }
-            scheduleRefresh(); // баланс обновится без прыжков страницы
+            void ctxRef.current.refresh();
           }
         }
-        ballsRef.current = ballsRef.current.filter(b => !b.done || now - b.doneAt < 900);
+        ballsRef.current = ballsRef.current.filter(b => !b.done || now - b.landedAt < 450);
         for (const ball of ballsRef.current) {
-          const fade = ball.done ? Math.max(0, 1 - (now - ball.doneAt) / 900) : 1;
-          c.globalAlpha = fade * (ball.pending ? 0.88 : 1);
-          const grad = c.createRadialGradient(ball.x - 3, ball.y - 4, 2, ball.x, ball.y, 10);
+          const pos = ball.done
+            ? { x: w / 2 + (ball.bin - rows / 2) * spacingX, y: binY - 6 }
+            : ballPos(ball);
+          const fade = ball.done ? Math.max(0, 1 - (now - ball.landedAt) / 450) : 1;
+          c.globalAlpha = fade;
+          const grad = c.createRadialGradient(pos.x - 3, pos.y - 4, 2, pos.x, pos.y, 10);
           grad.addColorStop(0, '#ffffff');
           grad.addColorStop(0.45, `hsl(${ball.hue} 90% 65%)`);
           grad.addColorStop(1, `hsl(${ball.hue} 85% 38%)`);
-          c.beginPath(); c.arc(ball.x, ball.y, 9, 0, Math.PI * 2);
+          c.beginPath(); c.arc(pos.x, pos.y, 9, 0, Math.PI * 2);
           c.fillStyle = grad;
           c.shadowColor = `hsl(${ball.hue} 90% 60%)`; c.shadowBlur = 12;
           c.fill(); c.shadowBlur = 0;
-          c.beginPath();
-          c.arc(ball.x + Math.cos(ball.rot) * 5, ball.y + Math.sin(ball.rot) * 5, 2, 0, Math.PI * 2);
-          c.fillStyle = 'rgba(255,255,255,.85)'; c.fill();
           c.globalAlpha = 1;
         }
       }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
-    return () => { alive = false; cancelAnimationFrame(raf); window.clearTimeout(refreshTimer.current); };
+    return () => { alive = false; cancelAnimationFrame(raf); };
   }, []);
 
   const launch = () => {
@@ -518,33 +509,27 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
     const n = Math.min(count, allowed);
     if (n < count) ctx.toast(`Лимит ${PLINKO_MAX_BALLS} шариков: запущено ${n} из ${count}`);
     audio.click(); haptic('light');
-    // 5.0: оптимистичный запуск — все шарики появляются и падают СРАЗУ,
-    // без ожидания сервера и без разноса группы. Ответ сервера подставляет
-    // настоящий path/bin/result, выплата только серверная.
-    const w = wrapRef.current?.clientWidth ?? 340;
     let toasted = false;
     for (let i = 0; i < n; i++) {
       const ball: MBall = {
-        id: tempIdRef.current--,
-        x: w / 2 + (i - (n - 1) / 2) * 14 + (Math.random() - 0.5) * 6, y: 8,
-        vx: (Math.random() - 0.5) * 30, vy: 40, rot: 0, path: [], row: 0,
-        bin: Math.floor(rows / 2), bet, done: false, doneAt: 0, result: null,
+        id: tempIdRef.current--, bet, rows, path: null, bin: Math.floor(rows / 2),
+        result: null, startAt: 0, landedAt: 0, done: false, pegHit: 0,
         hue: [42, 150, 200, 265, 330][Math.floor(Math.random() * 5)] + Math.random() * 24,
-        pending: true,
       };
       ballsRef.current.push(ball);
       setActive(a => a + 1);
       api.post('/api/games/plinko', { bet, risk, rows })
         .then((r: any) => {
-          ball.path = r.result.path;
-          ball.bin = r.result.bin;
+          const src = r.result ?? r;
+          const path: number[] = (src.path ?? src.steps ?? []).map((v: any) => (Number(v) === 1 ? 1 : 0));
+          ball.path = path.length ? path : Array.from({ length: rows }, () => 0);
+          ball.bin = Number(src.bin ?? src.cell ?? src.index ?? ball.path.reduce((a, b) => a + b, 0));
           ball.result = r;
-          ball.pending = false;
+          ball.startAt = performance.now() + i * 90; // лёгкий разнос группы
           setSession(s => ({ ...s, launched: s.launched + 1, wagered: s.wagered + bet }));
-          void ctxRef.current.refresh(); // баланс сразу по ответу сервера
+          void ctxRef.current.refresh();
         })
         .catch((e: any) => {
-          // запрос упал: шар убираем без результата, выплату не выдумываем
           ballsRef.current = ballsRef.current.filter(b => b !== ball);
           setActive(a => Math.max(0, a - 1));
           if (!toasted) { toasted = true; ctx.toast(e.message || 'Не удалось запустить шарик'); haptic('error'); }
@@ -554,7 +539,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
 
   const locked = active > 0;
   return (
-    <GameShell ctx={ctx} title="Плинко" rtp={96.5}>
+    <GameShell ctx={ctx} title="Плинко" rtp={rtp ? Math.round(rtp * 10) / 10 : 96.5}>
       <div className="cat-row">
         {([['low', 'Низкий риск'], ['med', 'Средний'], ['high', 'Высокий']] as const).map(([id, name]) => (
           <button key={id} className={`cat-chip ${risk === id ? 'active' : ''}`} disabled={locked}
@@ -563,7 +548,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="cat-row">
         <span className="muted" style={{ alignSelf: 'center' }}>Рядов:</span>
-        {[8, 10, 12, 14, 16].map(r => (
+        {[8, 12, 16].map(r => (
           <button key={r} className={`cat-chip ${rows === r ? 'active' : ''}`} disabled={locked}
             onClick={() => setRows(r)}>{r}</button>
         ))}
@@ -573,9 +558,10 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
         <canvas ref={canvasRef} style={{ width: '100%', display: 'block' }} />
       </div>
       <div className="muted" style={{ textAlign: 'center', minHeight: 18 }}>
+        {rtp !== null && <>RTP {rtp.toFixed(1)}% · шанс крайней ячейки {edgeChance < 0.01 ? edgeChance.toFixed(3) : edgeChance.toFixed(2)}% · волатильность: {risk === 'low' ? 'низкая' : risk === 'med' ? 'средняя' : 'высокая'} · </>}
         {session.launched > 0
-          ? `Запущено ${session.launched} · поставлено ${fmt(session.wagered)} · вернулось ${fmt(session.returned)}`
-          : 'Жмите «Играть» сколько угодно — шарики падают одновременно, ждать не нужно.'}
+          ? `запущено ${session.launched} · поставлено ${fmt(session.wagered)} · вернулось ${fmt(session.returned)}`
+          : 'шарик идёт строго по пути сервера в свою ячейку'}
       </div>
       <Banner data={lastResult} />
       <div className="mech-plinko-bar">
@@ -586,7 +572,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
             onBlur={() => setBet(Math.max(10, Math.min(25000, bet || 10)))} />
           <button className="btn btn-ghost mech-plinko-half" onClick={() => setBet(Math.min(25000, bet * 2))}>×2</button>
           <div className="mech-count-seg" role="group" aria-label="Шариков за нажатие">
-            {[1, 2, 3, 4, 5].map(n => (
+            {[1, 5, 10, 25].map(n => (
               <button key={n} className={count === n ? 'sel' : ''} onClick={() => { audio.click(); setCount(n); }}>×{n}</button>
             ))}
           </div>
@@ -631,65 +617,69 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [history, setHistory] = useState<number[]>([]);
-  const cubeRef = useRef<HTMLDivElement>(null);
-  const liftRef = useRef<HTMLDivElement>(null);
+  const cubeRefs = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
+  const liftRefs = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
   const shadowRef = useRef<HTMLDivElement>(null);
-  const anglesRef = useRef<[number, number, number]>([0, 0, 0]);
+  const anglesRef = useRef<[number, number, number][]>([[0, 0, 0], [0, 0, 0]]);
   const rafRef = useRef(0);
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   const value = betType === 'exact' ? exact : betType === 'parity' ? parity : range;
   const mult = betType === 'exact' ? 5.7 : 1.94;
 
+  // Сервер отдаёт одно число 1–6 (правила ставок прежние): оба кубика
+  // одинаковой 3D-модели останавливаются этой гранью вверх.
   const animateRoll = (roll: number) => new Promise<void>(resolve => {
     const base = DICE_TOP[roll] ?? [0, 0, 0];
-    const start = anglesRef.current;
-    // целевые углы ≡ базовой ориентации (mod 360) на каждой оси: траектория
-    // вращения сама приводит нужную грань наверх, без подгонки в конце
-    const target = base.map((b, i) => {
+    const starts = anglesRef.current;
+    const targets = starts.map(start => base.map((b, i) => {
       const dir = Math.random() < 0.5 ? -1 : 1;
-      const turns = 2 + Math.floor(Math.random() * 3); // 2–4 оборота на ось
+      const turns = 2 + Math.floor(Math.random() * 3);
       const want = start[i] + dir * turns * 360;
       return b + Math.round((want - b) / 360) * 360;
-    }) as [number, number, number];
-    const driftX = (Math.random() - 0.5) * 70;
+    }) as [number, number, number]);
+    const drifts = [(Math.random() - 0.5) * 36, (Math.random() - 0.5) * 36];
     const DUR = 2300;
-    const impacts = [0.46, 0.68, 0.84]; // доли времени: удары о сукно
+    const impacts = [0.46, 0.68, 0.84];
     let impactIdx = 0;
     const t0 = performance.now();
     sfx('diceRoll');
     const frame = (now: number) => {
       const t = Math.min(1, (now - t0) / DUR);
-      // высота: подлёт, падение, два затухающих отскока
       let h = 0;
-      if (t < impacts[0]) { const s = t / impacts[0]; h = 112 * 4 * s * (1 - s); }
-      else if (t < impacts[1]) { const s = (t - impacts[0]) / (impacts[1] - impacts[0]); h = 52 * 4 * s * (1 - s); }
-      else if (t < impacts[2]) { const s = (t - impacts[1]) / (impacts[2] - impacts[1]); h = 18 * 4 * s * (1 - s); }
+      if (t < impacts[0]) { const q = t / impacts[0]; h = 112 * 4 * q * (1 - q); }
+      else if (t < impacts[1]) { const q = (t - impacts[0]) / (impacts[1] - impacts[0]); h = 52 * 4 * q * (1 - q); }
+      else if (t < impacts[2]) { const q = (t - impacts[1]) / (impacts[2] - impacts[1]); h = 18 * 4 * q * (1 - q); }
       while (impactIdx < impacts.length && t >= impacts[impactIdx]) {
         sfx('diceBounce', [1, 0.55, 0.3][impactIdx]);
         if (impactIdx === 0) vibrate(18);
         impactIdx++;
       }
-      // вращение: быстро в воздухе, затухает к остановке
       const p = 1 - Math.pow(1 - t, 2.4);
-      let [ax, ay, az] = start.map((s, i) => s + (target[i] - s) * p);
-      if (t > impacts[2]) { // лёгкое покачивание после последнего отскока, сходится в 0
-        const s = (t - impacts[2]) / (1 - impacts[2]);
-        const wob = Math.sin(s * Math.PI * 3) * (1 - s) * 7;
-        ax += wob; az += wob * 0.6;
+      for (let d = 0; d < 2; d++) {
+        let [ax, ay, az] = starts[d].map((v, i) => v + (targets[d][i] - v) * p);
+        if (t > impacts[2]) {
+          const q = (t - impacts[2]) / (1 - impacts[2]);
+          const wob = Math.sin(q * Math.PI * 3) * (1 - q) * 7;
+          ax += wob; az += wob * 0.6;
+        }
+        const cube = cubeRefs[d].current, lift = liftRefs[d].current;
+        if (cube) cube.style.transform = `rotateX(${ax}deg) rotateY(${ay}deg) rotateZ(${az}deg)`;
+        if (lift) lift.style.transform = `translate(${drifts[d] * p}px, ${-h * (d ? 0.92 : 1)}px)`;
       }
-      if (cubeRef.current) cubeRef.current.style.transform = `rotateX(${ax}deg) rotateY(${ay}deg) rotateZ(${az}deg)`;
-      if (liftRef.current) liftRef.current.style.transform = `translate(${driftX * p}px, ${-h}px)`;
       if (shadowRef.current) {
         const k = Math.min(1, h / 112);
-        shadowRef.current.style.transform = `translateX(${driftX * p}px) scale(${1 - k * 0.45})`;
+        shadowRef.current.style.transform = `scale(${1 - k * 0.45})`;
         shadowRef.current.style.opacity = String(0.55 - k * 0.32);
         shadowRef.current.style.filter = `blur(${4 + k * 13}px)`;
       }
       if (t < 1) { rafRef.current = requestAnimationFrame(frame); return; }
-      anglesRef.current = target;
-      if (cubeRef.current) cubeRef.current.style.transform =
-        `rotateX(${target[0]}deg) rotateY(${target[1]}deg) rotateZ(${target[2]}deg)`;
+      anglesRef.current = targets;
+      for (let d = 0; d < 2; d++) {
+        const cube = cubeRefs[d].current;
+        if (cube) cube.style.transform =
+          `rotateX(${targets[d][0]}deg) rotateY(${targets[d][1]}deg) rotateZ(${targets[d][2]}deg)`;
+      }
       sfx('diceLand');
       resolve();
     };
@@ -720,31 +710,24 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
     <GameShell ctx={ctx} title="Кости" rtp={95}>
       <div className="card felt mech-dice-stage">
         <div className="mech-dice-scene">
-          {/* 2D-подложка: если 3D-куб не отрисовался (flattening в Telegram Web),
-              кость с результатом всё равно видна. Во время броска скрыта. */}
-          <div className="mech-die-flat" style={{ opacity: busy ? 0 : 1 }} aria-hidden={busy}>
-            <div className="mech-die-pips">
-              {Array.from({ length: 9 }, (_, i) => (
-                <span key={i} className={PIPS[result?.roll ?? 5].includes(i) ? 'mech-pip on' : 'mech-pip'} />
-              ))}
-            </div>
-          </div>
           <div className="mech-dice-cam">
-          <div className="mech-dice-lift" ref={liftRef}>
-            <div className="mech-die" ref={cubeRef}>
-              <DiceFace value={1} transform="rotateX(90deg) translateZ(55px)" />
-              <DiceFace value={6} transform="rotateX(-90deg) translateZ(55px)" />
-              <DiceFace value={2} transform="translateZ(55px)" />
-              <DiceFace value={5} transform="rotateY(180deg) translateZ(55px)" />
-              <DiceFace value={3} transform="rotateY(90deg) translateZ(55px)" />
-              <DiceFace value={4} transform="rotateY(-90deg) translateZ(55px)" />
-            </div>
-          </div>
+            {[0, 1].map(d => (
+              <div key={d} className={`mech-dice-lift mech-dice-lift-${d}`} ref={liftRefs[d]}>
+                <div className="mech-die" ref={cubeRefs[d]}>
+                  <DiceFace value={1} transform="rotateX(90deg) translateZ(55px)" />
+                  <DiceFace value={6} transform="rotateX(-90deg) translateZ(55px)" />
+                  <DiceFace value={2} transform="translateZ(55px)" />
+                  <DiceFace value={5} transform="rotateY(180deg) translateZ(55px)" />
+                  <DiceFace value={3} transform="rotateY(90deg) translateZ(55px)" />
+                  <DiceFace value={4} transform="rotateY(-90deg) translateZ(55px)" />
+                </div>
+              </div>
+            ))}
           </div>
           <div className="mech-dice-shadow" ref={shadowRef} />
         </div>
         <div className="mech-dice-result" aria-live="polite">
-          {busy ? 'Кость в воздухе…' : result ? `Выпало число ${result.roll}` : 'Сделайте ставку и бросьте кость'}
+          {busy ? 'Кубики в воздухе…' : result ? `Выпало число ${result.roll}` : 'Сделайте ставку и бросьте кубики'}
         </div>
         {history.length > 0 && (
           <div className="mech-history">
@@ -784,7 +767,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
       <Banner data={result} />
       <BetBox bet={bet} setBet={setBet} disabled={busy} />
       <button className="btn btn-gold" disabled={busy} onClick={() => void doRoll()}>
-        {busy ? 'Кость летит…' : `Бросить кость · ${fmt(bet)}`}
+        {busy ? 'Кубики летят…' : `Бросить кубики · ${fmt(bet)}`}
       </button>
     </GameShell>
   );
@@ -798,6 +781,7 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'air' | 'edge' | 'done'>('idle');
   const [result, setResult] = useState<any>(null);
+  const [showFinal, setShowFinal] = useState(false);
   const coinRef = useRef<HTMLDivElement>(null);
   const liftRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<HTMLDivElement>(null);
@@ -872,11 +856,13 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
   const flip = async () => {
     if (busy || flipGuard.current) return;
     flipGuard.current = true;
-    setBusy(true); setResult(null);
+    setBusy(true); setResult(null); setShowFinal(false);
     try {
       const r = await api.post('/api/games/coin', { bet, side });
       await animateFlip(r.result.result);
       setResult({ ...r, _k: Date.now() });
+      setShowFinal(true);
+      window.setTimeout(() => setShowFinal(false), 1900);
       if (r.net > 0) { audio.win(false); haptic('success'); }
       else { audio.lose(); haptic('error'); }
       await ctx.refresh();
@@ -889,10 +875,6 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
     <GameShell ctx={ctx} title="Орёл и решка" rtp={97}>
       <div className="card mech-coin-stage">
         <div className="mech-coin-scene">
-          {/* 2D-подложка монеты на случай, если 3D не отрисовался в Telegram Web */}
-          <div className="mech-coin-flat" style={{ opacity: phase === 'air' || phase === 'edge' ? 0 : 1 }} aria-hidden={phase === 'air' || phase === 'edge'}>
-            <GoldCoin side={landed ?? side} size={150} />
-          </div>
           <div className="mech-coin-lift" ref={liftRef}>
             <div className="mech-coin" ref={coinRef}>
               <div className="mech-coin-face"><GoldCoin side="heads" size={150} /></div>
@@ -900,6 +882,22 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
             </div>
           </div>
           <div className="mech-coin-shadow" ref={shadowRef} />
+          <AnimatePresence>
+            {showFinal && landed && (
+              <motion.div
+                className={`mech-coin-final ${result.net > 0 ? 'win' : 'lose'}`}
+                initial={{ scale: 0.55, opacity: 0, y: 24 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.85, opacity: 0, y: -14 }}
+                transition={{ type: 'spring', stiffness: 260, damping: 19 }}
+              >
+                <GoldCoin side={landed} size={168} />
+                <div className="mech-coin-final-label">
+                  {landed === 'heads' ? 'Орёл' : 'Решка'} · {result.net > 0 ? `+${fmt(result.net)} фишек` : `${fmt(result.net)} фишек`}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
         <div className="mech-dice-result" aria-live="polite">
           {phase === 'air' ? 'Монета в воздухе…'
@@ -909,8 +907,12 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
         </div>
       </div>
       <div className="btn-row" style={{ marginTop: 12 }}>
-        <button className={`btn ${side === 'heads' ? 'btn-gold' : 'btn-ghost'}`} disabled={busy} onClick={() => setSide('heads')}>🦅 Орёл</button>
-        <button className={`btn ${side === 'tails' ? 'btn-gold' : 'btn-ghost'}`} disabled={busy} onClick={() => setSide('tails')}>👑 Решка</button>
+        <button className={`btn mech-coin-choice ${side === 'heads' ? 'btn-gold' : 'btn-ghost'}`} disabled={busy} onClick={() => setSide('heads')}>
+          <GoldCoin side="heads" size={54} /><span>Орёл</span>
+        </button>
+        <button className={`btn mech-coin-choice ${side === 'tails' ? 'btn-gold' : 'btn-ghost'}`} disabled={busy} onClick={() => setSide('tails')}>
+          <GoldCoin side="tails" size={54} /><span>Решка</span>
+        </button>
       </div>
       <Banner data={result} />
       <BetBox bet={bet} setBet={setBet} disabled={busy} />

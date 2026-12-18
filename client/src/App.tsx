@@ -397,7 +397,7 @@ export default function App() {
           ['character', '👤', t(lang, 'nav.character')], ['friends', '👥', t(lang, 'nav.friends')],
           ['activities', '🏆', t(lang, 'nav.activities')]] as const).map(([id, icon, label]) => (
           <button key={id} className={tab === id ? 'active' : ''}
-            onClick={() => { audio.click(); haptic('light'); setTab(id); if (id !== 'games') { setGame(null); setOnlineRoom(null); } }}>
+            onClick={() => { audio.click(); haptic('light'); setTab(id); if (id !== 'games') { setGame(null); setOnlineRoom(null); } if (id !== 'activities') setActivityView('quests'); }}>
             <span className="ic">{icon}</span>{label}
             {id === 'activities' && rewardsReady > 0 && (
               <span className="muted" style={{ color: 'var(--gold2)', fontWeight: 900 }}>{rewardsReady}</span>

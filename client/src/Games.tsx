@@ -212,8 +212,8 @@ export function Blackjack({ ctx }: { ctx: Ctx }) {
         <div className="hand-label">Дилер {state ? `· ${state.dealerTotal}` : ''}</div>
         <div className="hand-row">
           {(state?.dealer ?? [{ rank: '?', suit: '?' }, { rank: '?', suit: '?' }]).map((c: any, i: number) => (
-            <motion.div key={i + c.rank + c.suit} initial={{ y: -26, opacity: 0, rotateY: 90 }} animate={{ y: 0, opacity: 1, rotateY: 0 }}
-              transition={{ delay: i * 0.16, duration: 0.4 }}>
+            <motion.div key={i + c.rank + c.suit} className="sharp-card" initial={{ y: -26, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
+              transition={{ delay: i * 0.16, duration: 0.35, ease: 'easeOut' }}>
               <PlayingCard rank={c.rank} suit={c.suit} faceDown={c.rank === '?'} width={62} />
             </motion.div>
           ))}
@@ -234,8 +234,8 @@ export function Blackjack({ ctx }: { ctx: Ctx }) {
             </div>
             <div className="hand-row">
               {h.cards.map((c: any, i: number) => (
-                <motion.div key={i + c.rank + c.suit} initial={{ y: 26, opacity: 0, rotate: -4 }} animate={{ y: 0, opacity: 1, rotate: 0 }}
-                  transition={{ delay: i * 0.14, duration: 0.35 }}>
+                <motion.div key={i + c.rank + c.suit} className="sharp-card" initial={{ y: 26, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
+                  transition={{ delay: i * 0.14, duration: 0.32, ease: 'easeOut' }}>
                   <PlayingCard rank={c.rank} suit={c.suit} width={62}
                     highlighted={!!state?.handResults && state.handResults[hi]?.payout > h.bet} />
                 </motion.div>

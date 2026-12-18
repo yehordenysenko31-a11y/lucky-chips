@@ -1,4 +1,5 @@
 import { randFloat } from './rng.js';
+import { KENO } from './config.js';
 
 /**
  * Lucky Chips 3.0/4.0 — pure math/logic for Hi-Lo, Keno, scratch tickets and
@@ -56,19 +57,21 @@ export function hiloStep(currentRank: number, nextRank: number, choice: HiloChoi
 }
 
 // ============================ KENO ============================
-// 5.0 format (owner spec): field 80, player picks 1..5 numbers, server
-// draws exactly 5 balls. P(>=1 match): 6.25% (1 pick) / 28.2% (5 picks);
-// matching all 5 picks is 1 in C(80,5)=24,040,016 — top tiers stay rare
-// while low risk pays something on ~28% of 5-pick tickets.
-export const KENO_FIELD = 80;
-export const KENO_DRAW = 5;
-export const KENO_MAX_PICKS = 5;
+// 7.0 format (owner spec): field 80, player picks 1..10 numbers, server
+// draws exactly 20 balls. One paytable for all picks (config.ts KENO.table),
+// exact RTP 93.0% for every pick count under the hypergeometric law.
+// The legacy low/med/high risk parameter is still accepted by the API for
+// backward compatibility but no longer changes the table.
+export const KENO_FIELD = KENO.field;
+export const KENO_DRAW = KENO.draw;
+export const KENO_MIN_PICKS = KENO.minPicks;
+export const KENO_MAX_PICKS = KENO.maxPicks;
 export type KenoRisk = 'low' | 'med' | 'high';
 
 /** Exact hypergeometric probabilities: index = matches (0..picks). */
 export function kenoProbabilities(picks: number): number[] {
-  if (!Number.isInteger(picks) || picks < 1 || picks > KENO_MAX_PICKS) throw new Error('picks must be 1..5');
-  // log-free multiplicative form keeps full double precision for these sizes
+  if (!Number.isInteger(picks) || picks < KENO_MIN_PICKS || picks > KENO_MAX_PICKS)
+    throw new Error(`picks must be ${KENO_MIN_PICKS}..${KENO_MAX_PICKS}`);
   const choose = (n: number, k: number): number => {
     if (k < 0 || k > n) return 0;
     k = Math.min(k, n - k);
@@ -81,63 +84,50 @@ export function kenoProbabilities(picks: number): number[] {
     (choose(picks, k) * choose(KENO_FIELD - picks, KENO_DRAW - k)) / total);
 }
 
-const KENO_TARGET_RTP = 0.96;
-const KENO_MAX_MULT = 50000;
-// Shape per risk: multiplier grows geometrically (base^matches) above a
-// minimum-match threshold; the whole row is then scaled so exact RTP hits
-// the target. Low pays often/small, high rarely/huge.
-const KENO_SHAPE: Record<KenoRisk, { base: number; minMatches: (picks: number) => number }> = {
-  low: { base: 2.2, minMatches: p => Math.max(1, Math.ceil(p * 0.2)) },
-  med: { base: 3.2, minMatches: p => Math.max(1, Math.ceil(p * 0.3)) },
-  high: { base: 5.0, minMatches: p => (p === 1 ? 1 : Math.max(2, Math.ceil(p * 0.4))) },
-};
-
-function buildKenoTable(risk: KenoRisk, picks: number): number[] {
-  const probs = kenoProbabilities(picks);
-  const { base, minMatches } = KENO_SHAPE[risk];
-  const k0 = minMatches(picks);
-  const weights = probs.map((_, k) => (k >= k0 ? base ** k : 0));
-  const denom = probs.reduce((s, p, k) => s + p * weights[k], 0);
-  let mults = weights.map(w => Math.min(KENO_MAX_MULT, Math.round(((KENO_TARGET_RTP / denom) * w) * 100) / 100));
-  // Rounding/capping may drift RTP; rescale (keeping 2dp + monotonicity)
-  // until exact RTP is back inside 95-97%.
-  for (let iter = 0; iter < 50; iter++) {
-    const rtp = probs.reduce((s, p, k) => s + p * mults[k], 0);
-    if (rtp >= 0.95 && rtp <= 0.97) break;
-    const factor = KENO_TARGET_RTP / rtp;
-    mults = mults.map(m => (m === 0 ? 0 : Math.min(KENO_MAX_MULT, Math.max(0.01, Math.round(m * factor * 100) / 100))));
-    for (let k = 1; k < mults.length; k++) if (mults[k] < mults[k - 1]) mults[k] = mults[k - 1];
-  }
-  return mults;
-}
-
-/** KENO_TABLES[risk][picks][matches] = gross multiplier (stake included). */
+/** KENO_TABLE[picks][matches] = gross multiplier (stake included). */
+export const KENO_TABLE: Record<number, number[]> = KENO.table;
+/** Legacy shape KENO_TABLES[risk][picks][matches]; all risks share the table. */
 export const KENO_TABLES: Record<KenoRisk, Record<number, number[]>> = {
-  low: {}, med: {}, high: {},
+  low: KENO_TABLE, med: KENO_TABLE, high: KENO_TABLE,
 };
-for (const risk of ['low', 'med', 'high'] as KenoRisk[]) {
-  for (let picks = 1; picks <= KENO_MAX_PICKS; picks++) KENO_TABLES[risk][picks] = buildKenoTable(risk, picks);
-}
 
-export function kenoExactRtp(risk: KenoRisk, picks: number): number {
+export function kenoExactRtp(picks: number): number;
+export function kenoExactRtp(risk: KenoRisk, picks: number): number;
+export function kenoExactRtp(a: KenoRisk | number, b?: number): number {
+  const picks = typeof a === 'number' ? a : b!;
   const probs = kenoProbabilities(picks);
-  const table = KENO_TABLES[risk][picks];
+  const table = KENO_TABLE[picks];
   return probs.reduce((s, p, k) => s + p * table[k], 0);
 }
 
-/** Gross multiplier for a result (0 = no payout). */
-export function kenoPayout(risk: KenoRisk, picks: number, matches: number): number {
-  return KENO_TABLES[risk][picks]?.[matches] ?? 0;
+/** Probability of any payout (multiplier > 0) for a pick count. */
+export function kenoWinChance(picks: number): number {
+  const probs = kenoProbabilities(picks);
+  return probs.reduce((s, p, k) => s + (KENO_TABLE[picks][k] > 0 ? p : 0), 0);
+}
+/** Probability of profit (multiplier > 1). */
+export function kenoProfitChance(picks: number): number {
+  const probs = kenoProbabilities(picks);
+  return probs.reduce((s, p, k) => s + (KENO_TABLE[picks][k] > 1 ? p : 0), 0);
 }
 
-/** Draw KENO_DRAW unique numbers 1..80 (partial Fisher-Yates, crypto RNG). */
+/** Gross multiplier for a result (0 = no payout). Legacy (risk,picks,matches) also accepted. */
+export function kenoPayout(picks: number, matches: number): number;
+export function kenoPayout(risk: KenoRisk, picks: number, matches: number): number;
+export function kenoPayout(a: KenoRisk | number, b: number, c?: number): number {
+  const picks = typeof a === 'number' ? a : b;
+  const matches = typeof a === 'number' ? b : c!;
+  return KENO_TABLE[picks]?.[matches] ?? 0;
+}
+
+/** Draw KENO_DRAW (20) unique numbers 1..80 (partial Fisher-Yates, crypto RNG). */
 export function drawKeno(rng: Rng = randFloat): number[] {
   const pool = Array.from({ length: KENO_FIELD }, (_, i) => i + 1);
   for (let i = 0; i < KENO_DRAW; i++) {
     const j = i + Math.floor(rng() * (KENO_FIELD - i));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  return pool.slice(0, KENO_DRAW);
+  return pool.slice(0, KENO_DRAW).sort((a, b) => a - b);
 }
 
 // ============================ SCRATCH TICKETS ============================

@@ -9,6 +9,35 @@ import Character from './Character';
 import { ChatPanel } from './Social';
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/** Короткие плашки действий: длинные «Большой блайнд» не влезают в место
+ *  игрока на 360px и налезали на банк. */
+export function shortAction(a?: string | null): string {
+  if (!a) return '';
+  return a
+    .replace(/Большой блайнд/g, 'ББ').replace(/Малый блайнд/g, 'МБ')
+    .replace(/big blind/gi, 'ББ').replace(/small blind/gi, 'МБ')
+    .replace(/Колл/g, 'Колл').replace(/Рейз/g, 'Рейз').replace(/Чек/g, 'Чек')
+    .replace(/Фолд/g, 'Фолд').replace(/Олл-ин/g, 'All-in');
+}
+const BOT_SLOTS: Record<number, [number, number][]> = {
+  3: [[22,16],[50,12],[78,16]],
+  4: [[16,26],[38,13],[62,13],[84,26]],
+  5: [[11,32],[31,13],[50,10],[69,13],[89,32]],
+  6: [[12,36],[23,15],[41,10],[59,10],[77,15],[88,36]],
+};
+const NAME_POOL = ['Артём','София','Марко','Лейла','Иван','Мия','Олег','Нина','Пьер','Агата','Леон','Клэр','Дмитрий','Ева','Хасан','Ольга'];
+/** Имена за столом уникальны: дубли от сервера заменяем из пула. */
+export function dedupeNames(names: string[]): string[] {
+  const seen = new Set<string>(); let pool = 0;
+  return names.map(n => {
+    const base = (n || 'Игрок').replace(/ \(бот\)/, '');
+    if (!seen.has(base)) { seen.add(base); return base; }
+    let repl = NAME_POOL[pool++ % NAME_POOL.length];
+    while (seen.has(repl)) repl = NAME_POOL[pool++ % NAME_POOL.length];
+    seen.add(repl); return repl;
+  });
+}
 const RANK_LABEL = (r: number) => r === 14 ? 'A' : r === 13 ? 'K' : r === 12 ? 'Q' : r === 11 ? 'J' : String(r);
 const SUIT_LABEL: Record<string, string> = { s: '♠', h: '♥', d: '♦', c: '♣' };
 const PERSONALITY: Record<string, string> = {
@@ -164,15 +193,12 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   }, [legal?.minRaiseTo, table?.currentPlayer]);
 
   const seatPos = (i: number, total: number) => {
-    // player 0 at bottom center; bots around the oval
-    if (i === 0) return { left: '50%', top: '96%' };
+    if (i === 0) return { left: '50%', top: '97%' };
     const bots = total - 1;
-    const t = (i - 1) / Math.max(1, bots - 1 || 1); // 0..1
-    const angle = Math.PI * (0.90 - t * 0.80); // upper arc, clamped inside the table
-    const x = Math.min(86, Math.max(14, 50 + Math.cos(angle) * 38));
-    const y = Math.min(78, Math.max(10, 50 - Math.sin(angle) * 40));
-    return { left: `${x}%`, top: `${y}%` };
+    const slot = (BOT_SLOTS[bots] ?? BOT_SLOTS[5])[i - 1] ?? [50, 14];
+    return { left: `${slot[0]}%`, top: `${slot[1]}%` };
   };
+
 
   return (
     <GameShell ctx={ctx} title="Покер · Texas Hold'em">
@@ -235,11 +261,17 @@ export function Poker({ ctx }: { ctx: Ctx }) {
 
       {session && table && (
         <>
-          <div className="poker-table" style={tableTheme === 'burgundy' ? { filter: 'hue-rotate(-55deg) saturate(1.1)' } : tableTheme === 'sapphire' ? { filter: 'hue-rotate(65deg)' } : tableTheme === 'black' ? { filter: 'saturate(.35) brightness(.75)' } : undefined}>
-            <div className="pot-label">
+          <div className="poker-table" style={{ aspectRatio: '1 / 1.18', ...(tableTheme === 'burgundy' ? { filter: 'hue-rotate(-55deg) saturate(1.1)' } : tableTheme === 'sapphire' ? { filter: 'hue-rotate(65deg)' } : tableTheme === 'black' ? { filter: 'saturate(.35) brightness(.75)' } : {}) }} data-theme={tableTheme}>
+            {/* Фиксированная зона банка в центре: фон-плашка, поверх мест (z 6),
+                места игроков по геометрии до неё не достают. */}
+            <div className="pot-label" data-poker-pot style={{
+              top: '50%', zIndex: 6, pointerEvents: 'none',
+              background: 'rgba(0,0,0,.55)', border: '1px solid rgba(212,175,55,.45)',
+              borderRadius: 99, padding: '3px 14px', fontSize: 15,
+            }}>
               Банк: {fmt(table.pot)}{table.currentBet > 0 ? ` · ставка ${fmt(table.currentBet)}` : ''}
             </div>
-            <div className="board-cards">
+            <div className="board-cards" style={{ top: '67%' }}>
               {[0, 1, 2, 3, 4].map(i => {
                 const c = table.board[i];
                 return c ? (
@@ -257,10 +289,11 @@ export function Poker({ ctx }: { ctx: Ctx }) {
             </div>
             {table.players.map((p: any, i: number) => {
               const pos = seatPos(i, table.players.length);
+              const displayName = dedupeNames(table.players.map((x: any) => x.name))[i];
               return (
-                <div key={p.id} className={`poker-seat ${p.isCurrent ? 'turn' : ''} ${p.folded ? 'folded' : ''}`}
-                  style={{ left: pos.left, top: pos.top }}>
-                  <div style={{ display: 'flex', justifyContent: 'center', marginBottom: -10, minHeight: i === 0 ? 0 : 34, position: 'relative', zIndex: 1 }}>
+                <div key={p.id} data-poker-seat className={`poker-seat ${p.isCurrent ? 'turn' : ''} ${p.folded ? 'folded' : ''}`}
+                  style={{ left: pos.left, top: pos.top, width: 58 }}>
+                  <div style={{ display: 'flex', justifyContent: 'center', marginBottom: -10, minHeight: i === 0 ? 0 : 22, height: i === 0 ? 0 : 22, position: 'relative', zIndex: 1 }}>
                     {i !== 0 && p.holeCards && p.holeCards.map((c: any, ci: number) => (
                       <div key={ci} style={{ marginLeft: ci ? -12 : 0, transform: `rotate(${ci ? 7 : -7}deg)` }}>
                         <PlayingCard rank={RANK_LABEL(c.rank)} suit={SUIT_LABEL[c.suit]} width={26} />
@@ -275,19 +308,19 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                   </div>
                   <div style={{ position: 'relative', display: 'flex', justifyContent: 'center' }}>
                     {i === 0
-                      ? <Character appearance={ctx.me.user.appearance} equipped={ctx.me.equipped} size={46} variant="avatar" bare />
-                      : <Character appearance={botProfiles[i - 1]?.appearance} size={46} variant="avatar" bare />}
+                      ? <Character appearance={ctx.me.user.appearance} equipped={ctx.me.equipped} size={36} variant="avatar" bare />
+                      : <Character appearance={botProfiles[i - 1]?.appearance} size={36} variant="avatar" bare />}
                     {p.isDealer && <span className="dealer-btn" style={{ position: 'absolute', right: 2, bottom: 0 }}>D</span>}
                   </div>
-                  <div className="pname">{p.name.replace(/ \(бот\)/, '')}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
+                  <div className="pname">{displayName}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
                   <div className="pstack">{fmt(p.stack)}{p.allIn ? ' · ALL-IN' : ''}</div>
                   {p.betThisRound > 0 && (
                     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4 }}>
-                      <Chip value={p.betThisRound} size={26} />
+                      <Chip value={p.betThisRound} size={20} />
                       <span style={{ fontSize: 11, fontWeight: 900, color: '#ffe9b0', textShadow: '0 2px 6px #000' }}>{fmt(p.betThisRound)}</span>
                     </div>
                   )}
-                  {p.lastAction && <div className="pact">{p.lastAction}</div>}
+                  {p.lastAction && <div className="pact" data-poker-action style={{ maxWidth: 58, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortAction(p.lastAction)}</div>}
                 </div>
               );
             })}

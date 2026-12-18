@@ -9,6 +9,27 @@ import CharacterEditor from './CharacterEditor';
 import { PlayingCard, Chip, RouletteWheel, ROULETTE_RED } from './art';
 import { GameShell, FreeChipPicker, type Ctx } from './Games';
 
+const shortAction = (a?: string | null) => !a ? '' : a
+  .replace(/Большой блайнд/g, 'ББ').replace(/Малый блайнд/g, 'МБ')
+  .replace(/big blind/gi, 'ББ').replace(/small blind/gi, 'МБ');
+const BOT_SLOTS: Record<number, [number, number][]> = {
+  3: [[22,16],[50,12],[78,16]],
+  4: [[16,26],[38,13],[62,13],[84,26]],
+  5: [[11,32],[31,13],[50,10],[69,13],[89,32]],
+  6: [[12,36],[23,15],[41,10],[59,10],[77,15],[88,36]],
+};
+const NAME_POOL = ['Артём','София','Марко','Лейла','Иван','Мия','Олег','Нина','Пьер','Агата','Леон','Клэр'];
+const dedupeNames = (names: string[]) => {
+  const seen = new Set<string>(); let pool = 0;
+  return names.map(n => {
+    const base = (n || 'Игрок').replace(/ \(бот\)/, '');
+    if (!seen.has(base)) { seen.add(base); return base; }
+    let repl = NAME_POOL[pool++ % NAME_POOL.length];
+    while (seen.has(repl)) repl = NAME_POOL[pool++ % NAME_POOL.length];
+    seen.add(repl); return repl;
+  });
+};
+
 export const flagOf = (cc?: string) => cc && cc.length === 2
   ? String.fromCodePoint(...[...cc.toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : '🌐';
 const COUNTRY_NAMES: Record<string, string> = {
@@ -305,7 +326,7 @@ export function FriendsScreen({ ctx, items, onInviteRoom }: { ctx: Ctx; items: I
     <div key={u.id} className="lb-row" style={{ alignItems: 'center' }}>
       <button style={{ display: 'flex', gap: 10, alignItems: 'center', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', textAlign: 'left', flex: 1, minWidth: 0 }}
         onClick={async () => { try { setProfile((await api.get(`/api/profile/${u.gameId}`)).profile); } catch { /* noop */ } }}>
-        <Character appearance={u.appearance} equipped={u.equipped} items={items} size={44} variant="avatar" />
+        <Character appearance={u.appearance} equipped={u.equipped} items={items} size={36} variant="avatar" />
         <span style={{ minWidth: 0 }}>
           <b>{STATUS_DOT[u.status] ?? '⚪'} {flagOf(u.country)} {u.nickname}</b>
           <div className="muted" style={{ fontSize: 12 }}>ID {u.gameId} · уровень {u.level}{u.title ? ` · ${u.title}` : ''}</div>
@@ -490,10 +511,10 @@ export function OnlinePoker({ ctx, room, items, onLeave }: { ctx: Ctx; room: any
     if (i === state?.yourSeat) return { left: '50%', top: '97%' };
     const others = total - 1;
     const idx = i < (state?.yourSeat ?? 0) ? i : i - 1;
-    const t2 = others <= 1 ? 0.5 : idx / (others - 1);
-    const angle = Math.PI * (0.94 - t2 * 0.88);
-    return { left: `${50 + Math.cos(angle) * 43}%`, top: `${Math.max(7, 50 - Math.sin(angle) * 45)}%` };
+    const slot = (BOT_SLOTS[others] ?? BOT_SLOTS[5])[idx] ?? [50, 14];
+    return { left: `${slot[0]}%`, top: `${slot[1]}%` };
   };
+
   const handOver = table && (table.street === 'finished' || table.street === 'showdown');
   const isHost = state?.room?.hostId === ctx.me.user.id;
 
@@ -525,9 +546,9 @@ export function OnlinePoker({ ctx, room, items, onLeave }: { ctx: Ctx; room: any
 
       {table && (
         <>
-          <div className="poker-table">
-            <div className="pot-label">Банк: {fmt(table.pot)}{table.currentBet > 0 ? ` · ставка ${fmt(table.currentBet)}` : ''}</div>
-            <div className="board-cards">
+          <div className="poker-table" style={{ aspectRatio: '1 / 1.18' }}>
+            <div className="pot-label" data-poker-pot style={{ top: '50%', zIndex: 6, pointerEvents: 'none', background: 'rgba(0,0,0,.55)', border: '1px solid rgba(212,175,55,.45)', borderRadius: 99, padding: '3px 14px', fontSize: 15 }}>Банк: {fmt(table.pot)}{table.currentBet > 0 ? ` · ставка ${fmt(table.currentBet)}` : ''}</div>
+            <div className="board-cards" style={{ top: '67%' }}>
               {[0, 1, 2, 3, 4].map(i => {
                 const c = table.board[i];
                 return c
@@ -539,9 +560,9 @@ export function OnlinePoker({ ctx, room, items, onLeave }: { ctx: Ctx; room: any
               const pos = seatPos(i, table.players.length);
               const seat = state.seats?.[i];
               return (
-                <div key={i} className={`poker-seat ${p.isCurrent ? 'turn' : ''} ${p.folded ? 'folded' : ''}`}
-                  style={{ left: pos.left, top: pos.top }}>
-                  <div style={{ display: 'flex', justifyContent: 'center', minHeight: 30 }}>
+                <div key={i} data-poker-seat className={`poker-seat ${p.isCurrent ? 'turn' : ''} ${p.folded ? 'folded' : ''}`}
+                  style={{ left: pos.left, top: pos.top, width: 58 }}>
+                  <div style={{ display: 'flex', justifyContent: 'center', minHeight: 22, height: 22 }}>
                     {p.holeCards && i !== state.yourSeat && p.holeCards.map((c: any, ci: number) => (
                       <div key={ci} style={{ marginLeft: ci ? -12 : 0 }}><PlayingCard rank={RANK_LABEL(c.rank)} suit={SUIT_LABEL[c.suit]} width={26} /></div>
                     ))}
@@ -550,15 +571,15 @@ export function OnlinePoker({ ctx, room, items, onLeave }: { ctx: Ctx; room: any
                     )}
                   </div>
                   {seat?.bot
-                    ? <Character appearance={seat.bot.appearance} size={44} variant="avatar" bare />
+                    ? <Character appearance={seat.bot.appearance} size={36} variant="avatar" bare />
                     : <Character appearance={i === state.yourSeat ? ctx.me.user.appearance : undefined}
-                        equipped={i === state.yourSeat ? ctx.me.equipped : undefined} items={items} size={44} variant="avatar" bare />}
-                  <div className="pname">{p.name}{p.isDealer ? ' · D' : ''}</div>
+                        equipped={i === state.yourSeat ? ctx.me.equipped : undefined} items={items} size={36} variant="avatar" bare />}
+                  <div className="pname">{dedupeNames(table.players.map((x: any) => x.name))[i]}{p.isDealer ? ' · D' : ''}</div>
                   <div className="pstack">{fmt(p.stack)}{p.allIn ? ' · ALL-IN' : ''}</div>
                   {p.betThisRound > 0 && <div style={{ display: 'flex', justifyContent: 'center', gap: 4, alignItems: 'center' }}>
-                    <Chip value={p.betThisRound} size={24} /><span style={{ fontSize: 11, fontWeight: 900, color: '#ffe9b0' }}>{fmt(p.betThisRound)}</span>
+                    <Chip value={p.betThisRound} size={20} /><span style={{ fontSize: 11, fontWeight: 900, color: '#ffe9b0' }}>{fmt(p.betThisRound)}</span>
                   </div>}
-                  {p.lastAction && <div className="pact">{p.lastAction}</div>}
+                  {p.lastAction && <div className="pact" data-poker-action style={{ maxWidth: 58, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortAction(p.lastAction)}</div>}
                 </div>
               );
             })}
@@ -740,9 +761,12 @@ export function TournamentsScreen({ ctx }: { ctx: Ctx }) {
   const load = useCallback(async () => {
     try { setList((await api.get('/api/tournaments')).tournaments); } catch { /* noop */ }
   }, []);
+  // Турниры грузятся ТОЛЬКО при открытии вкладки «Турниры» (компонент
+  // монтируется из App по activityView==='tournaments'); при уходе
+  // cleanup останавливает таймеры, в скрытой вкладке поллинга нет.
   useEffect(() => {
     load();
-    const t2 = window.setInterval(load, 8000);
+    const t2 = window.setInterval(() => { if (!document.hidden) load(); }, 8000);
     const t3 = window.setInterval(() => setNow(Date.now()), 1000);
     return () => { window.clearInterval(t2); window.clearInterval(t3); };
   }, [load]);

@@ -166,7 +166,7 @@ export class ApiError extends Error { constructor(public status: number, message
 
 // Bump when migrate()/seed() gain new DDL or catalog changes that existing
 // databases must pick up; cold starts skip migrate/seed when it matches.
-const SCHEMA_VERSION = '6.1-turso-1';
+const SCHEMA_VERSION = '7.0-tournament-period-1';
 
 export interface OpenDbOptions {
   /** Explicit Turso config; `null` forces local. Default: read from env. */
@@ -355,6 +355,13 @@ function seed(db: DB) {
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
     buy_in INTEGER NOT NULL, state TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+  // 7.0 lazy tournaments: one public tournament per kind per 15-min period.
+  // period_key + partial unique index make concurrent ensure() calls safe:
+  // the loser of the race inserts nothing (INSERT OR IGNORE in app3).
+  const tcols = db.prepare(`PRAGMA table_info(tournaments)`).all() as any[];
+  if (tcols.length && !tcols.some(c => c.name === 'period_key'))
+    tryAlter('ALTER TABLE tournaments ADD COLUMN period_key TEXT');
+  if (tcols.length) db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_tournaments_period ON tournaments(period_key) WHERE period_key IS NOT NULL');
   const qcols = db.prepare(`PRAGMA table_info(quests)`).all() as any[];
   if (!qcols.some(c => c.name === 'period')) tryAlter("ALTER TABLE quests ADD COLUMN period TEXT NOT NULL DEFAULT 'daily'");
 
@@ -430,11 +437,13 @@ function seed(db: DB) {
   CREATE TABLE IF NOT EXISTS tournaments(
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, game TEXT NOT NULL,
     entry INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open', code TEXT, host_id INTEGER, created_at INTEGER NOT NULL);
+    status TEXT NOT NULL DEFAULT 'open', code TEXT, host_id INTEGER, created_at INTEGER NOT NULL,
+    period_key TEXT);
   CREATE TABLE IF NOT EXISTS tournament_entries(
     tournament_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
     chips INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, joined_at INTEGER NOT NULL,
     PRIMARY KEY(tournament_id, user_id));
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_tournaments_period ON tournaments(period_key) WHERE period_key IS NOT NULL;
   CREATE TABLE IF NOT EXISTS feed_events(
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
     type TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);

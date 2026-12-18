@@ -132,11 +132,11 @@ describe('5.0 achievements & shop tops', () => {
     await post('/api/shop/equip', { itemId: 'cloth_top_tank' }, h);
     expect((await get('/api/me', h)).body.equipped.clothing).toBe('cloth_top_tank');
   });
-  it('config exposes keno 5 drawn / max 5 picks', async () => {
+  it('config exposes keno 20 drawn / max 10 picks (7.0)', async () => {
     const h = await ready();
     const cfg = await get('/api/config', h);
-    expect(cfg.body.keno).toMatchObject({ field: 80, draw: 5, maxPicks: 5 });
-    expect(Object.keys(cfg.body.keno.tables.low)).toEqual(['1', '2', '3', '4', '5']);
+    expect(cfg.body.keno).toMatchObject({ field: 80, draw: 20, minPicks: 1, maxPicks: 10 });
+    expect(Object.keys(cfg.body.keno.table)).toEqual(['1','2','3','4','5','6','7','8','9','10']);
   });
 });
 
@@ -173,7 +173,7 @@ describe('5.0 bot AI answers', () => {
     expect(botReply(bot, 'What is my balance?', ctxBase)).toMatch(/12\s345/);
   });
   it('rules, bot profile, arithmetic + follow-up, secrecy', () => {
-    expect(botReply(bot, 'Какие правила?', { ...ctxBase, game: 'keno' })).toContain('ровно 5 шаров');
+    expect(botReply(bot, 'Какие правила?', { ...ctxBase, game: 'keno' })).toContain('ровно 20 шаров');
     expect(botReply(bot, 'Как играть в рулетку?', ctxBase)).toContain('от 1 фишки до твоего баланса');
     expect(botReply(bot, 'Правила скретч-карт?', ctxBase)).toContain('70%');
     expect(botReply(bot, 'Какая у тебя любимая игра?', ctxBase)).toContain('покер');

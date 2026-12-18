@@ -47,3 +47,17 @@ export function minePositionsFromSeed(serverSeed: string, clientSeed: string, no
   }
   return cells.slice(0, mines).sort((a, b) => a - b);
 }
+
+/** Plinko path (0=left, 1=right per row) from the fair HMAC stream.
+ *  Same pattern as mines: serverSeed is committed by hash before the
+ *  round and revealed in the response, so anyone can recompute the path
+ *  via POST /api/fair/verify {game:'plinko', serverSeed, clientSeed, nonce, rows}. */
+export function plinkoPathFromSeed(serverSeed: string, clientSeed: string, nonce: number, rows: number): number[] {
+  const hex = hmacHex(serverSeed, clientSeed, nonce, 'plinko');
+  const path: number[] = [];
+  for (let i = 0; i < rows; i++) {
+    const byte = parseInt(hex.slice((i % 32) * 2, (i % 32) * 2 + 2), 16);
+    path.push(byte & 1);
+  }
+  return path;
+}

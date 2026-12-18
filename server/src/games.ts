@@ -1,4 +1,5 @@
 import { randInt, randFloat, shuffle } from './rng.js';
+import { PLINKO } from './config.js';
 
 // ---------- Blackjack ----------
 export interface Card { rank: string; suit: string }
@@ -196,45 +197,36 @@ export function diceMultiplier(target: number, direction: 'under' | 'over'): { p
   return { prob, multiplier: Math.floor((0.97 / prob) * 100) / 100 };
 }
 export const COIN_MULTIPLIER = 1.94;
-export const PLINKO_ROW_OPTIONS = [8, 10, 12, 14, 16] as const;
+/** Primary row options (7.0); 10/14 remain accepted for backward compatibility. */
+export const PLINKO_ROW_OPTIONS = [8, 12, 16] as const;
+export const PLINKO_LEGACY_ROW_OPTIONS = [10, 14] as const;
+export const PLINKO_ALL_ROW_OPTIONS = [8, 10, 12, 14, 16] as const;
 export const PLINKO_ROWS = 12;
-/** Multiplier tables per row count and risk. Exact RTP of every table is
- *  96.3–96.7% (verified by plinkoExactRtp in tests/simulations). */
-export const PLINKO_TABLES: Record<number, Record<string, number[]>> = {
-  8: {
-    low:  [3.68, 2.25, 1.29, 0.78, 0.63, 0.78, 1.29, 2.25, 3.68],
-    med:  [10.87, 4.73, 1.57, 0.4, 0.24, 0.4, 1.57, 4.73, 10.87],
-    high: [23.08, 6.93, 1.3, 0.12, 0.05, 0.12, 1.3, 6.93, 23.08],
-  },
-  10: {
-    low:  [3.98, 2.7, 1.75, 1.12, 0.78, 0.68, 0.78, 1.12, 1.75, 2.7, 3.98],
-    med:  [13.78, 7.2, 3.21, 1.16, 0.41, 0.3, 0.41, 1.16, 3.21, 7.2, 13.78],
-    high: [35.06, 13.78, 4.17, 0.82, 0.12, 0.08, 0.12, 0.82, 4.17, 13.78, 35.06],
-  },
-  12: {
-    low:  [4.2, 3.05, 2.15, 1.48, 1.03, 0.79, 0.72, 0.79, 1.03, 1.48, 2.15, 3.05, 4.2],
-    med:  [16.45, 9.67, 5.13, 2.37, 0.96, 0.43, 0.36, 0.43, 0.96, 2.37, 5.13, 9.67, 16.45],
-    high: [48.95, 22.82, 9.0, 2.77, 0.59, 0.14, 0.11, 0.14, 0.59, 2.77, 9.0, 22.82, 48.95],
-  },
-  14: {
-    low:  [4.37, 3.33, 2.48, 1.81, 1.31, 0.98, 0.8, 0.75, 0.8, 0.98, 1.31, 1.81, 2.48, 3.33, 4.37],
-    med:  [18.87, 12.03, 7.14, 3.86, 1.87, 0.84, 0.47, 0.41, 0.47, 0.84, 1.87, 3.86, 7.14, 12.03, 18.87],
-    high: [64.33, 33.74, 15.76, 6.26, 1.97, 0.48, 0.16, 0.14, 0.14, 0.48, 1.97, 6.26, 15.76, 33.74, 64.33],
-  },
-  16: {
-    low:  [4.51, 3.56, 2.76, 2.1, 1.59, 1.21, 0.95, 0.81, 0.77, 0.81, 0.95, 1.21, 1.59, 2.1, 2.76, 3.56, 4.51],
-    med:  [21.03, 14.24, 9.14, 5.48, 3.03, 1.54, 0.78, 0.5, 0.46, 0.5, 0.78, 1.54, 3.03, 5.48, 9.14, 14.24, 21.03],
-    high: [80.78, 46.18, 24.26, 11.38, 4.57, 1.49, 0.42, 0.19, 0.18, 0.19, 0.42, 1.49, 4.57, 11.38, 24.26, 46.18, 80.78],
-  },
-};
+export type PlinkoRisk = 'low' | 'med' | 'high';
+/** Multiplier tables live in config.ts (PLINKO.tables). Exact RTP of every
+ *  rows x risk table is 96.3-96.7% (binomial cell law); only volatility differs. */
+export const PLINKO_TABLES: Record<number, Record<string, number[]>> = PLINKO.tables;
+/** Exact binomial probability of each cell for a row count. */
+export function plinkoChances(rows: number): number[] {
+  return Array.from({ length: rows + 1 }, (_, k) => comb(rows, k) / 2 ** rows);
+}
 export function plinkoExactRtp(table: number[], rows = table.length - 1): number {
-  let ev = 0;
-  for (let k = 0; k <= rows; k++) ev += comb(rows, k) / 2 ** rows * table[k];
-  return ev;
+  const p = plinkoChances(rows);
+  return table.reduce((ev, m, k) => ev + p[k] * m, 0);
 }
-export function dropPlinko(rows = PLINKO_ROWS): { path: number[]; bin: number } {
+/** Volatility = standard deviation of the gross multiplier. */
+export function plinkoVolatility(table: number[], rows = table.length - 1): number {
+  const p = plinkoChances(rows);
+  const ev = plinkoExactRtp(table, rows);
+  const variance = table.reduce((s, m, k) => s + p[k] * m * m, 0) - ev * ev;
+  return Math.sqrt(Math.max(0, variance));
+}
+/** Server-determined path: each row 0=left / 1=right, crypto RNG.
+ *  cell (a.k.a. bin) = number of right steps; the client must animate
+ *  exactly this path and land in exactly this cell. */
+export function dropPlinko(rows = PLINKO_ROWS): { path: number[]; bin: number; cell: number } {
   const path = Array.from({ length: rows }, () => randInt(2));
-  return { path, bin: path.reduce((a, b) => a + b, 0) };
+  const cell = path.reduce((a, b) => a + b, 0);
+  return { path, bin: cell, cell };
 }
-
 export { randInt, randFloat };

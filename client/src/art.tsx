@@ -401,7 +401,7 @@ export function PlayingCard({
   return (
     <svg width={width} height={height} viewBox="0 0 100 140" role="img"
       aria-label={faceDown ? 'card back' : `${rank} of ${s}`}
-      style={{ opacity: dimmed ? 0.45 : 1, filter: dimmed ? 'saturate(0.4)' : undefined, display: 'block' }}>
+      style={{ opacity: dimmed ? 0.45 : 1, display: 'block' }} shapeRendering="geometricPrecision">
       <defs>
         <linearGradient id={`${u}bg`} x1="0" y1="0" x2="0.7" y2="1">
           <stop offset="0" stopColor="#ffffff" /><stop offset="0.55" stopColor="#f4f1e8" /><stop offset="1" stopColor="#ddd6c4" />
@@ -414,16 +414,10 @@ export function PlayingCard({
           <path d="M5 0 L10 5 L5 10 L0 5 Z" fill="none" stroke="#d4a017" strokeWidth="0.9" opacity="0.75" />
           <circle cx="5" cy="5" r="1.1" fill="#d4a017" opacity="0.8" />
         </pattern>
-        <filter id={`${u}sh`} x="-30%" y="-30%" width="160%" height="160%">
-          <feDropShadow dx="0" dy="2.5" stdDeviation="2.4" floodColor="#000" floodOpacity="0.45" />
-        </filter>
-        {highlighted && (
-          <filter id={`${u}gl`} x="-40%" y="-40%" width="180%" height="180%">
-            <feDropShadow dx="0" dy="0" stdDeviation="4.5" floodColor="#f5b921" floodOpacity="0.95" />
-          </filter>
-        )}
       </defs>
-      <g filter={`url(#${highlighted ? `${u}gl` : `${u}sh`})`}>
+      <ellipse cx="50" cy="137.5" rx="42" ry="2.6" fill="#000" opacity="0.38" />
+      {highlighted && <rect x="0.8" y="0.8" width="98.4" height="138.4" rx="10" fill="none" stroke="#f5b921" strokeWidth="1.6" opacity="0.55" />}
+      <g>
         <rect x="2" y="2" width="96" height="136" rx="9" fill={`url(#${u}bg)`}
           stroke={highlighted ? '#f5b921' : '#b8b0a0'} strokeWidth={highlighted ? 2.6 : 1.4} />
         {faceDown ? (
@@ -434,7 +428,7 @@ export function PlayingCard({
             <circle cx="50" cy="70" r="21" fill="#2a060d" stroke="#d4a017" strokeWidth="2" />
             <circle cx="50" cy="70" r="16.5" fill="none" stroke="#d4a017" strokeWidth="1" strokeDasharray="3 3" />
             <g transform="translate(50 70) scale(1.05)"><SuitGlyph suit="spades" fill="#f5b921" /></g>
-            <path d="M8 14 L92 14 L92 34 C64 24 36 24 8 34 Z" fill="#fff" opacity="0.08" />
+            <path d="M8 14 L92 14 L92 26 C64 18 36 18 8 26 Z" fill="#fff" opacity="0.05" />
           </>
         ) : (
           <>
@@ -464,7 +458,7 @@ export function PlayingCard({
             ) : (
               <FaceFigure rank={rank} suit={s} u={u} />
             )}
-            <path d="M2 10 L98 10 L98 30 C66 19 34 19 2 30 Z" fill="#fff" opacity="0.28" />
+            <path d="M2 10 L98 10 L98 22 C66 14 34 14 2 22 Z" fill="#fff" opacity="0.10" />
           </>
         )}
       </g>
@@ -570,7 +564,6 @@ export function GoldCoin({ side = 'heads', size = 72 }: { side?: 'heads' | 'tail
         </radialGradient>
         <path id={`${u}arc`} d="M50 14 a36 36 0 1 1 -0.01 0" fill="none" />
       </defs>
-      <ellipse cx="50" cy="94" rx="34" ry="5" fill="#000" opacity="0.4" />
       <circle cx="50" cy="50" r="46" fill={`url(#${u}c)`} stroke="#6e4503" strokeWidth="2.4" />
       {Array.from({ length: 36 }, (_, i) => {
         const [x1, y1] = polar(50, 50, 43, i * 10);
@@ -582,19 +575,40 @@ export function GoldCoin({ side = 'heads', size = 72 }: { side?: 'heads' | 'tail
       {side === 'heads' ? (
         <>
           <text fontFamily="Georgia,serif" fontWeight="800" fontSize="9.5" letterSpacing="3.2" fill="#7c4d04">
-            <textPath href={`#${u}arc`} startOffset="2%">LUCKY CHIPS · EST ·</textPath>
+            <textPath href={`#${u}arc`} startOffset="2%">LUCKY CHIPS · ОРЕЛ ·</textPath>
           </text>
-          <g transform="translate(50 54) scale(1.55)"><SuitGlyph suit="spades" fill="#8a5a05" /></g>
-          <g transform="translate(49 53) scale(1.55)"><SuitGlyph suit="spades" fill="#ffe9a3" /></g>
+          {/* вымышленный орёл с распростёртыми крыльями, гравировка в два тона */}
+          <g fill="#8a5a05" transform="translate(0.7 0.9)">
+            <path d="M50 34 C46 30 40 30 38 34 C34 28 26 24 18 25 C24 30 27 34 28 39 C23 37 18 37 15 39 C21 43 26 47 29 52 L38 46 C38 56 42 66 46 72 L43 80 L48 76 L50 81 L52 76 L57 80 L54 72 C58 66 62 56 62 46 L71 52 C74 47 79 43 85 39 C82 37 77 37 72 39 C73 34 76 30 82 25 C74 24 66 28 62 34 C60 30 54 30 50 34 Z" />
+          </g>
+          <g fill="#ffe9a3">
+            <path d="M50 34 C46 30 40 30 38 34 C34 28 26 24 18 25 C24 30 27 34 28 39 C23 37 18 37 15 39 C21 43 26 47 29 52 L38 46 C38 56 42 66 46 72 L43 80 L48 76 L50 81 L52 76 L57 80 L54 72 C58 66 62 56 62 46 L71 52 C74 47 79 43 85 39 C82 37 77 37 72 39 C73 34 76 30 82 25 C74 24 66 28 62 34 C60 30 54 30 50 34 Z" />
+          </g>
+          <circle cx="50" cy="33" r="5.2" fill="#ffe9a3" stroke="#8a5a05" strokeWidth="1.4" />
+          <path d="M54.5 32 L60 34.5 L54.8 37 Z" fill="#c98a04" stroke="#8a5a05" strokeWidth="1" />
+          <circle cx="51.5" cy="32" r="1.15" fill="#5c3a02" />
+          <path d="M44 50 C47 55 53 55 56 50 M44 58 C47 63 53 63 56 58" stroke="#b97e06" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+          <circle cx="50" cy="47" r="4.6" fill="#f5b921" stroke="#8a5a05" strokeWidth="1.3" />
+          <text x="50" y="50.6" textAnchor="middle" fontFamily="Georgia,serif" fontWeight="900" fontSize="7" fill="#7c4d04">L</text>
         </>
       ) : (
         <>
           <text fontFamily="Georgia,serif" fontWeight="800" fontSize="9.5" letterSpacing="3.4" fill="#7c4d04">
-            <textPath href={`#${u}arc`} startOffset="4%">FORTUNA · FAVET ·</textPath>
+            <textPath href={`#${u}arc`} startOffset="4%">FORTUNA · РЕШКА ·</textPath>
           </text>
-          <path d="M30 62 L27 40 L42 52 L50 36 L58 52 L73 40 L70 62 Z" fill="#ffe9a3" stroke="#8a5a05" strokeWidth="2" strokeLinejoin="round" />
-          <rect x="30" y="61" width="40" height="7" rx="3" fill="#e8a812" stroke="#8a5a05" strokeWidth="1.6" />
-          <circle cx="50" cy="33" r="3.6" fill="#ffe9a3" stroke="#8a5a05" strokeWidth="1.4" />
+          {/* номинал и лавровый узор */}
+          <text x="50.8" y="63.8" textAnchor="middle" fontFamily="Georgia,serif" fontWeight="900" fontSize="34" fill="#8a5a05">1</text>
+          <text x="50" y="63" textAnchor="middle" fontFamily="Georgia,serif" fontWeight="900" fontSize="34" fill="#ffe9a3">1</text>
+          <text x="50" y="76" textAnchor="middle" fontFamily="Georgia,serif" fontWeight="800" fontSize="8.5" letterSpacing="2.4" fill="#7c4d04">ФИШКА</text>
+          {[0, 1].map(sideSign => (
+            <g key={sideSign} transform={`translate(50 58) scale(${sideSign ? -1 : 1} 1)`} fill="#c98a04">
+              {[0, 1, 2, 3, 4].map(i => (
+                <ellipse key={i} cx={-24 + i * 1.5} cy={16 - i * 8.5} rx="3.4" ry="6"
+                  transform={`rotate(${-38 + i * 13} ${-24 + i * 1.5} ${16 - i * 8.5})`} opacity="0.9" />
+              ))}
+            </g>
+          ))}
+          <path d="M34 24 l1.6 3.6 3.9.5 -2.9 2.7.8 3.8 -3.4-2 -3.4 2 .8-3.8 -2.9-2.7 3.9-.5Z M66 24 l1.6 3.6 3.9.5 -2.9 2.7.8 3.8 -3.4-2 -3.4 2 .8-3.8 -2.9-2.7 3.9-.5Z" fill="#ffe9a3" stroke="#8a5a05" strokeWidth="0.8" />
         </>
       )}
       <ellipse cx="35" cy="27" rx="17" ry="7" fill="#fff" opacity="0.35" transform="rotate(-26 35 27)" />

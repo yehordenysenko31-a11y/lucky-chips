@@ -557,20 +557,25 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   }));
   app.post('/api/games/keno', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!; const bet = guardBet(user, body(req).bet);
-    // 5.0: pick 1..5 numbers of 80; server draws exactly 5 balls.
+    // 7.0: pick 1..10 numbers of 80; server draws exactly 20 balls.
+    // One paytable for all picks (config.ts); legacy risk is accepted
+    // (validated if present) but no longer changes payouts.
     const rawPicks = body(req).picks;
-    if (!Array.isArray(rawPicks)) throw new ApiError(400, 'Выберите от 1 до 5 чисел');
+    if (!Array.isArray(rawPicks)) throw new ApiError(400, 'Выберите от 1 до 10 чисел');
     const picks = [...new Set(rawPicks.map(Number))];
-    if (picks.length !== rawPicks.length || picks.length < 1 || picks.length > 5 ||
+    if (picks.length !== rawPicks.length || picks.length < 1 || picks.length > 10 ||
         picks.some(n => !Number.isInteger(n) || n < 1 || n > 80))
-      throw new ApiError(400, 'Выберите от 1 до 5 разных чисел от 1 до 80');
-    if (!['low', 'med', 'high'].includes(body(req).risk)) throw new ApiError(400, 'risk: low, med или high');
-    const risk = body(req).risk as KenoRisk;
+      throw new ApiError(400, 'Выберите от 1 до 10 разных чисел от 1 до 80');
+    if (body(req).risk !== undefined && !['low', 'med', 'high'].includes(body(req).risk)) throw new ApiError(400, 'risk: low, med или high');
+    const risk = (body(req).risk ?? 'med') as KenoRisk;
     const drawn = drawKeno();
     const matches = picks.filter(n => drawn.includes(n)).length;
-    const multiplier = kenoPayout(risk, picks.length, matches);
+    const multiplier = kenoPayout(picks.length, matches);
     const payout = Math.floor(bet * multiplier);
-    return instantRound(user, 'keno', bet, { payout, state: { picks, drawn, matches, risk, multiplier } });
+    return instantRound(user, 'keno', bet, {
+      payout,
+      state: { picks, drawn, matches, risk, multiplier, draw: KENO_DRAW, picksCount: picks.length },
+    });
   }));
 
   // ---------- Scratch cards ----------
@@ -1055,21 +1060,33 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   }));
 
   // ---------- Tournaments ----------
+  // 7.0 lazy tournaments: ensure() is called ONLY from tournament
+  // endpoints (GET /api/tournaments = opening the tab, join). Nothing at
+  // app start, /api/me or other tabs creates tournaments; there is no
+  // background process — state derives from starts_at/ends_at timestamps.
+  // One public tournament per kind per aligned 15-minute period:
+  // period_key has a partial UNIQUE index, INSERT OR IGNORE makes
+  // concurrent/repeat tab opens create exactly one tournament per period.
+  const TOURNAMENT_PERIOD_MS = 15 * 60000;
   function ensureTournaments() {
     const now = Date.now();
+    const period = Math.floor(now / TOURNAMENT_PERIOD_MS);
+    const startsAt = period * TOURNAMENT_PERIOD_MS;
+    const endsAt = startsAt + TOURNAMENT_PERIOD_MS;
     const kinds = [
       { kind: 'poker', game: 'poker', entry: 500 },
       { kind: 'blackjack', game: 'blackjack', entry: 300 },
       { kind: 'roulette', game: 'roulette', entry: 300 },
       { kind: 'mixed', game: 'mixed', entry: 1000 },
     ];
-    const open = db.prepare("SELECT kind FROM tournaments WHERE status='open' AND ends_at>?").all(now) as any[];
-    if (open.length >= 3) return;
+    // Skip kinds that already have a live tournament (incl. legacy rows
+    // without period_key from before 7.0, until they expire).
+    const open = db.prepare("SELECT kind FROM tournaments WHERE status='open' AND ends_at>? AND code IS NULL").all(now) as any[];
     const have = new Set(open.map(r => r.kind));
     const missing = kinds.filter(k => !have.has(k.kind));
     if (missing.length)
-      db.prepare(`INSERT INTO tournaments(kind,game,entry,starts_at,ends_at,created_at) VALUES ${missing.map(() => '(?,?,?,?,?,?)').join(',')}`)
-        .run(...missing.flatMap(k => [k.kind, k.game, k.entry, now, now + 15 * 60000, now]));
+      db.prepare(`INSERT OR IGNORE INTO tournaments(kind,game,entry,starts_at,ends_at,created_at,period_key) VALUES ${missing.map(() => '(?,?,?,?,?,?,?)').join(',')}`)
+        .run(...missing.flatMap(k => [k.kind, k.game, k.entry, startsAt, endsAt, now, `${k.kind}:${period}`]));
   }
   function tournamentView(t: any, viewerId: number) {
     const entries = db.prepare(`SELECT e.*, u.nickname FROM tournament_entries e LEFT JOIN users u ON u.id=e.user_id WHERE e.tournament_id=? ORDER BY e.chips DESC`).all(t.id) as any[];
@@ -1147,7 +1164,8 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     if (!entry || entry.claimed) throw new ApiError(409, 'Награда недоступна');
     const view = tournamentView(t, user.id);
     const place = view.table.findIndex((r: any) => r.userId === user.id) + 1;
-    db.prepare('UPDATE tournament_entries SET claimed=1 WHERE tournament_id=? AND user_id=?').run(t.id, user.id);
+    const claimUpd = db.prepare('UPDATE tournament_entries SET claimed=1 WHERE tournament_id=? AND user_id=? AND claimed=0').run(t.id, user.id);
+    if (!claimUpd.changes) throw new ApiError(409, 'Награда недоступна');
     const prizes: Record<number, { pearls: number; title?: string }> = {
       1: { pearls: 50, title: 'Чемпион недели' }, 2: { pearls: 25 }, 3: { pearls: 15 },
     };

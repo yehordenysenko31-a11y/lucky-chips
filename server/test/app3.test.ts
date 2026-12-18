@@ -72,9 +72,9 @@ describe('new games', () => {
     const guess = await post('/api/games/hilo/guess', { roundId: start.body.roundId, choice: 'higher' }, h);
     expect([true, false]).toContain(guess.body.win);
     const keno = await post('/api/games/keno', { bet: 50, picks: [1, 2, 3, 4, 5], risk: 'med' }, h);
-    expect(keno.body.result.drawn).toHaveLength(5);
-    expect(new Set(keno.body.result.drawn).size).toBe(5);
-    const tooMany = await post('/api/games/keno', { bet: 50, picks: [1, 2, 3, 4, 5, 6], risk: 'med' }, h);
+    expect(keno.body.result.drawn).toHaveLength(20);
+    expect(new Set(keno.body.result.drawn).size).toBe(20);
+    const tooMany = await post('/api/games/keno', { bet: 50, picks: [1,2,3,4,5,6,7,8,9,10,11], risk: 'med' }, h);
     expect(tooMany.status).toBe(400);
     const dice = await post('/api/games/dice', { bet: 100, betType: 'exact', value: 5 }, h);
     expect(dice.body.result.roll).toBeGreaterThanOrEqual(1);

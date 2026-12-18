@@ -41,47 +41,36 @@ describe('hi-lo', () => {
 });
 
 describe('keno', () => {
-  it('draw is exactly 5 unique numbers 1..80 (5.0 format)', () => {
-    expect(KENO_DRAW).toBe(5);
+  it('draw is exactly 20 unique numbers 1..80 (7.0 format)', () => {
+    expect(KENO_DRAW).toBe(20);
     for (let i = 0; i < 200; i++) {
       const d = drawKeno();
-      expect(d).toHaveLength(5);
-      expect(new Set(d).size).toBe(5);
+      expect(d).toHaveLength(20);
+      expect(new Set(d).size).toBe(20);
       expect(Math.min(...d)).toBeGreaterThanOrEqual(1);
       expect(Math.max(...d)).toBeLessThanOrEqual(80);
     }
   });
-  it('probabilities sum to 1', () => {
-    for (let picks = 1; picks <= 5; picks++) {
+  it('probabilities sum to 1 for picks 1..10', () => {
+    for (let picks = 1; picks <= 10; picks++) {
       const sum = kenoProbabilities(picks).reduce((a, b) => a + b, 0);
       expect(sum).toBeCloseTo(1, 10);
     }
   });
-  it('all 15 tables (picks 1..5) have exact RTP 95-97% and monotonic payouts', () => {
-    for (const risk of ['low', 'med', 'high'] as KenoRisk[]) {
-      for (let picks = 1; picks <= 5; picks++) {
-        const rtp = kenoExactRtp(risk, picks);
-        expect(rtp, `${risk}/${picks}`).toBeGreaterThanOrEqual(0.95);
-        expect(rtp, `${risk}/${picks}`).toBeLessThanOrEqual(0.97);
-        const table = KENO_TABLES[risk][picks];
-        expect(table).toHaveLength(picks + 1);
-        for (let k = 1; k < table.length; k++) {
-          expect(table[k]).toBeGreaterThanOrEqual(table[k - 1]);
-        }
-        expect(kenoPayout(risk, picks, picks)).toBe(table[picks]);
-      }
+  it('exact RTP 92-94% for every pick count 1..10, monotonic payouts', () => {
+    for (let picks = 1; picks <= 10; picks++) {
+      const rtp = kenoExactRtp(picks);
+      expect(rtp, `picks=${picks}`).toBeGreaterThanOrEqual(0.92);
+      expect(rtp, `picks=${picks}`).toBeLessThanOrEqual(0.94);
+      const table = KENO_TABLES.med[picks];
+      expect(table).toHaveLength(picks + 1);
+      for (let k = 1; k < table.length; k++) expect(table[k]).toBeGreaterThanOrEqual(table[k - 1]);
+      expect(kenoPayout(picks, picks)).toBe(table[picks]);
+      expect(kenoPayout('high', picks, picks)).toBe(table[picks]); // legacy risk ignored
     }
-  });
-  it('higher risk pays less often but more at the top', () => {
-    const payFreq = (risk: KenoRisk, picks: number) =>
-      kenoProbabilities(picks).reduce((s, p, k) => s + (KENO_TABLES[risk][picks][k] > 0 ? p : 0), 0);
-    expect(payFreq('low', 5)).toBeGreaterThan(payFreq('med', 5));
-    expect(payFreq('med', 5)).toBeGreaterThanOrEqual(payFreq('high', 5));
-    expect(KENO_TABLES.high[5][5]).toBeGreaterThan(KENO_TABLES.low[5][5]);
-    expect(KENO_TABLES.low[6]).toBeUndefined();
+    expect(KENO_TABLES.med[11]).toBeUndefined();
   });
 });
-
 describe('scratch tickets', () => {
   it('6 tickets with spec prices, exactly 8 cells, exact RTP 95-97%', () => {
     expect(SCRATCH_TICKETS.map(t => t.price)).toEqual([50, 100, 250, 500, 1000, 2500]);

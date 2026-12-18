@@ -86,16 +86,15 @@ for (const m of SLOT_MACHINES) {
   }
   record('hilo', N, returned, 'likelier side, cash out after 3 (each step EV=0.97, so 3 steps = 0.97^3 ≈ 91.3%; cash out after 1 step = 97%)');
 }
-// Keno: 5 picks, each risk
-for (const risk of ['low', 'med', 'high'] as const) {
+// Keno 7.0: 5 and 10 picks, 20 drawn of 80 (full 1M sim: simulate:keno-plinko)
+for (const picks of [[3, 11, 27, 42, 68], [3, 11, 19, 27, 35, 42, 51, 60, 68, 77]]) {
   let returned = 0;
-  const picks = [3, 11, 27, 42, 68];
   for (let i = 0; i < N; i++) {
     const drawn = drawKeno();
     const matches = picks.filter(n => drawn.includes(n)).length;
-    returned += kenoPayout(risk, picks.length, matches);
+    returned += kenoPayout(picks.length, matches);
   }
-  record(`keno:${risk}`, N, returned, '5 picks, 5 drawn of 80');
+  record(`keno:${picks.length}picks`, N, returned, `${picks.length} picks, 20 drawn of 80, exact RTP 93%`);
 }
 // Scratch: exact RTP per ticket
 for (const t of SCRATCH_TICKETS) {

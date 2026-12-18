@@ -203,11 +203,12 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
           <AnimatePresence mode="wait">
             <motion.div
               key={flipKey}
-              initial={{ rotateY: 90, opacity: 0, y: 14 }}
-              animate={{ rotateY: 0, opacity: 1, y: 0 }}
-              exit={{ rotateY: -90, opacity: 0 }}
-              transition={{ duration: 0.32 }}
-              style={{ transformStyle: 'preserve-3d' }}
+              className="sharp-card"
+              initial={{ rotateY: 88, opacity: 0 }}
+              animate={{ rotateY: 0, opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.3, ease: 'easeOut' }}
+              style={{ transformPerspective: 700 }}
             >
               {card
                 ? <PlayingCard rank={rankLabel(card.rank)} suit={suitLabel(card.suit)} width={104} highlighted={active} />
@@ -283,8 +284,15 @@ const KENO_RISKS: { id: KenoRisk; name: string }[] = [
 ];
 
 export function Keno({ ctx }: { ctx: Ctx }) {
-  const kenoCfg = (ctx.config?.keno ?? {}) as { draw?: number; tables?: Record<string, Record<string, number[]>> };
-  const drawCount = 5; // 5.0: выпадает ровно 5 шаров (серверная таблица та же)
+  const kenoCfg = (ctx.config?.keno ?? {}) as {
+    draw?: number; maxPicks?: number; field?: number;
+    tables?: Record<string, Record<string, number[]>>;
+    rtp?: Record<string, Record<string, number>> | number;
+    winChance?: Record<string, Record<string, number>>;
+  };
+  const drawCount = Number(kenoCfg.draw) || 20; // 7.0: выпадает 20 шаров
+  const maxPicks = Math.min(10, Number(kenoCfg.maxPicks) || 10);
+  const field = Number(kenoCfg.field) || 80;
   const tables = kenoCfg.tables ?? {};
 
   const [bet, setBet] = useState(50);
@@ -301,6 +309,28 @@ export function Keno({ ctx }: { ctx: Ctx }) {
   const pickSet = useMemo(() => new Set(picks), [picks]);
   const revealedSet = useMemo(() => new Set(revealed), [revealed]);
   const payTable: number[] = tables[risk]?.[String(picks.length)] ?? tables[risk]?.[picks.length as any] ?? [];
+  const kenoStats = (() => {
+    if (!picks.length || !payTable.length) return null;
+    const srvRtp = typeof kenoCfg.rtp === 'number' ? kenoCfg.rtp
+      : kenoCfg.rtp?.[risk]?.[String(picks.length)];
+    const srvWin = kenoCfg.winChance?.[risk]?.[String(picks.length)];
+    if (srvRtp !== undefined && srvWin !== undefined) return { rtp: Number(srvRtp), win: Number(srvWin) };
+    const choose = (n: number, k: number) => {
+      if (k < 0 || k > n) return 0;
+      k = Math.min(k, n - k);
+      let r = 1;
+      for (let i = 0; i < k; i++) r = (r * (n - i)) / (i + 1);
+      return r;
+    };
+    const total = choose(field, drawCount);
+    let rtp = 0, win = 0;
+    payTable.forEach((m, matches) => {
+      const prob = (choose(picks.length, matches) * choose(field - picks.length, drawCount - matches)) / total;
+      rtp += prob * m;
+      if (m > 0) win += prob;
+    });
+    return { rtp, win };
+  })();
 
   const toggle = (n: number) => {
     if (busy) return;
@@ -310,15 +340,15 @@ export function Keno({ ctx }: { ctx: Ctx }) {
     setRevealed([]);
     setPicks(prev => {
       if (prev.includes(n)) return prev.filter(x => x !== n);
-      if (prev.length >= 5) { ctx.toast('Можно выбрать не больше 5 чисел'); return prev; }
+      if (prev.length >= maxPicks) { ctx.toast(`Можно выбрать не больше ${maxPicks} чисел`); return prev; }
       return [...prev, n].sort((a, b) => a - b);
     });
   };
 
   const randomPicks = () => {
     if (busy) return;
-    const count = 5; // «Случайно» всегда ставит ровно 5 чисел
-    const pool = Array.from({ length: 80 }, (_, i) => i + 1);
+    const count = Math.min(maxPicks, picks.length || 10); // «Случайно» = столько, сколько выбрано (или 10)
+    const pool = Array.from({ length: field }, (_, i) => i + 1);
     const chosen: number[] = [];
     while (chosen.length < count) {
       const i = Math.floor(Math.random() * pool.length);
@@ -333,7 +363,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
   const playRef = useRef(false);
   const play = async () => {
     if (busy || playRef.current) return;
-    if (picks.length === 0) { ctx.toast('Выберите от 1 до 5 чисел'); return; }
+    if (picks.length === 0) { ctx.toast(`Выберите от 1 до ${maxPicks} чисел`); return; }
     playRef.current = true;
     setBusy(true);
     setResult(null);
@@ -352,10 +382,10 @@ export function Keno({ ctx }: { ctx: Ctx }) {
         setRevealed(prev => [...prev, n]);
         if (pickSet.has(n)) { audio.safe(); haptic('success'); }
         else audio.plinkoPeg(0.5 + i / Math.max(1, drawn.length));
-      }, 350 + i * 420);
+      }, 300 + i * (drawn.length > 8 ? 190 : 420));
       timersRef.current.push(t);
     });
-    const totalMs = 350 + drawn.length * 420 + 250;
+    const totalMs = 300 + drawn.length * (drawn.length > 8 ? 190 : 420) + 250;
     await wait(totalMs);
     const matches = Number(src.matches ?? r.matches) || 0;
     const multiplier = Number(src.multiplier ?? r.multiplier) || 0;
@@ -376,7 +406,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
         <div className="hand-label">
           {busy
             ? `Лототрон крутится… выпало ${revealed.length} из ${drawCount}`
-            : `Выберите 1–5 чисел · выпадает ${drawCount} шаров из 80`}
+            : `Выберите 1–${maxPicks} чисел · выпадает ${drawCount} шаров из ${field}`}
         </div>
 
         {/* лототрон */}
@@ -424,7 +454,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
           <button className="quick-btn" disabled={busy || lastTicket.length === 0}
             onClick={() => { setPicks([...lastTicket]); setRevealed([]); setResult(null); }}>Повтор билета</button>
           <span className="quick-btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            Выбрано: {picks.length}/5
+            Выбрано: {picks.length}/{maxPicks}
           </span>
         </div>
 
@@ -442,6 +472,12 @@ export function Keno({ ctx }: { ctx: Ctx }) {
             <div className="hand-label" style={{ marginTop: 2 }}>
               Выплаты за {picks.length} чисел · риск {KENO_RISKS.find(r => r.id === risk)?.name.toLowerCase()}
             </div>
+            {kenoStats && (
+              <div className="muted" style={{ textAlign: 'center', marginBottom: 6 }}>
+                Честный RTP {(kenoStats.rtp <= 1 ? kenoStats.rtp * 100 : kenoStats.rtp).toFixed(1)}% ·
+                шанс выигрыша {(kenoStats.win <= 1 ? kenoStats.win * 100 : kenoStats.win).toFixed(1)}%
+              </div>
+            )}
             <div className="ng-paytable-rows">
               {payTable.map((m, matches) => (
                 <div key={matches} className={`ng-paytable-row ${result && result.matches === matches ? 'current' : ''}`}>
@@ -476,17 +512,17 @@ export function Keno({ ctx }: { ctx: Ctx }) {
           <button className="btn btn-ghost mech-plinko-half" disabled={busy}
             onClick={() => setBet(Math.min(25000, bet * 2))}>×2</button>
           <span className="quick-btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 12px' }}>
-            {picks.length}/5 чисел
+            {picks.length}/{maxPicks} чисел
           </span>
         </div>
         <button className="btn btn-gold" disabled={busy || picks.length === 0} onClick={play}
           style={{ width: '100%', padding: 15, fontSize: 16 }}>
-          {busy ? 'Шары выпадают…' : picks.length === 0 ? 'Выберите 1–5 чисел' : `Играть · ${fmt(bet)} фишек`}
+          {busy ? 'Шары выпадают…' : picks.length === 0 ? `Выберите 1–${maxPicks} чисел` : `Играть · ${fmt(bet)} фишек`}
         </button>
       </div>
       <p className="muted" style={{ marginTop: 10, lineHeight: 1.5 }}>
-        Выбирайте от 1 до 5 чисел из 80 — сервер разыгрывает ровно {drawCount} уникальных шаров.
-        Кнопка «Случайно» всегда ставит 5 чисел. Выплата зависит от числа выбранных чисел,
+        Выбирайте от 1 до {maxPicks} чисел из {field} — сервер разыгрывает {drawCount} уникальных шаров.
+        Кнопка «Случайно» ставит столько чисел, сколько выбрано (или 10). Выплата зависит от числа выбранных чисел,
         совпадений и уровня риска — таблица выше показывает множители до начала игры.
       </p>
     </GameShell>
@@ -519,7 +555,7 @@ const SCRATCH_THEMES = [
 
 const CELL_ICONS: Record<string, string> = {
   chips: '🪙', chip: '🪙', pearls: '💎', pearl: '💎', xp: '⭐', exp: '⭐',
-  mult: '✖️', multiplier: '✖️', empty: '·', none: '·', symbol: '🍀', bonus: '🎁',
+  mult: '✖️', multiplier: '✖️', empty: '✕', none: '✕', symbol: '🍀', bonus: '🎁',
 };
 
 // 5.0: ОДНО общее поле билета без отдельных квадратиков и рамок ячеек.
@@ -692,17 +728,24 @@ function ScratchField({ cells, seed, initialProgress, onProgress }: {
       {/* 8 результатов на одном билете: без сетки, рамок и бордеров */}
       <div className="ng-scratch-results" aria-hidden>
         {cells.slice(0, 8).map((cell, i) => {
-          const icon = CELL_ICONS[String(cell.type ?? '').toLowerCase()] ?? '★';
-          const isEmpty = ['empty', 'none'].includes(String(cell.type ?? '').toLowerCase());
+          const type = String(cell.type ?? '').toLowerCase();
+          const isEmpty = ['empty', 'none'].includes(type);
+          // выигрышная тройка одинаковых символов и ячейка-множитель — золото
+          const triple = type === 'symbol' && cells.filter(c =>
+            String(c.type ?? '').toLowerCase() === 'symbol' && String(c.value) === String(cell.value)).length >= 3;
+          const isWin = triple || type === 'mult' || type === 'multiplier';
+          const icon = isEmpty ? '✕'
+            : type === 'symbol' && typeof cell.value === 'string' ? cell.value
+            : CELL_ICONS[type] ?? '★';
           return (
-            <div key={i} className="ng-scratch-result">
-              <div style={{ fontSize: 30, lineHeight: 1 }}>{icon}</div>
-              <div style={{ fontWeight: 900, fontSize: 15, marginTop: 4 }}>
-                {cell.label ?? (isEmpty ? 'Пусто'
-                  : cell.type === 'xp' ? `+${cell.value} XP`
-                  : cell.type === 'pearls' ? `+${cell.value} 💎`
-                  : cell.type === 'mult' ? `×${cell.value}`
-                  : cell.type === 'symbol' ? 'Символ'
+            <div key={i} className={`ng-scratch-result ${isEmpty ? 'empty' : ''} ${isWin ? 'win' : ''}`}>
+              <div className="ng-scratch-icon">{icon}</div>
+              <div className="ng-scratch-label">
+                {isEmpty ? 'Пусто'
+                  : cell.label ?? (type === 'xp' ? `+${cell.value} XP`
+                  : type === 'pearls' ? `+${cell.value} 💎`
+                  : type === 'mult' || type === 'multiplier' ? `×${cell.value}`
+                  : type === 'symbol' ? (triple ? 'Приз ×3' : 'Символ')
                   : cell.value !== undefined && Number.isFinite(Number(cell.value)) ? fmt(Number(cell.value))
                   : 'Приз')}
               </div>

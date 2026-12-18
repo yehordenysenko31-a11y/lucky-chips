@@ -281,8 +281,16 @@ function migrate(db: DB) {
 }
 
 function seed(db: DB) {
+  // With Turso embedded replicas, PRAGMA reads the local replica while ALTER
+  // is forwarded to the primary: a concurrent instance may have added the
+  // column already. Duplicate-column is success, not an error.
+  const tryAlter = (sql: string) => {
+    try { db.exec(sql); } catch (e) {
+      if (!String((e as Error)?.message ?? e).includes('duplicate column')) throw e;
+    }
+  };
   const cols = db.prepare(`PRAGMA table_info(settings)`).all() as any[];
-  const addCol = (name: string, ddl: string) => { if (!cols.some(c => c.name === name)) db.exec(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
+  const addCol = (name: string, ddl: string) => { if (!cols.some(c => c.name === name)) tryAlter(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
   addCol('vip_until', 'vip_until INTEGER NOT NULL DEFAULT 0');
   addCol('ui_volume', 'ui_volume REAL NOT NULL DEFAULT 0.5');
   addCol('music_enabled', 'music_enabled INTEGER NOT NULL DEFAULT 0');
@@ -302,11 +310,11 @@ function seed(db: DB) {
     buy_in INTEGER NOT NULL, state TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
   const qcols = db.prepare(`PRAGMA table_info(quests)`).all() as any[];
-  if (!qcols.some(c => c.name === 'period')) db.exec("ALTER TABLE quests ADD COLUMN period TEXT NOT NULL DEFAULT 'daily'");
+  if (!qcols.some(c => c.name === 'period')) tryAlter("ALTER TABLE quests ADD COLUMN period TEXT NOT NULL DEFAULT 'daily'");
 
   // ---------- 3.0 migrations (additive only) ----------
   const ucols = db.prepare(`PRAGMA table_info(users)`).all() as any[];
-  const addU = (name: string, ddl: string) => { if (!ucols.some(c => c.name === name)) db.exec(`ALTER TABLE users ADD COLUMN ${ddl}`); };
+  const addU = (name: string, ddl: string) => { if (!ucols.some(c => c.name === name)) tryAlter(`ALTER TABLE users ADD COLUMN ${ddl}`); };
   addU('game_id', 'game_id INTEGER');
   addU('country', "country TEXT NOT NULL DEFAULT ''");
   addU('language', "language TEXT NOT NULL DEFAULT ''");
@@ -320,7 +328,7 @@ function seed(db: DB) {
   // existing players already passed age gate in 1.0/2.0: mark registered if age confirmed
   db.exec(`UPDATE users SET registered=1 WHERE id IN (SELECT user_id FROM settings WHERE age_confirmed=1)`);
   const scols = db.prepare(`PRAGMA table_info(settings)`).all() as any[];
-  const addS = (name: string, ddl: string) => { if (!scols.some(c => c.name === name)) db.exec(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
+  const addS = (name: string, ddl: string) => { if (!scols.some(c => c.name === name)) tryAlter(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
   addS('language', "language TEXT NOT NULL DEFAULT ''");
   addS('bot_chat_enabled', 'bot_chat_enabled INTEGER NOT NULL DEFAULT 1');
   addS('hide_status', 'hide_status INTEGER NOT NULL DEFAULT 0');
@@ -395,10 +403,10 @@ function seed(db: DB) {
   // presence.active/last_active_at track the visible+focused heartbeat;
   // activity.active_ms keeps sub-second remainder so rounding loses nothing.
   const pcols = db.prepare(`PRAGMA table_info(presence)`).all() as any[];
-  if (!pcols.some(c => c.name === 'active')) db.exec('ALTER TABLE presence ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
-  if (!pcols.some(c => c.name === 'last_active_at')) db.exec('ALTER TABLE presence ADD COLUMN last_active_at INTEGER');
+  if (!pcols.some(c => c.name === 'active')) tryAlter('ALTER TABLE presence ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  if (!pcols.some(c => c.name === 'last_active_at')) tryAlter('ALTER TABLE presence ADD COLUMN last_active_at INTEGER');
   const acols = db.prepare(`PRAGMA table_info(activity)`).all() as any[];
-  if (!acols.some(c => c.name === 'active_ms')) db.exec('ALTER TABLE activity ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0');
+  if (!acols.some(c => c.name === 'active_ms')) tryAlter('ALTER TABLE activity ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0');
   db.exec('UPDATE activity SET active_ms=active_seconds*1000 WHERE active_ms<active_seconds*1000');
   // 6.1: daily bonus is once per calendar day (UTC) again. One row per
   // (user, day) makes a second claim that day impossible even under races

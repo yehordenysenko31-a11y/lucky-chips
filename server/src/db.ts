@@ -135,18 +135,12 @@ export class DB {
       if (this.inTransaction) return fn(...args);
       this.inTransaction = true;
       try {
-        // libsql remote mode: BEGIN/COMMIT via exec() do not form an
-        // interactive transaction on the primary; use its native
-        // transaction() when available.
-        if (this.replica && this.raw.transaction) {
-          const wrapped = (...a: never[]) => {
-            try { return fn(...a); } catch (e) {
-              console.error('[db] transaction body failed:', e instanceof Error ? e.message : e);
-              throw e;
-            }
-          };
-          return this.raw.transaction(wrapped as never)(...args);
-        }
+        // libsql remote mode: neither exec BEGIN/COMMIT nor native
+        // transaction() form a working interactive transaction against
+        // Turso (verified in prod: body succeeds, then 'cannot rollback').
+        // Statements autocommit individually; idempotency keys and
+        // conditional updates still guard double-credit paths.
+        if (this.replica) return fn(...args);
         this.raw.exec('BEGIN');
         try {
           const result = fn(...args);

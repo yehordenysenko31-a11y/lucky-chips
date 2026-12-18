@@ -64,6 +64,7 @@ export function Registration({ ctx, lang, setLang, onDone }: {
     (COUNTRY_NAMES[cc] ?? cc).toLowerCase().includes(countryQuery.toLowerCase()) || cc.includes(countryQuery.toUpperCase()));
 
   const finish = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       await api.post('/api/register', { nickname: nickname.trim(), country, language: lang, appearance });
@@ -454,11 +455,14 @@ export function OnlinePoker({ ctx, room, items, onLeave }: { ctx: Ctx; room: any
   const legal = table?.legalActions;
   useEffect(() => { if (legal?.minRaiseTo) setRaiseTo(legal.minRaiseTo); }, [legal?.minRaiseTo]);
 
+  const callRef = useRef(false);
   const call = async (path: string, payload: any) => {
+    if (callRef.current) return;
+    callRef.current = true;
     setBusy(true);
     try { setState(await api.post(path, payload)); await ctx.refresh(); }
     catch (e: any) { ctx.toast(e.message); }
-    finally { setBusy(false); }
+    finally { callRef.current = false; setBusy(false); }
   };
   const leave = async () => {
     try { await api.post('/api/rooms/leave', { roomId }); } catch { /* noop */ }
@@ -623,18 +627,22 @@ export function OnlineRoulette({ ctx, room, onLeave }: { ctx: Ctx; room: any; on
     return () => { window.clearInterval(t2); window.clearInterval(t3); };
   }, [load]);
   const r = state?.roulette;
+  const [placing, setPlacing] = useState(false);
+  const placeRef = useRef(false);
   const place = async () => {
-    if (!bets.length) return;
+    if (!bets.length || placeRef.current) return;
     const total = bets.reduce((a, b) => a + b.amount, 0);
     if (total > (ctx.me.wallet.chips ?? 0)) {
       ctx.toast(`Ставка ${fmt(total)} больше баланса ${fmt(ctx.me.wallet.chips ?? 0)} — уменьшите фишки`);
       return;
     }
+    placeRef.current = true; setPlacing(true);
     try {
       await api.post('/api/rooms/roulette/bet', { roomId: room.id, bets });
       setBets([]); await load(); await ctx.refresh();
       audio.chip();
     } catch (e: any) { ctx.toast(e.message); }
+    finally { placeRef.current = false; setPlacing(false); }
   };
   const addBet = (bet: any) => {
     if (chip < 1) { ctx.toast('Введите сумму фишки от 1'); return; }
@@ -694,7 +702,7 @@ export function OnlineRoulette({ ctx, room, onLeave }: { ctx: Ctx; room: any; on
           {r?.yourBets?.length ? ` · уже на столе: ${r.yourBets.reduce((a: number, b: any) => a + b.amount, 0)}` : ''}
         </div>
         <div className="btn-row" style={{ marginTop: 10 }}>
-          <button className="btn btn-gold" disabled={!bets.length} onClick={place}>
+          <button className="btn btn-gold" disabled={!bets.length || placing} onClick={place}>
             Поставить {fmt(bets.reduce((a, b) => a + b.amount, 0))}
           </button>
           <button className="btn btn-ghost" disabled={!bets.length}

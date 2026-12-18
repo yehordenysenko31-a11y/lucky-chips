@@ -153,8 +153,11 @@ class AudioEngine {
    *  unless it was explicitly enabled (setMusicEnabled / startMusic /
    *  setMusicVolume with a positive value via settings). */
   start() {
+    try { this.startInner(); } catch { this.ctx = null; /* audio is optional, game must go on */ }
+  }
+  private startInner() {
     if (this.ctx) {
-      if (this.ctx.state !== 'running' && !document.hidden) void this.ctx.resume();
+      if (this.ctx.state !== 'running' && !document.hidden) this.ctx.resume().catch(() => {});
       return;
     }
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;

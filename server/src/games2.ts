@@ -174,9 +174,9 @@ function tiers(topMult: number, topProb: number, doubleTop = false): ScratchTier
   const rest = 1 - t.reduce((s, x) => s + x.prob, 0);
   return [{ prob: rest, mult: 0, symbol: '' }, ...t];
 }
-// EV check (top=100,p=.001): .07+.13+.18+.135+.125+.12+.125+.10 = 0.985 too
-// high; the tables below use topProb/topMult pairs that land EV in 0.92-0.97
-// (verified by scratchExactRtp and the simulation test).
+// Base tiers EV = .885; each ticket's top tier adds .075, so every
+// ticket's exact chips RTP is 0.960 (6.0 audit; verified by
+// scratchExactRtp tests and the simulation).
 
 // 5.0: one continuous coating over the whole ticket — no separate cells to
 // scratch. The player erases at least 70% of the coating by hand; there is
@@ -204,12 +204,12 @@ function makeTicket(id: string, name: string, price: number, topMult: number, to
 }
 
 export const SCRATCH_TICKETS: ScratchTicket[] = [
-  makeTicket('lucky', 'Lucky Ticket', 50, 50, 0.001),          // EV ≈ 0.935
+  makeTicket('lucky', 'Lucky Ticket', 50, 50, 0.0015),         // EV = 0.960
   makeTicket('silver', 'Silver Scratch', 100, 75, 0.001),      // EV ≈ 0.960
-  makeTicket('golden', 'Golden Fortune', 250, 100, 0.0008),    // EV ≈ 0.965
-  makeTicket('diamond', 'Diamond Rush', 500, 100, 0.0006),     // EV ≈ 0.945
-  makeTicket('royal', 'Royal Treasure', 1000, 150, 0.0004),    // EV ≈ 0.945
-  makeTicket('black', 'Black Edition', 2500, 100, 0.0003, true), // top x2 cell, EV ≈ 0.945
+  makeTicket('golden', 'Golden Fortune', 250, 100, 0.00075),   // EV = 0.960
+  makeTicket('diamond', 'Diamond Rush', 500, 100, 0.00075),    // EV = 0.960
+  makeTicket('royal', 'Royal Treasure', 1000, 150, 0.0005),    // EV = 0.960
+  makeTicket('black', 'Black Edition', 2500, 100, 0.000375, true), // top x2 cell, EV = 0.960
 ];
 
 /** Exact chips RTP of a ticket (filler pearls/xp excluded). */

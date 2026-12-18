@@ -1,8 +1,9 @@
 import React from 'react';
 import Character, {
   type Appearance, type EquippedValue, type Item,
-  PRESETS, SKIN_TONES, HAIR_COLORS, EYE_COLORS, HAIR_STYLES, LIP_COLORS, TATTOO_NAMES,
-  randomAppearance,
+  ARCHETYPES, ARCHETYPE_GROUPS, SKIN_TONES, SKIN_TONE_ORDER, SKIN_TONE_NAMES,
+  HAIR_COLORS, EYE_COLORS, HAIR_STYLES_M, HAIR_STYLES_F, FACE_SHAPES, BODY_TYPES,
+  LIP_COLORS, TATTOO_NAMES, randomAppearance,
 } from './Character';
 
 export interface CharacterEditorProps {
@@ -49,12 +50,20 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
   const f = value.gender === 'f';
   // effective values for old saved appearances that lack the new fields
   const bust = value.bust ?? 1;
-  const muscle = value.muscle ?? value.body;
+  const muscle = value.muscle ?? (f ? 0 : value.body >= 5 ? 2 : 1);
   const makeup = value.makeup ?? (f ? 1 : 0);
   const cheekbones = value.cheekbones ?? 1;
   const jaw = value.jaw ?? (f ? 0 : 1);
   const lashes = value.lashes ?? (f ? 1 : 0);
-  const presets = PRESETS.filter(p => p.appearance.gender === value.gender);
+  const [randomGender, setRandomGender] = React.useState<'m' | 'f' | 'any'>('any');
+  const archetypeGroups = ARCHETYPE_GROUPS
+    .map(group => ({
+      group,
+      items: ARCHETYPES.filter(p => p.group === group &&
+        (group === 'Мем-образы' || p.appearance.gender === value.gender)),
+    }))
+    .filter(g => g.items.length > 0);
+  const hairStyles = f ? HAIR_STYLES_F : HAIR_STYLES_M;
 
   const switchGender = (gender: 'm' | 'f') => {
     if (gender === value.gender) return;
@@ -66,14 +75,14 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
         lashes: value.lashes || 2,
         lipColor: value.lipColor || '#c05a68',
         lips: value.lips === 0 ? 2 : value.lips,
-        hairStyle: value.hairStyle === 11 || value.hairStyle === 3 ? 4 : value.hairStyle,
+        hairStyle: HAIR_STYLES_F.some(h => h.v === value.hairStyle) ? value.hairStyle : 27,
       });
     } else {
       set({
         gender,
         muscle: value.muscle ?? 2,
         jaw: value.jaw ?? 2,
-        hairStyle: value.hairStyle === 6 ? 1 : value.hairStyle,
+        hairStyle: HAIR_STYLES_M.some(h => h.v === value.hairStyle) ? value.hairStyle : 14,
       });
     }
   };
@@ -87,36 +96,44 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
           value={value.gender} onPick={switchGender} />
       </Section>
 
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, marginTop: 14 }}>
+      <Section title="Случайная внешность">
+        <Choices
+          options={[{ v: 'm' as const, name: 'Мужской' }, { v: 'f' as const, name: 'Женский' }, { v: 'any' as const, name: 'Любой' }]}
+          value={randomGender} onPick={setRandomGender} />
+      </Section>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, marginTop: 10 }}>
         <button type="button" style={{ ...chip(false), padding: '9px 16px', fontSize: 14 }}
-          onClick={() => onChange(randomAppearance(undefined, value.gender))}>
-          🎲 Случайная внешность — только {f ? 'женщина' : 'мужчина'}
+          onClick={() => onChange(randomAppearance(undefined, { gender: randomGender, exclude: value }))}>
+          🎲 Случайная внешность{randomGender === 'm' ? ' — мужчина' : randomGender === 'f' ? ' — женщина' : ' — любой пол'}
         </button>
         <div style={{ fontSize: 12, color: '#b9b0a0', textAlign: 'center' }}>
-          Случайность сохраняет выбранный пол: {f ? 'генерируются только женские образы' : 'генерируются только мужские образы'}.
+          Каждый параметр выбирается равномерно из полного набора; один и тот же образ дважды подряд не выпадает.
         </div>
       </div>
 
-      <Section title={`Готовые образы — ${f ? 'женщины' : 'мужчины'}`}>
-        {presets.map(p => (
-          <button key={p.name} type="button" title={p.name}
-            style={{ ...chip(false), padding: 3, borderRadius: 16 }}
-            onClick={() => onChange({ ...p.appearance })}>
-            <Character appearance={p.appearance} size={52} variant="avatar" animate={false} bare />
-            <div style={{ fontSize: 10.5, padding: '2px 4px 3px' }}>{p.name}</div>
-          </button>
-        ))}
-      </Section>
+      {archetypeGroups.map(({ group, items }) => (
+        <Section key={group} title={group === 'Модели' ? `Модели — ${f ? 'женщины' : 'мужчины'}` : group}>
+          {items.map(p => (
+            <button key={`${group}-${p.name}`} type="button" title={p.name}
+              style={{ ...chip(false), padding: 3, borderRadius: 16 }}
+              onClick={() => onChange({ ...p.appearance })}>
+              <Character appearance={p.appearance} size={52} variant="avatar" animate={false} bare />
+              <div style={{ fontSize: 10.5, padding: '2px 4px 3px' }}>{p.name}</div>
+            </button>
+          ))}
+        </Section>
+      ))}
 
       <Section title="Оттенок кожи">
-        {SKIN_TONES.map((t, i) => (
-          <button key={i} type="button" aria-label={`Оттенок кожи ${i + 1}`}
-            style={swatch(t[1], value.skin === i)} onClick={() => set({ skin: i })} />
+        {SKIN_TONE_ORDER.map(i => (
+          <button key={i} type="button" title={SKIN_TONE_NAMES[i]} aria-label={`Оттенок кожи: ${SKIN_TONE_NAMES[i]}`}
+            style={swatch(SKIN_TONES[i][1], value.skin === i)} onClick={() => set({ skin: i })} />
         ))}
       </Section>
 
-      <Section title="Причёска">
-        <Choices options={opts(HAIR_STYLES)} value={value.hairStyle} onPick={hairStyle => set({ hairStyle })} />
+      <Section title={`Причёска (${hairStyles.length} вариантов)`}>
+        <Choices options={hairStyles.map(h => ({ v: h.v, name: h.name }))}
+          value={value.hairStyle} onPick={hairStyle => set({ hairStyle })} />
       </Section>
 
       <Section title="Цвет волос">
@@ -134,8 +151,8 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
       </Section>
 
       <Section title="Форма лица">
-        <Choices options={opts(['Овальное', 'Круглое', 'Угловатое'])} value={value.faceShape}
-          onPick={v => set({ faceShape: v as Appearance['faceShape'] })} />
+        <Choices options={FACE_SHAPES.map((fs, v) => ({ v, name: fs.name }))} value={value.faceShape}
+          onPick={v => set({ faceShape: v })} />
       </Section>
       <Section title="Глаза">
         <Choices options={opts(['Миндалевидные', 'Круглые', 'Узкие'])} value={value.eyeShape}
@@ -199,8 +216,8 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
       )}
 
       <Section title="Телосложение">
-        <Choices options={opts(['Стройное', 'Обычное', 'Крепкое'])} value={value.body}
-          onPick={v => set({ body: v as Appearance['body'] })} />
+        <Choices options={opts(BODY_TYPES)} value={value.body}
+          onPick={v => set({ body: v })} />
       </Section>
       {f ? (
         <Section title="Грудь">

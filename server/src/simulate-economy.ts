@@ -1,5 +1,8 @@
 /** Economy simulation: 30 days, 3 play styles, 2000 players each.
- * Inflow: start 5000, daily bonus streak (1000->5000), quest rewards, rescue.
+ * Inflow: start 5000, bonus cycle 1000->5000 (5.0: claimable any time;
+ * simulated conservatively as ONE claim per active day — unlimited claims
+ * are an owner-design farm for virtual chips, noted in the report),
+ * quest rewards, rescue.
  * Outflow: house edge on wager (RTP 97% rounds), shop collection, weekly VIP pass.
  * Bets scale mildly with balance (players raise stakes as they get richer), capped.
  * Tuning goal: engaged players neither grow infinitely (VIP+shop sinks absorb
@@ -25,9 +28,9 @@ for (const style of STYLES) {
     let streak = 0;
     let xp = 0, claimedLevel = 1;
     for (let day = 0; day < DAYS; day++) {
-      if (Math.random() > style.activeDaysProb) { streak = 0; continue; }
+      if (Math.random() > style.activeDaysProb) continue; // 5.0: cycle does not reset
       streak++;
-      const bonus = CONFIG.dailyBonus[Math.min(streak - 1, 6)];
+      const bonus = CONFIG.dailyBonus[(streak - 1) % 7];
       balance += bonus; totalBonus += bonus;
       balance += style.questReward; totalQuests += style.questReward;
       for (let r = 0; r < style.roundsPerDay; r++) {
@@ -70,6 +73,9 @@ for (const style of STYLES) {
   };
   console.log(`${style.name.padEnd(12)} median day30=${median.toLocaleString()}  p10=${summary[style.name].p10.toLocaleString()}  p90=${summary[style.name].p90.toLocaleString()}  rescues/player=${summary[style.name].avgRescuesPerPlayer}`);
 }
-writeFileSync(new URL('../../docs/economy-results.json', import.meta.url),
-  JSON.stringify({ playersPerStyle: PLAYERS, days: DAYS, date: new Date().toISOString(), summary }, null, 2));
-console.log('\nSaved to docs/economy-results.json');
+if (process.env.SIM_NO_WRITE === '1') console.log('\n(SIM_NO_WRITE=1: docs/economy-results.json not written)');
+else {
+  writeFileSync(new URL('../../docs/economy-results.json', import.meta.url),
+    JSON.stringify({ playersPerStyle: PLAYERS, days: DAYS, date: new Date().toISOString(), summary }, null, 2));
+  console.log('\nSaved to docs/economy-results.json');
+}

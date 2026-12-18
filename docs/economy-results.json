@@ -1,46 +1,46 @@
 {
   "playersPerStyle": 2000,
   "days": 30,
-  "date": "2026-12-18T16:52:42.943Z",
+  "date": "2026-12-18T17:48:28.927Z",
   "summary": {
     "casual": {
-      "medianBalanceDay30": 82439,
-      "p10": 61812,
-      "p90": 108723,
+      "medianBalanceDay30": 96005,
+      "p10": 79334,
+      "p90": 107810,
       "avgRescuesPerPlayer": 0,
-      "avgInflowPerPlayer": 95021,
-      "avgLevelRewardsPerPlayer": 17573,
+      "avgInflowPerPlayer": 105950,
+      "avgLevelRewardsPerPlayer": 17670,
       "avgLevelDay30": 22.3,
-      "avgShopSpendPerPlayer": 14083,
+      "avgShopSpendPerPlayer": 14043,
       "avgVipSpendPerPlayer": 0,
-      "avgWageredPerPlayer": 75530,
-      "avgHouseEdgeLossPerPlayer": 2266
+      "avgWageredPerPlayer": 76415,
+      "avgHouseEdgeLossPerPlayer": 2292
     },
     "regular": {
-      "medianBalanceDay30": 170034,
-      "p10": 113369,
-      "p90": 224842,
+      "medianBalanceDay30": 151183,
+      "p10": 106217,
+      "p90": 196840,
       "avgRescuesPerPlayer": 0,
-      "avgInflowPerPlayer": 276953,
-      "avgLevelRewardsPerPlayer": 130257,
-      "avgLevelDay30": 65.2,
-      "avgShopSpendPerPlayer": 21680,
-      "avgVipSpendPerPlayer": 54203,
-      "avgWageredPerPlayer": 1225219,
-      "avgHouseEdgeLossPerPlayer": 36757
+      "avgInflowPerPlayer": 258422,
+      "avgLevelRewardsPerPlayer": 130939,
+      "avgLevelDay30": 65.3,
+      "avgShopSpendPerPlayer": 21438,
+      "avgVipSpendPerPlayer": 53595,
+      "avgWageredPerPlayer": 1223816,
+      "avgHouseEdgeLossPerPlayer": 36714
     },
     "highroller": {
-      "medianBalanceDay30": 126293,
-      "p10": 33139,
-      "p90": 292100,
+      "medianBalanceDay30": 99957,
+      "p10": 24341,
+      "p90": 264482,
       "avgRescuesPerPlayer": 0,
-      "avgInflowPerPlayer": 484466,
+      "avgInflowPerPlayer": 450263,
       "avgLevelRewardsPerPlayer": 314600,
       "avgLevelDay30": 100,
-      "avgShopSpendPerPlayer": 57152,
-      "avgVipSpendPerPlayer": 57165,
-      "avgWageredPerPlayer": 7444772,
-      "avgHouseEdgeLossPerPlayer": 223343
+      "avgShopSpendPerPlayer": 57053,
+      "avgVipSpendPerPlayer": 57075,
+      "avgWageredPerPlayer": 7184482,
+      "avgHouseEdgeLossPerPlayer": 215534
     }
   }
 }

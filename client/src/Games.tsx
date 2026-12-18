@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { api, fmt } from './api';
+import { api, fmt, roundSnapshot } from './api';
 import { audio } from './audio';
 import { haptic } from './telegram';
 import { PlayingCard, Chip, DiamondGem, MineBomb, RouletteWheel, ROULETTE_ORDER, ROULETTE_RED } from './art';
@@ -99,7 +99,12 @@ function Banner({ data }: { data: any }) {
   );
 }
 
+/** Re-entry guard keyed by the component's setBusy: a same-tick double
+ *  click (before React re-renders disabled) must not send two bets. */
+const playInFlight = new WeakSet<Function>();
 async function play(ctx: Ctx, fn: () => Promise<any>, setBusy: (b: boolean) => void, silent = false) {
+  if (playInFlight.has(setBusy)) return null;
+  playInFlight.add(setBusy);
   setBusy(true);
   try {
     const r = await fn();
@@ -110,7 +115,23 @@ async function play(ctx: Ctx, fn: () => Promise<any>, setBusy: (b: boolean) => v
     await ctx.refresh();
     return r;
   } catch (e: any) { ctx.toast(e.message); haptic('error'); return null; }
-  finally { setBusy(false); }
+  finally { playInFlight.delete(setBusy); setBusy(false); }
+}
+
+/** 6.0: restore an unfinished round after reload. The snapshot holds the
+ *  last server response; /api/games/active confirms the round is still
+ *  open server-side, otherwise the stale snapshot is dropped. */
+async function restoreRound(game: string, apply: (snap: any) => void) {
+  const snap = roundSnapshot.load<any>(game);
+  try {
+    const r = await api.get('/api/games/active');
+    const entry = (r.active ?? []).find((a: any) => a.game === game);
+    if (!entry) { roundSnapshot.clear(game); return; }
+    // Prefer the local snapshot (richest), else the server public view —
+    // the latter also restores on another device.
+    if (snap?.roundId === entry.roundId && !snap.finished) apply(snap);
+    else if (entry.view) apply(entry.view);
+  } catch { if (snap?.roundId && !snap.finished) apply(snap); }
 }
 
 export function GameShell({ ctx, title, rtp, children }: { ctx: Ctx; title: string; rtp?: number; children: React.ReactNode }) {
@@ -168,15 +189,21 @@ export function Blackjack({ ctx }: { ctx: Ctx }) {
   const [state, setState] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const active = state && !state.finished;
+  useEffect(() => { void restoreRound('blackjack', s => { setState(s); if (s.bet) setBet(s.bet); }); }, []);
+  const applyState = (r: any) => {
+    setState(r);
+    if (r.finished) roundSnapshot.clear('blackjack');
+    else roundSnapshot.save('blackjack', r);
+  };
   const start = async () => {
     audio.shuffle();
     const r = await play(ctx, () => api.post('/api/games/blackjack/start', { bet }), setBusy);
-    if (r) { setState(r); audio.card(); }
+    if (r) { applyState(r); audio.card(); }
   };
   const act = async (action: string) => {
     audio.card(); haptic('light');
     const r = await play(ctx, () => api.post('/api/games/blackjack/action', { roundId: state.roundId, action }), setBusy);
-    if (r) setState(r);
+    if (r) applyState(r);
   };
   return (
     <GameShell ctx={ctx} title="Блэкджек" rtp={97}>
@@ -309,12 +336,15 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
   };
   const amountOn = (pred: (b: RB) => boolean) => bets.filter(pred).reduce((a, b) => a + b.amount, 0);
 
+  const spinGuard = useRef(false);
   const spin = async () => {
+    if (spinGuard.current || busy || spinning) return;
     if (!bets.length) { ctx.toast('Сначала поставьте фишки на стол'); return; }
     if (total > (ctx.me.wallet.chips ?? 0)) {
       ctx.toast(`Ставка ${fmt(total)} больше баланса ${fmt(ctx.me.wallet.chips ?? 0)} — уменьшите фишки`);
       return;
     }
+    spinGuard.current = true;
     setBusy(true); setResult(null); setView('wheel');
     try {
       const r = await api.post('/api/games/roulette', { bets });
@@ -349,11 +379,16 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
           setHistory(r.result.history ?? [spinNum]);
           setBets([]);
           ctx.refresh();
+          spinGuard.current = false;
           setBusy(false);
         }
       };
       rafRef.current = requestAnimationFrame(frame);
-    } catch (e: any) { ctx.toast(e.message); setBusy(false); }
+      // rAF pauses in a hidden tab: never leave the table stuck busy.
+      window.setTimeout(() => {
+        if (spinGuard.current) { cancelAnimationFrame(rafRef.current); frame(performance.now() + duration); }
+      }, duration + 600);
+    } catch (e: any) { ctx.toast(e.message); spinGuard.current = false; setBusy(false); }
   };
 
   const winNum = result?.result?.spin as number | undefined;
@@ -478,22 +513,28 @@ export function Mines({ ctx }: { ctx: Ctx }) {
   const [state, setState] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const active = state && !state.finished;
+  useEffect(() => { void restoreRound('mines', s => { setState(s); if (s.bet) setBet(s.bet); if (s.mines) setMines(s.mines); }); }, []);
+  const applyState = (r: any) => {
+    setState(r);
+    if (r.finished) roundSnapshot.clear('mines');
+    else roundSnapshot.save('mines', r);
+  };
   const start = async () => {
     const r = await play(ctx, () => api.post('/api/games/mines/start', { bet, mines }), setBusy, true);
-    if (r) setState(r);
+    if (r) applyState(r);
   };
   const reveal = async (cell: number) => {
     if (!active || state.revealed.includes(cell)) return;
     const r = await play(ctx, () => api.post('/api/games/mines/reveal', { roundId: state.roundId, cell }), setBusy);
     if (r) {
-      setState(r);
+      applyState(r);
       if (r.explodedCell !== undefined) { audio.mineBoom(); haptic('error'); }
       else { audio.safeCell(); haptic('light'); }
     }
   };
   const cashout = async () => {
     const r = await play(ctx, () => api.post('/api/games/mines/cashout', { roundId: state.roundId }), setBusy);
-    if (r) { setState(r); audio.chipStack(); }
+    if (r) { applyState(r); audio.chipStack(); }
   };
   const safeLeft = state ? 25 - state.mines - state.revealed.length : 0;
   return (

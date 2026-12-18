@@ -3,15 +3,16 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { api, fmt } from './api';
 import { audio, MUSIC_TRACKS } from './audio';
 import { haptic } from './telegram';
-import Character, { DEFAULT_APPEARANCE, type Appearance, type Item } from './Character';
+import Character, { ARCHETYPES, DEFAULT_APPEARANCE, PRESETS, type Appearance, type Item } from './Character';
 import CharacterEditor from './CharacterEditor';
 import { LanguagePicker, PlayerCard, flagOf } from './Social';
 import { detectLang, type Lang } from './i18n';
 import type { Ctx } from './Games';
 
 export const CATEGORIES: [string, string][] = [
-  ['all', 'Всё'], ['clothing', '👔 Костюмы'], ['glasses', '🕶 Очки'], ['hat', '🎩 Шляпы'],
-  ['mask', '🎭 Маски'], ['jewelry', '💎 Цепочки'], ['watch', '⌚ Часы'], ['accessory', '🧤 Аксессуары'],
+  ['all', 'Всё'], ['clothing', '👔 Костюмы'], ['shoes', '👟 Обувь'], ['glasses', '🕶 Очки'], ['hat', '🎩 Шляпы'],
+  ['mask', '🎭 Маски'], ['jewelry', '💎 Цепочки'], ['watch', '⌚ Часы'], ['bag', '👜 Сумки'],
+  ['gloves', '🧤 Перчатки'], ['accessory', '🎩 Аксессуары'], ['aura', '✨ Ауры'],
   ['emoji', '😀 Реакции'], ['avatar', '✨ Аватары'], ['background', '🖼 Фоны и столы'], ['frame', '🖼 Рамки'],
   ['card_back', '🂠 Рубашки карт'], ['chip_style', '🪙 Стили фишек'], ['victory_anim', '🎉 Победы'],
   ['win_sound', '🔊 Звуки'], ['title', '👑 Титулы'],
@@ -116,7 +117,10 @@ export function Shop({ ctx, items }: { ctx: Ctx; items: Item[] }) {
       <h1>Магазин</h1>
       <div className="muted">{items.length} предметов · прямая покупка по видимой цене, без лутбоксов</div>
       <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 12 }}>
-        <Character equipped={equippedPreview} items={items} size={118} />
+        <div style={preview && (preview.rarity === 'legendary' || preview.rarity === 'mythic')
+          ? { filter: 'drop-shadow(0 0 18px rgba(255,215,0,.75))', borderRadius: 18 } : undefined}>
+          <Character appearance={me.user.appearance} equipped={equippedPreview} items={items} size={118} />
+        </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           {preview ? (
             <>
@@ -416,6 +420,68 @@ const GAME_NAMES: Record<string, string> = {
   hilo: 'Hi-Lo', keno: 'Кено', scratch: 'Скретч', dice: 'Кости', coin: 'Орёл и решка', plinko: 'Плинко', poker: 'Покер',
 };
 
+// ---------- Ready-made archetypes: Чады / Модели / Мем-образы ----------
+// Built from Character ARCHETYPES/PRESETS; applying one only changes
+// appearance (free, reversible
+// in the editor below). Meme looks are jokes, not ratings of people.
+type Archetype = { name: string; note: string; appearance: Appearance };
+function archetypeGroups(): { title: string; note: string; list: Archetype[] }[] {
+  const toA = (p: { name: string; appearance: Appearance }): Archetype =>
+    ({ name: p.name, note: 'готовый образ', appearance: p.appearance });
+  const chads = [
+    ...ARCHETYPES.filter(p => p.group === 'Чады'),
+    ...PRESETS.filter(p => p.appearance.gender === 'm'),
+  ].map(toA);
+  const models = ARCHETYPES.filter(p => p.group === 'Модели').map(toA);
+  const memes = ARCHETYPES.filter(p => p.group === 'Мем-образы')
+    .map(p => ({ name: p.name, note: 'мем-образ ради фана', appearance: p.appearance }));
+  return [
+    { title: '💪 Чады', note: 'Готовые мужские образы: люкс, спорт, вечер и улица.', list: chads },
+    { title: '✨ Модели', note: 'Готовые женские и мужские образы для красной дорожки.', list: models },
+    { title: '😂 Мем-образы', note: 'Шутливые образы в духе мемов — просто ради фана, без оценок внешности.', list: memes },
+  ];
+}
+
+export function ArchetypeGallery({ ctx }: { ctx: Ctx }) {
+  const [group, setGroup] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const groups = archetypeGroups();
+  const apply = async (a: Archetype) => {
+    setBusy(true);
+    try {
+      await api.post('/api/profile/appearance', { appearance: a.appearance });
+      audio.click(); haptic('success');
+      await ctx.refresh();
+      ctx.toast(`Образ «${a.name}» применён — доработать можно в редакторе ниже`);
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div>
+      <div className="section-title">Готовые образы</div>
+      <div className="card">
+        <div className="cat-row" style={{ marginTop: 0 }}>
+          {groups.map((g, i) => (
+            <button key={g.title} className={`cat-chip ${group === i ? 'active' : ''}`} onClick={() => setGroup(i)}>{g.title}</button>
+          ))}
+        </div>
+        <div className="muted" style={{ marginBottom: 10 }}>{groups[group].note} Применение бесплатное, внешность потом можно изменить в редакторе.</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(96px,1fr))', gap: 10 }}>
+          {groups[group].list.map(a => (
+            <button key={a.name} className="shop-item" disabled={busy} onClick={() => apply(a)}
+              title={`Применить образ «${a.name}»`}>
+              <Character appearance={a.appearance} size={72} variant="avatar" animate={false} bare />
+              <div style={{ fontWeight: 800, fontSize: 13 }}>{a.name}</div>
+              <div className="muted" style={{ fontSize: 11.5 }}>{a.note}</div>
+              <div style={{ fontWeight: 900, marginTop: 3, fontSize: 12.5 }}>Применить</div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   const me = ctx.me;
   const s = me.settings;
@@ -463,7 +529,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
     <div>
       <h1>Профиль</h1>
       <div className="card" style={{ textAlign: 'center' }}>
-        <Character equipped={me.equipped} items={items} size={196} />
+        <Character appearance={me.user.appearance} equipped={me.equipped} items={items} size={196} />
         <div style={{ fontWeight: 900, fontSize: 20, marginTop: 10 }}>{me.user.nickname}</div>
         {s.title && <div style={{ color: 'var(--gold2)', fontWeight: 800 }}>👑 {s.title}</div>}
         <div className="muted">
@@ -532,32 +598,53 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
             </button>
           ))}
         </div>
-        <div className="betbox" style={{ marginTop: 14 }}>
-          <input placeholder="Название комплекта" value={outfitName} maxLength={24}
+        <div style={{ fontWeight: 900, marginTop: 16 }}>Мои образы · 5 слотов</div>
+        <div className="muted" style={{ marginBottom: 8 }}>
+          Сохраните текущий набор одежды и предметов в слот, чтобы надевать его в один клик.
+        </div>
+        <div className="betbox">
+          <input placeholder="Название образа (необязательно)" value={outfitName} maxLength={24}
             onChange={e => setOutfitName(e.target.value)} />
-          <button className="btn btn-ghost" style={{ width: 150 }} disabled={!outfitName.trim()} onClick={() => {
-            const outfits = [...(s.outfits ?? []), { name: outfitName.trim(), equipped: me.equipped }];
+        </div>
+        {[0, 1, 2, 3, 4].map(i => {
+          const o = (s.outfits ?? [])[i];
+          const saveToSlot = () => {
+            const outfits = [...(s.outfits ?? [])].slice(0, 5);
+            outfits[i] = { name: outfitName.trim() || `Образ ${i + 1}`, equipped: me.equipped };
             saveSettings({ outfits });
             setOutfitName('');
-            ctx.toast('Комплект сохранён');
-          }}>Сохранить образ</button>
-        </div>
-        {(s.outfits ?? []).map((o: any, i: number) => (
-          <div key={i} className="lb-row">
-            <span>👔 {o.name}</span>
-            <span style={{ display: 'flex', gap: 8 }}>
-              <button className="cat-chip" onClick={async () => {
-                for (const [slot, itemId] of Object.entries(o.equipped ?? {})) {
-                  await api.post('/api/shop/equip', { itemId }).catch(() => {});
-                  void slot;
-                }
-                await ctx.refresh();
-                ctx.toast(`Образ «${o.name}» применён`);
-              }}>Надеть</button>
-              <button className="cat-chip" onClick={() => saveSettings({ outfits: (s.outfits ?? []).filter((_: any, j: number) => j !== i) })}>Удалить</button>
-            </span>
-          </div>
-        ))}
+            ctx.toast(`Образ сохранён в слот ${i + 1}`);
+          };
+          return (
+            <div key={i} className="lb-row">
+              <span>{o ? `👔 ${o.name}` : <span className="muted">Слот {i + 1} · пусто</span>}</span>
+              <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="cat-chip" onClick={saveToSlot}>{o ? 'Перезаписать' : 'Сохранить сюда'}</button>
+                {o && (
+                  <>
+                    <button className="cat-chip" onClick={async () => {
+                      // снять слоты, которых нет в образе, затем надеть образ
+                      for (const slot of Object.keys(me.equipped ?? {})) {
+                        if (!(slot in (o.equipped ?? {})))
+                          await api.post('/api/shop/equip', { slot }).catch(() => {});
+                      }
+                      for (const itemId of Object.values(o.equipped ?? {})) {
+                        await api.post('/api/shop/equip', { itemId }).catch(() => {});
+                      }
+                      await ctx.refresh();
+                      ctx.toast(`Образ «${o.name}» применён`);
+                    }}>Надеть</button>
+                    <button className="cat-chip" onClick={() => {
+                      const outfits = [...(s.outfits ?? [])];
+                      outfits.splice(i, 1);
+                      saveSettings({ outfits });
+                    }}>Удалить</button>
+                  </>
+                )}
+              </span>
+            </div>
+          );
+        })}
       </div>
 
       <div className="section-title">Достижения · {unlockedCount} из {me.achievements.length}</div>
@@ -662,6 +749,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         <LanguagePicker lang={(s.language || detectLang()) as Lang}
           setLang={async (l) => { await saveSettings({ language: l }); }} />
       </div>
+
+      <ArchetypeGallery ctx={ctx} />
 
       <div className="section-title">Персонаж</div>
       <div className="card">

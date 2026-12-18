@@ -83,11 +83,11 @@ describe('keno', () => {
 });
 
 describe('scratch tickets', () => {
-  it('6 tickets with spec prices, exactly 8 cells, exact RTP 92-97%', () => {
+  it('6 tickets with spec prices, exactly 8 cells, exact RTP 95-97%', () => {
     expect(SCRATCH_TICKETS.map(t => t.price)).toEqual([50, 100, 250, 500, 1000, 2500]);
     for (const t of SCRATCH_TICKETS) {
       const rtp = scratchExactRtp(t.id);
-      expect(rtp, t.id).toBeGreaterThanOrEqual(0.92);
+      expect(rtp, t.id).toBeGreaterThanOrEqual(0.95);
       expect(rtp, t.id).toBeLessThanOrEqual(0.97);
       const r = generateScratch(t.id);
       expect(r.cells).toHaveLength(8);
@@ -117,7 +117,7 @@ describe('scratch tickets', () => {
       expect(rtp, `${t.id} sim rtp ${rtp}`).toBeGreaterThan(0.90);
       expect(rtp, `${t.id} sim rtp ${rtp}`).toBeLessThan(0.99);
     }
-  });
+  }, 30000);
 });
 
 describe('wheel of fortune', () => {

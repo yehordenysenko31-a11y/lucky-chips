@@ -8,9 +8,9 @@ export interface Item {
 
 export interface Appearance {
   gender: 'm' | 'f';
-  skin: number;          // 0..7
-  faceShape: 0 | 1 | 2;  // oval / round / angular
-  hairStyle: number;     // 0..11
+  skin: number;          // 0..9 (see SKIN_TONES; 8 = porcelain, 9 = very deep)
+  faceShape: number;     // 0..11 (see FACE_SHAPES; 0..2 legacy oval/round/angular)
+  hairStyle: number;     // 0..31 (0..11 legacy, 12..31 new; see HAIR_STYLES_M/F)
   hairColor: string;
   eyeColor: string;
   eyeShape: 0 | 1 | 2;   // almond / round / narrow
@@ -19,7 +19,7 @@ export interface Appearance {
   lips: 0 | 1 | 2;       // thin / medium / full
   beard: 0 | 1 | 2 | 3;  // none / stubble / short / full
   mustache: boolean;
-  body: 0 | 1 | 2;       // slim / normal / broad
+  body: number;          // 0..7 very slim -> very large (see BODY_TYPES)
   // none / neck / sleeve / face / chest / shoulder / forearm / collarbone / shoulder blade / both sleeves
   tattoo: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   freckles?: boolean;
@@ -30,12 +30,13 @@ export interface Appearance {
   jaw?: 0 | 1 | 2;            // soft / defined / strong
   lashes?: 0 | 1 | 2;         // natural / long / very long
   lipColor?: string;          // '' or undefined = natural
+  outfit?: string;            // bot/shop outfit key (see OUTFITS in render)
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#2b1c11',
+  gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#6e4423',
   eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1,
-  beard: 0, mustache: false, body: 1, tattoo: 0, freckles: false,
+  beard: 0, mustache: false, body: 4, tattoo: 0, freckles: false,
   bust: 1, muscle: 1, makeup: 0, cheekbones: 1, jaw: 1, lashes: 0, lipColor: '',
 };
 
@@ -59,91 +60,277 @@ export const SKIN_TONES: [string, string, string][] = [
   ['#c07f4a', '#9d6132', '#71431e'],
   ['#9c6335', '#7a4822', '#53300f'],
   ['#7a4a26', '#5b3418', '#3c2008'],
+  ['#fff0dd', '#ffe0c2', '#e8b98d'], // 8 porcelain (very light)
+  ['#5e3a1e', '#40250f', '#261405'], // 9 very deep
+];
+export const SKIN_TONE_NAMES = [
+  'Светлый', 'Светлый тёплый', 'Средне-светлый', 'Средний', 'Смуглый',
+  'Тёмно-смуглый', 'Тёмный', 'Очень тёмный', 'Фарфоровый', 'Глубокий тёмный',
+];
+/** Display order light -> deep (indices into SKIN_TONES). */
+export const SKIN_TONE_ORDER = [8, 0, 1, 2, 3, 4, 5, 6, 7, 9];
+
+export interface FaceShapeDef { name: string; fw: number; jawW: number; chinY: number; forehead: number }
+export const FACE_SHAPES: FaceShapeDef[] = [
+  { name: 'Овал', fw: 33, jawW: 21, chinY: 120, forehead: 0.92 },
+  { name: 'Круг', fw: 37, jawW: 27, chinY: 114, forehead: 0.96 },
+  { name: 'Угловатое', fw: 35, jawW: 29, chinY: 118, forehead: 0.9 },
+  { name: 'Сердце', fw: 36, jawW: 16, chinY: 122, forehead: 1.0 },
+  { name: 'Ромб', fw: 34, jawW: 18, chinY: 121, forehead: 0.8 },
+  { name: 'Вытянутое', fw: 30, jawW: 20, chinY: 127, forehead: 0.88 },
+  { name: 'Треугольник', fw: 32, jawW: 30, chinY: 117, forehead: 0.78 },
+  { name: 'Груша', fw: 31, jawW: 31, chinY: 116, forehead: 0.76 },
+  { name: 'Прямоугольник', fw: 35, jawW: 30, chinY: 123, forehead: 0.94 },
+  { name: 'Мягкий овал', fw: 34, jawW: 23, chinY: 119, forehead: 0.94 },
+  { name: 'Скульптурное', fw: 35, jawW: 26, chinY: 120, forehead: 0.86 },
+  { name: 'Трапеция', fw: 33, jawW: 29, chinY: 118, forehead: 0.82 },
+];
+
+export const BODY_TYPES = [
+  'Очень стройное', 'Стройное', 'Подтянутое', 'Обычное',
+  'Крепкое', 'Широкое', 'Крупное', 'Очень крупное',
 ];
 
 export const HAIR_COLORS = [
-  '#17110c', '#2b1c11', '#4a2c17', '#6e4423', '#96613a', '#c08a4e',
-  '#e3c07f', '#f2e3b8', '#8a8d94', '#d9d9de', '#a33b1f', '#c65a2e',
-  '#7c2d4e', '#5b3a8a', '#274b73', '#1f6e5a',
+  '#17110c', // black
+  '#3a2417', // dark brown
+  '#5a3a22', // chestnut
+  '#7a5230', // rusy / light brown
+  '#96613a', // warm brown
+  '#b06a35', // copper
+  '#c65a2e', // red
+  '#d98a5a', // strawberry blond
+  '#c9a15c', // dark blond
+  '#e3c07f', // blond
+  '#f2e3b8', // platinum blond
+  '#a8a29a', // ash grey
+  '#d9d9de', // silver
+  '#f4f4f6', // white
+  '#7c2d4e', // burgundy
+  '#5b3a8a', // violet
+  '#274b73', // blue
+  '#1f7a6a', // teal
+];
+export const HAIR_COLOR_NAMES = [
+  'Чёрный', 'Тёмно-русый', 'Каштановый', 'Русый', 'Тёплый коричневый', 'Медный',
+  'Рыжий', 'Клубничный блонд', 'Тёмный блонд', 'Блонд', 'Платиновый', 'Пепельный',
+  'Серебристый', 'Белый', 'Бордовый', 'Фиолетовый', 'Синий', 'Бирюзовый',
 ];
 export const EYE_COLORS = [
-  '#2e1c10', '#4a2f1d', '#6e4a26', '#8a6a35', '#3f5a36', '#2e6e5a',
-  '#2e5a7a', '#4a7ab5', '#7a8a94', '#5a4a6e',
+  '#2e1c10', '#4a2f1d', '#6e4a26', '#9a7434', '#3f5a36', '#2e7a5a',
+  '#2e5a7a', '#4a7ab5', '#7ab5d9', '#8a8d94', '#5a4a6e', '#b5a642',
 ];
 
 export const HAIR_STYLES = [
   'Короткая', 'Пробор', 'Ёжик', 'Бокс', 'Длинные', 'Хвост',
   'Пучок', 'Кудри', 'Ирокез', 'Каре', 'Зализанные', 'Лысина',
+  'Фейд', 'Андеркат', 'Квифф', 'Шторки', 'Мужской пучок', 'Базз',
+  'Афро', 'Короткие кудри', 'Чёлка', 'Пикси', 'Асимметричное каре',
+  'Высокий хвост', 'Низкий хвост', 'Два пучка', 'Косы', 'Длинные волны',
+  'Длинные прямые', 'Шэг / волк', 'Боковой пробор с чёлкой', 'Фоксхок',
+];
+export interface HairStyleDef { v: number; name: string }
+const hs = (v: number, name?: string): HairStyleDef => ({ v, name: name ?? HAIR_STYLES[v] });
+export const HAIR_STYLES_M: HairStyleDef[] = [
+  hs(0), hs(1), hs(2), hs(3), hs(12), hs(13), hs(14), hs(15), hs(16), hs(17),
+  hs(18), hs(19), hs(7, 'Кудри средние'), hs(4, 'Длинные мужские'), hs(5, 'Хвост мужской'),
+  hs(10), hs(8), hs(31), hs(29), hs(30), hs(11),
+];
+export const HAIR_STYLES_F: HairStyleDef[] = [
+  hs(4), hs(27), hs(28), hs(9), hs(22), hs(5), hs(23), hs(24), hs(6), hs(25),
+  hs(20), hs(21), hs(26), hs(7), hs(19, 'Кудри короткие'), hs(18, 'Афро женское'),
+  hs(1, 'Пробор женский'), hs(29), hs(30), hs(8, 'Ирокез женский'), hs(10, 'Зализанные женские'),
 ];
 
-const preset = (name: string, patch: Partial<Appearance>): { name: string; appearance: Appearance } =>
-  ({ name, appearance: { ...DEFAULT_APPEARANCE, ...patch } });
+export interface PresetDef { name: string; group: string; appearance: Appearance }
+const preset = (name: string, patch: Partial<Appearance>, group = 'Модели'): PresetDef =>
+  ({ name, group, appearance: { ...DEFAULT_APPEARANCE, ...patch } });
 
-export const PRESETS: { name: string; appearance: Appearance }[] = [
+export const PRESETS: PresetDef[] = [
   // --- women ---
-  preset('Леди', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 2, makeup: 2, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#c05a68' }),
-  preset('Блондинка', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 2, makeup: 2, cheekbones: 1, jaw: 0, lashes: 2, lipColor: '#d98a94' }),
-  preset('Брюнетка', { gender: 'f', skin: 2, faceShape: 0, hairStyle: 4, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 3, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#a83a4e' }),
-  preset('Шатенка', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 9, hairColor: '#6e4423', eyeColor: '#3f5a36', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 1, bust: 2, makeup: 1, cheekbones: 2, jaw: 0, lashes: 1, lipColor: '#c97b6a' }),
-  preset('Рыжая', { gender: 'f', skin: 0, faceShape: 1, hairStyle: 4, hairColor: '#c65a2e', eyeColor: '#3f5a36', eyeShape: 1, brows: 1, nose: 0, lips: 2, body: 1, bust: 1, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#b85c5c', freckles: true }),
-  preset('Восточная', { gender: 'f', skin: 3, faceShape: 0, hairStyle: 6, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 0, bust: 1, makeup: 2, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#9e5a6e' }),
-  preset('Модель', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#2b1c11', eyeColor: '#6e4a26', eyeShape: 2, brows: 1, nose: 0, lips: 2, body: 0, bust: 2, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#8e2f3f' }),
-  preset('Голливуд', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 5, hairColor: '#96613a', eyeColor: '#2e6e5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 3, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' }),
-  preset('Смуглая', { gender: 'f', skin: 5, faceShape: 0, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, body: 1, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#9e5a6e' }),
-  preset('Кудрявая', { gender: 'f', skin: 4, faceShape: 1, hairStyle: 7, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 1, bust: 2, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#c05a68' }),
-  preset('Серебристая', { gender: 'f', skin: 0, faceShape: 0, hairStyle: 4, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 0, bust: 1, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 7 }),
-  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 0, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9 }),
+  preset('Леди', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 2, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#c05a68' }),
+  preset('Блондинка', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 2, cheekbones: 1, jaw: 0, lashes: 2, lipColor: '#d98a94' }),
+  preset('Брюнетка', { gender: 'f', skin: 2, faceShape: 0, hairStyle: 4, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 3, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#a83a4e' }),
+  preset('Шатенка', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 9, hairColor: '#6e4423', eyeColor: '#3f5a36', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 4, bust: 2, makeup: 1, cheekbones: 2, jaw: 0, lashes: 1, lipColor: '#c97b6a' }),
+  preset('Рыжая', { gender: 'f', skin: 0, faceShape: 1, hairStyle: 4, hairColor: '#c65a2e', eyeColor: '#3f5a36', eyeShape: 1, brows: 1, nose: 0, lips: 2, body: 4, bust: 1, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#b85c5c', freckles: true }),
+  preset('Восточная', { gender: 'f', skin: 3, faceShape: 0, hairStyle: 6, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 2, bust: 1, makeup: 2, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#9e5a6e' }),
+  preset('Модель', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#2b1c11', eyeColor: '#6e4a26', eyeShape: 2, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#8e2f3f' }),
+  preset('Голливуд', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 5, hairColor: '#96613a', eyeColor: '#2e6e5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 3, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' }),
+  preset('Смуглая', { gender: 'f', skin: 5, faceShape: 0, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, body: 4, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#9e5a6e' }),
+  preset('Кудрявая', { gender: 'f', skin: 4, faceShape: 1, hairStyle: 7, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 4, bust: 2, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#c05a68' }),
+  preset('Серебристая', { gender: 'f', skin: 0, faceShape: 0, hairStyle: 4, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 2, bust: 1, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 7 }),
+  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9 }),
   // --- men ---
-  preset('Джентльмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 1, muscle: 1, cheekbones: 1, jaw: 2 }),
-  preset('Брутальный', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 2, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 }),
-  preset('Стильный', { gender: 'm', skin: 5, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 2, body: 1, muscle: 2, cheekbones: 2, jaw: 2, tattoo: 1 }),
-  preset('Атлет', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 0, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 2, muscle: 3, cheekbones: 1, jaw: 2 }),
-  preset('Спортсмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 2, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 0, body: 1, muscle: 2, cheekbones: 1, jaw: 1 }),
-  preset('Классик', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 1, muscle: 1, cheekbones: 2, jaw: 2 }),
-  preset('Блондин', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 0, lips: 1, beard: 1, body: 1, muscle: 2, cheekbones: 2, jaw: 1 }),
-  preset('Кудрявый', { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, body: 1, muscle: 2, cheekbones: 1, jaw: 1 }),
-  preset('Бородач', { gender: 'm', skin: 4, faceShape: 2, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 3, mustache: true, body: 2, muscle: 2, cheekbones: 1, jaw: 2, tattoo: 5 }),
-  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 0, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6 }),
-  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 2, muscle: 1, cheekbones: 1, jaw: 2 }),
-  preset('Южный красавец', { gender: 'm', skin: 4, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, beard: 1, body: 1, muscle: 2, cheekbones: 2, jaw: 2, lashes: 1 }),
+  preset('Джентльмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 4, muscle: 1, cheekbones: 1, jaw: 2 }),
+  preset('Брутальный', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 6, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 }),
+  preset('Стильный', { gender: 'm', skin: 5, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2, tattoo: 1 }),
+  preset('Атлет', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 0, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 6, muscle: 3, cheekbones: 1, jaw: 2 }),
+  preset('Спортсмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 2, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 0, body: 4, muscle: 2, cheekbones: 1, jaw: 1 }),
+  preset('Классик', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 4, muscle: 1, cheekbones: 2, jaw: 2 }),
+  preset('Блондин', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 0, lips: 1, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 1 }),
+  preset('Кудрявый', { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 1, jaw: 1 }),
+  preset('Бородач', { gender: 'm', skin: 4, faceShape: 2, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 3, mustache: true, body: 6, muscle: 2, cheekbones: 1, jaw: 2, tattoo: 5 }),
+  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6 }),
+  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 6, muscle: 1, cheekbones: 1, jaw: 2 }),
+  preset('Южный красавец', { gender: 'm', skin: 4, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 2, lashes: 1 }),
 ];
 
-/** Deterministic appearance from a numeric/string seed (bots, defaults).
- *  Pass `gender` to generate only that gender (editor random button). */
-export function randomAppearance(seed?: number | string, gender?: 'm' | 'f'): Appearance {
-  let h = 2166136261;
-  const s = String(seed ?? Math.random());
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
-  const rnd = () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return ((h >>> 0) % 10000) / 10000; };
-  const pick = <T,>(arr: readonly T[]) => arr[Math.floor(rnd() * arr.length)];
-  const int = (n: number) => Math.floor(rnd() * n);
-  const g = gender ?? (rnd() < 0.5 ? 'm' : 'f');
-  const f = g === 'f';
-  const hairPool = f ? [1, 4, 4, 5, 6, 7, 8, 9, 9, 10] : [0, 1, 1, 2, 3, 4, 7, 8, 10, 10, 11];
-  return {
-    gender: g,
-    skin: int(8),
-    faceShape: int(3) as 0 | 1 | 2,
-    hairStyle: pick(hairPool),
-    hairColor: pick(HAIR_COLORS.slice(0, 12)),
-    eyeColor: pick(EYE_COLORS),
-    eyeShape: int(3) as 0 | 1 | 2,
-    brows: (f ? pick([0, 1, 1, 1, 2]) : int(3)) as 0 | 1 | 2,
-    nose: int(3) as 0 | 1 | 2,
-    lips: (f ? 1 + int(2) : int(2)) as 0 | 1 | 2,
-    beard: f ? 0 : pick([0, 1, 1, 2, 2, 3] as const),
-    mustache: !f && rnd() < 0.3,
-    body: int(3) as 0 | 1 | 2,
-    tattoo: rnd() < 0.35 ? ((1 + int(9)) as Appearance['tattoo']) : 0,
-    freckles: rnd() < 0.15,
-    bust: f ? pick([0, 1, 1, 2, 2, 3] as const) : 1,
-    muscle: f ? pick([0, 0, 1, 1, 2] as const) : pick([0, 1, 1, 2, 2, 3] as const),
-    makeup: f ? pick([0, 1, 2, 2, 3] as const) : 0,
-    cheekbones: pick([0, 1, 1, 2, 2] as const),
-    jaw: f ? pick([0, 0, 1, 1, 2] as const) : pick([0, 1, 1, 2, 2] as const),
-    lashes: f ? pick([0, 1, 2, 2] as const) : pick([0, 0, 1] as const),
-    lipColor: f ? pick(LIP_COLORS) : '',
+
+/** Ready-made archetypes for the shop / character creation. All fictional. */
+export const ARCHETYPES: PresetDef[] = [
+  ...PRESETS,
+  // --- Чады (men) ---
+  preset('Чад Классик', { gender: 'm', skin: 2, faceShape: 10, hairStyle: 14, hairColor: '#3a2417', eyeColor: '#2e5a7a', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 5, muscle: 3, cheekbones: 2, jaw: 2 , outfit: 'suit'}, 'Чады'),
+  preset('Чад Атлет', { gender: 'm', skin: 3, faceShape: 8, hairStyle: 12, hairColor: '#17110c', eyeColor: '#4a2f1d', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 1, body: 6, muscle: 3, cheekbones: 2, jaw: 2, tattoo: 5 , outfit: 'tee_white'}, 'Чады'),
+  preset('Чад Блонд', { gender: 'm', skin: 8, faceShape: 10, hairStyle: 15, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 1, nose: 0, lips: 1, beard: 0, body: 5, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'shirt'}, 'Чады'),
+  preset('Чад Люкс', { gender: 'm', skin: 1, faceShape: 4, hairStyle: 10, hairColor: '#5a3a22', eyeColor: '#3f5a36', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'tuxedo'}, 'Чады'),
+  preset('Чад Стрит', { gender: 'm', skin: 5, faceShape: 2, hairStyle: 13, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 2, lips: 2, beard: 1, body: 5, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 , outfit: 'hoodie_blue'}, 'Чады'),
+  preset('Чад Рыжий', { gender: 'm', skin: 0, faceShape: 9, hairStyle: 19, hairColor: '#c65a2e', eyeColor: '#2e7a5a', eyeShape: 1, brows: 1, nose: 1, lips: 1, beard: 2, body: 5, muscle: 2, cheekbones: 2, jaw: 1, freckles: true , outfit: 'hoodie'}, 'Чады'),
+  // --- Модели (extra women + men) ---
+  preset('Модель Вечерняя', { gender: 'f', skin: 8, faceShape: 3, hairStyle: 27, hairColor: '#7a5230', eyeColor: '#2e7a5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' , outfit: 'dress_elegant'}, 'Модели'),
+  preset('Модель Спорт', { gender: 'f', skin: 3, faceShape: 9, hairStyle: 23, hairColor: '#96613a', eyeColor: '#6e4a26', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 3, bust: 1, muscle: 2, makeup: 1, cheekbones: 2, jaw: 1, lashes: 1, lipColor: '#c97b6a' , outfit: 'tee_pink'}, 'Модели'),
+  preset('Модель Люкс', { gender: 'f', skin: 9, faceShape: 4, hairStyle: 28, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 2, body: 2, bust: 3, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#8e2f3f' , outfit: 'dress_couture'}, 'Модели'),
+  preset('Модель Улица', { gender: 'f', skin: 2, faceShape: 10, hairStyle: 29, hairColor: '#b06a35', eyeColor: '#9a7434', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 3, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#b85c5c', tattoo: 6 , outfit: 'hoodie_pink'}, 'Модели'),
+  preset('Модель Мужчина Люкс', { gender: 'm', skin: 8, faceShape: 4, hairStyle: 30, hairColor: '#7a5230', eyeColor: '#7ab5d9', eyeShape: 2, brows: 1, nose: 0, lips: 1, beard: 1, body: 3, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'suit_white'}, 'Модели'),
+  preset('Модель Мужчина Спорт', { gender: 'm', skin: 4, faceShape: 10, hairStyle: 17, hairColor: '#3a2417', eyeColor: '#4a2f1d', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 0, body: 5, muscle: 3, cheekbones: 2, jaw: 2 , outfit: 'tee'}, 'Модели'),
+  preset('Модель Мужчина Вечер', { gender: 'm', skin: 6, faceShape: 9, hairStyle: 16, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 2, lips: 2, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'tuxedo'}, 'Модели'),
+  preset('Модель Мужчина Стрит', { gender: 'm', skin: 1, faceShape: 3, hairStyle: 29, hairColor: '#c9a15c', eyeColor: '#3f5a36', eyeShape: 1, brows: 1, nose: 0, lips: 2, beard: 0, body: 3, muscle: 1, cheekbones: 2, jaw: 1, lashes: 1 , outfit: 'hoodie_blue'}, 'Модели'),
+  // --- Мем-образы (fun, friendly, no mockery) ---
+  preset('Sub 3', { gender: 'm', skin: 2, faceShape: 1, hairStyle: 2, hairColor: '#7a5230', eyeColor: '#6e4a26', eyeShape: 1, brows: 1, nose: 1, lips: 1, beard: 1, body: 3, muscle: 1, cheekbones: 1, jaw: 1 , outfit: 'hoodie'}, 'Мем-образы'),
+  preset('Sub 5', { gender: 'm', skin: 1, faceShape: 9, hairStyle: 1, hairColor: '#5a3a22', eyeColor: '#2e5a7a', eyeShape: 0, brows: 1, nose: 1, lips: 1, beard: 0, body: 4, muscle: 1, cheekbones: 1, jaw: 1 , outfit: 'tee_plain'}, 'Мем-образы'),
+  preset('Нормис', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 0, hairColor: '#96613a', eyeColor: '#4a2f1d', eyeShape: 1, brows: 0, nose: 1, lips: 1, beard: 0, body: 4, muscle: 1, cheekbones: 1, jaw: 1 , outfit: 'shirt_casual'}, 'Мем-образы'),
+  preset('Чад', { gender: 'm', skin: 3, faceShape: 10, hairStyle: 14, hairColor: '#c9a15c', eyeColor: '#4a7ab5', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 6, muscle: 3, cheekbones: 2, jaw: 2 , outfit: 'suit'}, 'Мем-образы'),
+  preset('Стильная Норми', { gender: 'f', skin: 1, faceShape: 9, hairStyle: 22, hairColor: '#7a5230', eyeColor: '#3f5a36', eyeShape: 1, brows: 1, nose: 0, lips: 1, body: 3, bust: 1, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#d98a94' , outfit: 'dress_casual'}, 'Мем-образы'),
+];
+export const ARCHETYPE_GROUPS = ['Чады', 'Модели', 'Мем-образы'];
+
+export const OUTFIT_KEYS = [
+  'tee_plain', 'tee', 'tee_white', 'tee_pink', 'hoodie', 'hoodie_pink', 'hoodie_blue',
+  'shirt_casual', 'shirt', 'blazer', 'suit', 'suit_white', 'tuxedo', 'jacket_old',
+  'dress_casual', 'dress_elegant', 'dress_couture',
+] as const;
+
+export interface RandomOptions { gender?: 'm' | 'f' | 'any'; exclude?: Appearance | null }
+
+const appearanceKey = (a: Appearance) => JSON.stringify(a);
+
+/**
+ * Uniform random appearance: every parameter is picked uniformly from its
+ * full set (no weighted pools, no dark defaults). Deterministic from a
+ * numeric/string seed (bots, defaults); pass gender 'm'/'f'/'any' or
+ * options {gender, exclude} — exclude avoids repeating the same look twice.
+ */
+export function randomAppearance(
+  seed?: number | string,
+  genderOrOptions?: 'm' | 'f' | 'any' | RandomOptions,
+): Appearance {
+  const opts: RandomOptions = typeof genderOrOptions === 'object' && genderOrOptions !== null
+    ? genderOrOptions
+    : { gender: genderOrOptions };
+  const gen = (seedValue: number | string): Appearance => {
+    let h = 2166136261;
+    const str = String(seedValue);
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    // mulberry32 — well-distributed for sequential seeds too
+    const rnd = () => {
+      h = (h + 0x6D2B79F5) | 0;
+      let t = Math.imul(h ^ (h >>> 15), 1 | h);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(arr: readonly T[]) => arr[Math.floor(rnd() * arr.length)];
+    const int = (n: number) => Math.floor(rnd() * n);
+    const g: 'm' | 'f' = opts.gender === 'm' || opts.gender === 'f'
+      ? opts.gender
+      : (rnd() < 0.5 ? 'm' : 'f');
+    const f = g === 'f';
+    const hairStyles = f ? HAIR_STYLES_F : HAIR_STYLES_M;
+    return {
+      gender: g,
+      skin: int(SKIN_TONES.length),
+      faceShape: int(FACE_SHAPES.length),
+      hairStyle: pick(hairStyles).v,
+      hairColor: pick(HAIR_COLORS),
+      eyeColor: pick(EYE_COLORS),
+      eyeShape: int(3) as 0 | 1 | 2,
+      brows: int(3) as 0 | 1 | 2,
+      nose: int(3) as 0 | 1 | 2,
+      lips: int(3) as 0 | 1 | 2,
+      beard: f ? 0 : int(4) as 0 | 1 | 2 | 3,
+      mustache: !f && rnd() < 0.5,
+      body: int(BODY_TYPES.length),
+      tattoo: int(10) as Appearance['tattoo'],
+      freckles: rnd() < 0.5,
+      bust: f ? int(4) as 0 | 1 | 2 | 3 : 1,
+      muscle: int(4) as 0 | 1 | 2 | 3,
+      makeup: f ? int(4) as 0 | 1 | 2 | 3 : 0,
+      cheekbones: int(3) as 0 | 1 | 2,
+      jaw: int(3) as 0 | 1 | 2,
+      lashes: int(3) as 0 | 1 | 2,
+      lipColor: f ? pick(['', ...LIP_COLORS]) : '',
+      outfit: pick(OUTFIT_KEYS),
+    };
   };
+  let attempt = 0;
+  for (;;) {
+    const seedValue = seed === undefined
+      ? `${Math.random()}-${Date.now()}-${attempt}`
+      : attempt === 0 ? seed : `${seed}#${attempt}`;
+    const a = gen(seedValue);
+    if (!opts.exclude || appearanceKey(a) !== appearanceKey(opts.exclude) || attempt >= 24) return a;
+    attempt++;
+  }
+}
+
+export interface DistributionEntry { counts: Record<string, number>; chiSquare: number; df: number }
+export interface DistributionReport {
+  n: number;
+  params: Record<string, DistributionEntry>;
+  /** true when every chi-square is below the 0.1% critical value approx. */
+  uniform: boolean;
+}
+
+/** 1000-generation uniformity check (node/tsx friendly, no DOM). */
+export function distributionReport(n = 1000): DistributionReport {
+  const buckets: Record<string, Map<string, number>> = {};
+  const add = (param: string, value: string | number) => {
+    const m = buckets[param] ?? (buckets[param] = new Map());
+    m.set(String(value), (m.get(String(value)) ?? 0) + 1);
+  };
+  for (let i = 0; i < n; i++) {
+    const a = randomAppearance(`dist-${i}`, 'any');
+    add('gender', a.gender);
+    add('skin', a.skin);
+    add('faceShape', a.faceShape);
+    add(a.gender === 'm' ? 'hairStyleM' : 'hairStyleF', a.hairStyle);
+    add('hairColor', a.hairColor);
+    add('eyeColor', a.eyeColor);
+    add('eyeShape', a.eyeShape);
+    add('brows', a.brows);
+    add('nose', a.nose);
+    add('lips', a.lips);
+    add('body', a.body);
+    add('cheekbones', a.cheekbones ?? -1);
+    add('jaw', a.jaw ?? -1);
+    add('lashes', a.lashes ?? -1);
+    add('tattoo', a.tattoo);
+    add('outfit', a.outfit ?? 'none');
+  }
+  const params: Record<string, DistributionEntry> = {};
+  let uniform = true;
+  for (const [param, m] of Object.entries(buckets)) {
+    const counts = Object.fromEntries([...m.entries()].sort((x, y) => x[0].localeCompare(y[0], 'en', { numeric: true })));
+    const k = m.size;
+    const total = [...m.values()].reduce((x, y) => x + y, 0);
+    const expected = total / k;
+    let chi = 0;
+    for (const c of m.values()) chi += ((c - expected) ** 2) / expected;
+    const df = k - 1;
+    // rough 0.1% critical value: df + 3.3*sqrt(2df) + 11
+    if (chi > df + 3.3 * Math.sqrt(2 * df) + 11) uniform = false;
+    params[param] = { counts, chiSquare: Math.round(chi * 100) / 100, df };
+  }
+  return { n, params, uniform };
 }
 
 /* ---------------- color helpers ---------------- */
@@ -206,6 +393,10 @@ export default function Character(props: CharacterProps) {
     suit_white: { icon: 'suit', c1: '#e9e2cf', c2: '#b8860b', variant: 'suit' },
     vip_royal: { icon: 'tuxedo', c1: '#2a0a3d', c2: '#ffd76a', variant: 'tuxedo' },
     vip_black_gold: { icon: 'tuxedo', c1: '#050505', c2: '#ffd76a', variant: 'tuxedo' },
+    tee_white: { icon: 'tee', c1: '#f0ead8', c2: '#c9a44a', variant: 'tee' },
+    tee_pink: { icon: 'tee', c1: '#e8a0b4', c2: '#ffffff', variant: 'tee' },
+    hoodie_pink: { icon: 'hoodie', c1: '#d98aa8', c2: '#ffffff', variant: 'hoodie' },
+    hoodie_blue: { icon: 'hoodie', c1: '#3a6ea8', c2: '#ffd76a', variant: 'hoodie' },
   };
   const outfitVisual = OUTFITS[String((a as any).outfit ?? '')];
   const botAccessory = String((a as any).accessory ?? 'none');
@@ -218,21 +409,22 @@ export default function Character(props: CharacterProps) {
     chain = get('chain') ?? (jewelry && jewelry.icon !== 'watch' && jewelry.variant !== 'earrings' ? jewelry : undefined),
     earrings = get('earrings') ?? (jewelry?.variant === 'earrings' ? jewelry : undefined),
     gloves = get('gloves') ?? (accessory?.icon === 'gloves' ? accessory : undefined),
-    pants = get('pants'), shoes = get('shoes');
+    pants = get('pants'), shoes = get('shoes'), bag = get('bag'), aura = get('aura');
 
-  const [skinHi, skin, skinSh] = SKIN_TONES[Math.max(0, Math.min(7, a.skin))];
-  const hair = a.hairColor, hairSh = shade(hair, 0.62), hairHi = shade(hair, 1.35);
-  const cloth = clothing?.c1 ?? '#26262f';
+  const [skinHi, skin, skinSh] = SKIN_TONES[Math.max(0, Math.min(SKIN_TONES.length - 1, Math.round(a.skin) || 0))];
+  const hair = a.hairColor, hairSh = shade(hair, 0.62), hairHi = shade(hair, 1.16);
+  const cloth = clothing?.c1 ?? '#3d5478';
   const accent = clothing?.c2 ?? '#d4af37';
   const clothKind = (clothing?.variant ?? clothing?.icon ?? 'tee').toLowerCase();
-  const bg1 = bg?.c1 ?? '#14141c', bg2 = bg?.c2 ?? '#d4af37';
+  const bg1 = bg?.c1 ?? '#232c42', bg2 = bg?.c2 ?? '#d4af37';
 
   const f = a.gender === 'f';
   const raw = props.appearance ?? {};
   const clamp3 = (v: number | undefined, dflt: number) => Math.max(0, Math.min(3, v ?? dflt));
   const clamp2 = (v: number | undefined, dflt: number) => Math.max(0, Math.min(2, v ?? dflt));
   const bust = f ? clamp3(raw.bust, 1) : 0;
-  const muscle = clamp3(raw.muscle, f ? 0 : a.body);
+  const bodyIdx = Math.max(0, Math.min(7, Math.round(a.body) || 0));
+  const muscle = clamp3(raw.muscle, f ? 0 : bodyIdx >= 5 ? 2 : 1);
   const makeup = clamp3(raw.makeup, f ? 1 : 0);
   const cheek = clamp2(raw.cheekbones, 1);
   const jaw = clamp2(raw.jaw, f ? 0 : 1);
@@ -242,24 +434,25 @@ export default function Character(props: CharacterProps) {
     .find(v => typeof v === 'string' && v.toLowerCase().startsWith('top'))?.toLowerCase();
   const isTop = !!topKind;
   const muscleEff = f ? muscle * 0.5 : muscle;
-  const bw = [50, 58, 66][a.body] - (f ? 7 : 0) + muscleEff * 3.6 + bust * 0.7; // shoulder half-width
-  const waist = bw * (f ? 0.62 : 0.78) - muscleEff * 1.5;
-  const neckW = [10, 12, 14][a.body] - (f ? 2 : 0) + muscleEff * 1.6;
+  const bw = [42, 47, 52, 57, 62, 68, 74, 81][bodyIdx] - (f ? 6 : 0) + muscleEff * 3.2 + bust * 0.7; // shoulder half-width
+  const waist = bw * (f ? 0.6 + bodyIdx * 0.012 : 0.74 + bodyIdx * 0.014) - muscleEff * 1.5;
+  const neckW = [8.5, 9.5, 10.5, 11.5, 12.5, 13.5, 14.5, 15.5][bodyIdx] - (f ? 2 : 0) + muscleEff * 1.6;
   // face geometry
-  const fw = [33, 37, 35][a.faceShape] - (f ? 2 : 0) + cheek * 1.1; // face half-width at cheeks
-  const jawW = [21, 27, 29][a.faceShape] - (f ? 3 : 0) + jaw * (f ? 1.2 : 2.6);
-  const chinY = [120, 114, 118][a.faceShape];
+  const faceDef = FACE_SHAPES[Math.max(0, Math.min(FACE_SHAPES.length - 1, Math.round(a.faceShape) || 0))];
+  const fw = faceDef.fw - (f ? 2 : 0) + cheek * 1.1; // face half-width at cheeks
+  const jawW = faceDef.jawW - (f ? 3 : 0) + jaw * (f ? 1.2 : 2.6);
+  const chinY = faceDef.chinY;
   const eyeY = 76, eyeDX = 14.5;
   const mouthY = chinY - 17;
 
   const facePath = `M120 26
-    C ${120 + fw * 0.92} 26 ${120 + fw} 44 ${120 + fw} 66
+    C ${120 + fw * faceDef.forehead} 26 ${120 + fw} 44 ${120 + fw} 66
     C ${120 + fw} 88 ${120 + jawW + 4} ${chinY - 16} ${120 + jawW * 0.55} ${chinY - 3}
     Q 120 ${chinY + 3} ${120 - jawW * 0.55} ${chinY - 3}
     C ${120 - jawW - 4} ${chinY - 16} ${120 - fw} 88 ${120 - fw} 66
-    C ${120 - fw} 44 ${120 - fw * 0.92} 26 120 26 Z`;
+    C ${120 - fw} 44 ${120 - fw * faceDef.forehead} 26 120 26 Z`;
 
-  const longHair = a.hairStyle === 4 || a.hairStyle === 9;
+  const longHair = [4, 9, 22, 26, 27, 28].includes(a.hairStyle);
   const sleeveLong = isTop ? false : !/tee|shirt_silk/.test(clothKind) || clothKind.includes('shirt_silk');
   const handFill = gloves ? gloves.c1 : skin;
 
@@ -287,7 +480,7 @@ export default function Character(props: CharacterProps) {
           <radialGradient id={`bg${uid}`} cx="50%" cy="30%" r="85%">
             <stop offset="0%" stopColor={bg2} stopOpacity="0.38" />
             <stop offset="55%" stopColor={bg1} />
-            <stop offset="100%" stopColor="#08080c" />
+            <stop offset="100%" stopColor="#101623" />
           </radialGradient>
           <linearGradient id={`skin${uid}`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={skinHi} /><stop offset="55%" stopColor={skin} />
@@ -308,7 +501,18 @@ export default function Character(props: CharacterProps) {
         </defs>
 
         {!bare && <rect x="-40" y="-40" width="320" height="440" fill={`url(#bg${uid})`} />}
+        {bg && <BackgroundScene visual={bg} uid={uid} />}
         {!bare && <circle cx="120" cy="104" r="86" fill="none" stroke={bg2} strokeOpacity="0.22" />}
+        {aura && (
+          <g>
+            <ellipse cx="120" cy="150" rx="92" ry="118" fill={aura.c1} opacity="0.16" />
+            <ellipse cx="120" cy="150" rx="76" ry="102" fill="none" stroke={aura.c2} strokeWidth="2.4" opacity="0.65" strokeDasharray="3 7" />
+            {[0, 60, 120, 180, 240, 300].map(deg => {
+              const rad = (deg * Math.PI) / 180;
+              return <circle key={deg} cx={120 + 84 * Math.cos(rad)} cy={150 + 110 * Math.sin(rad)} r="3.2" fill={aura.c2} opacity="0.9" />;
+            })}
+          </g>
+        )}
         {variant === 'full' && <ellipse cx="120" cy="352" rx="72" ry="8" fill="#000" opacity="0.45" />}
 
         {/* long hair behind body */}
@@ -316,6 +520,12 @@ export default function Character(props: CharacterProps) {
           <path d={`M${120 - fw - 9} 60 C ${120 - fw - 13} 130 ${120 - fw - 6} 196 ${120 - fw + 2} 214
             L ${120 + fw - 2} 214 C ${120 + fw + 6} 196 ${120 + fw + 13} 130 ${120 + fw + 9} 60
             C ${120 + fw} 30 ${120 - fw} 30 ${120 - fw - 9} 60 Z`} fill={`url(#hair${uid})`} />
+        )}
+        {(a.hairStyle === 23 || a.hairStyle === 24) && (
+          <path d={a.hairStyle === 23
+            ? `M${120 + fw - 8} 26 C ${120 + fw + 26} 60 ${120 + fw + 20} 160 ${120 + fw + 6} 210 C ${120 + fw - 6} 150 ${120 + fw - 10} 70 ${120 + fw - 16} 34 Z`
+            : `M${120 + fw - 10} 44 C ${120 + fw + 18} 90 ${120 + fw + 14} 170 ${120 + fw + 2} 206 C ${120 + fw - 8} 150 ${120 + fw - 12} 90 ${120 + fw - 18} 52 Z`}
+            fill={`url(#hair${uid})`} />
         )}
         {a.hairStyle === 5 && (
           <path d={`M${120 + fw - 4} 38 C ${120 + fw + 22} 70 ${120 + fw + 16} 150 ${120 + fw + 4} 196
@@ -528,7 +738,7 @@ export default function Character(props: CharacterProps) {
             <path d={`M${120 - jawW - 3} 84 C ${120 - jawW - 4} ${chinY - 6} ${120 - 12} ${chinY + (a.beard === 3 ? 22 : 7)} 120 ${chinY + (a.beard === 3 ? 26 : 8)}
               C ${120 + 12} ${chinY + (a.beard === 3 ? 22 : 7)} ${120 + jawW + 4} ${chinY - 6} ${120 + jawW + 3} 84
               C ${120 + 17} 113 ${120 - 17} 113 ${120 - jawW - 3} 84 Z`}
-              fill={hair} opacity={a.beard === 1 ? 0.32 : 0.96} />
+              fill={shade(hair, 0.82)} opacity={a.beard === 1 ? 0.32 : 0.96} />
           )}
 
           {/* brows */}
@@ -622,8 +832,15 @@ export default function Character(props: CharacterProps) {
             </g>
           )}
 
+          {/* soft studio light: forehead + nose bridge highlights */}
+          <ellipse cx="112" cy="52" rx="17" ry="11" fill="#fff" opacity="0.13" />
+          <path d="M119 78 L118 92" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" opacity="0.16" />
           {/* hair front */}
           <Hair style={a.hairStyle} uid={uid} fw={fw} hair={hair} hairSh={hairSh} />
+          {a.hairStyle !== 11 && a.hairStyle !== 17 && (
+            <path d={`M${120 - fw * 0.62} 40 Q120 ${24} ${120 + fw * 0.55} 38`}
+              stroke="#fff" strokeWidth="2.6" fill="none" strokeLinecap="round" opacity="0.10" />
+          )}
           {glasses && <Glasses visual={glasses} eyeY={eyeY} eyeDX={eyeDX} />}
           {mask && <Mask visual={mask} fw={fw} eyeY={eyeY} eyeDX={eyeDX} />}
           {hat && <Hat visual={hat} fw={fw} />}
@@ -631,6 +848,14 @@ export default function Character(props: CharacterProps) {
 
         </g>
         {accessory && accessory.icon !== 'gloves' && <Accessory visual={accessory} bw={bw} />}
+        {bag && (
+          <g>
+            <path d={`M${120 + bw + 6} 196 Q${120 + bw + 24} 176 ${120 + bw + 34} 198`} fill="none" stroke={bag.c2} strokeWidth="4" />
+            <rect x={120 + bw + 2} y="196" width="42" height="34" rx="7" fill={bag.c1} stroke={shade(bag.c1, 0.6)} strokeWidth="2" />
+            <path d={`M${120 + bw + 2} 208 L${120 + bw + 44} 208`} stroke={bag.c2} strokeWidth="3" />
+            <rect x={120 + bw + 18} y="204" width="10" height="9" rx="2" fill={bag.c2} />
+          </g>
+        )}
       </svg>
       {emoji && !bare && <div className="character-emoji">{emoji.icon}</div>}
     </div>
@@ -759,8 +984,253 @@ function Hair({ style, uid, fw, hair, hairSh }: { style: number; uid: string; fw
         <path d={`M${120 - 10} 24 Q ${120 + 16} 24 ${120 + fw - 2} 40`} stroke={hairSh} strokeWidth="2.2" fill="none" opacity="0.7" />
       </g>
     );
+    case 12: return ( // fade
+      <g fill={fill}>
+        {cap(21, 50, `C ${120 + fw * 0.62} 38 ${120 - fw * 0.62} 38 ${120 - fw - 2} 50`)}
+        <path d={`M${120 - fw - 2} 50 L${120 - fw + 3} 50 L${120 - fw + 3} 62 L${120 - fw - 1} 62 Z M${120 + fw - 3} 50 L${120 + fw + 2} 50 L${120 + fw + 1} 62 L${120 + fw - 3} 62 Z`} opacity="0.45" />
+      </g>
+    );
+    case 13: return ( // undercut
+      <g fill={fill}>
+        <path d={`M${120 - fw + 4} 52 C ${120 - fw} 24 ${120 - 12} 16 120 16 C ${120 + fw * 0.8} 16 ${120 + fw - 2} 30 ${120 + fw - 4} 52 C ${120 + fw * 0.5} 38 ${120 - fw * 0.5} 38 ${120 - fw + 4} 52Z`} />
+        <path d={`M${120 - fw - 1} 46 L${120 - fw + 5} 46 L${120 - fw + 5} 64 L${120 - fw} 64 Z M${120 + fw - 5} 46 L${120 + fw + 1} 46 L${120 + fw} 64 L${120 + fw - 5} 64 Z`} opacity="0.4" />
+        <path d={`M${120 - 18} 26 Q120 18 ${120 + 24} 30`} stroke={hairSh} strokeWidth="2.4" fill="none" opacity="0.8" />
+      </g>
+    );
+    case 14: return ( // quiff
+      <g fill={fill}>
+        <path d={`M${120 - fw - 2} 56 C ${120 - fw - 4} 30 ${120 - 20} 18 ${120 - 6} 12 C ${120 + 14} 4 ${120 + fw} 18 ${120 + fw + 2} 44 L${120 + fw + 2} 56 C ${120 + fw * 0.6} 40 ${120 - fw * 0.6} 42 ${120 - fw - 2} 56Z`} />
+        <path d={`M${120 - 16} 26 Q120 12 ${120 + 26} 26`} stroke={hairSh} strokeWidth="2.6" fill="none" opacity="0.75" />
+      </g>
+    );
+    case 15: return ( // curtains
+      <g fill={fill}>
+        <path d={`M120 20 C ${120 - fw - 4} 22 ${120 - fw - 4} 48 ${120 - fw + 2} 72 C ${120 - fw + 8} 52 ${120 - 12} 40 120 38 Z`} />
+        <path d={`M120 20 C ${120 + fw + 4} 22 ${120 + fw + 4} 48 ${120 + fw - 2} 72 C ${120 + fw - 8} 52 ${120 + 12} 40 120 38 Z`} />
+      </g>
+    );
+    case 16: return ( // man bun
+      <g fill={fill}>
+        <circle cx="120" cy="12" r="11" />
+        {cap(24, 54, `C ${120 + fw * 0.55} 40 ${120 - fw * 0.55} 40 ${120 - fw - 2} 54`)}
+        <path d="M112 9 Q120 4 128 9" stroke={hairSh} strokeWidth="2.2" fill="none" />
+      </g>
+    );
+    case 17: return ( // buzz
+      <path d={`M${120 - fw - 1} 52 C ${120 - fw - 2} 28 ${120 - fw * 0.6} 22 120 22 C ${120 + fw * 0.6} 22 ${120 + fw + 2} 28 ${120 + fw + 1} 52 C ${120 + fw * 0.6} 42 ${120 - fw * 0.6} 42 ${120 - fw - 1} 52Z`}
+        fill={fill} opacity="0.72" />
+    );
+    case 18: { // afro
+      const puffs: [number, number, number][] = [];
+      for (let i = 0; i < 11; i++) {
+        const ang = Math.PI * (0.04 + i * 0.092);
+        puffs.push([120 - Math.cos(ang) * (fw + 8), 62 - Math.sin(ang) * 44, 16 - Math.abs(i - 5) * 0.9]);
+      }
+      return <g fill={fill}>{puffs.map(([x, y, r], i) => <circle key={i} cx={x} cy={y} r={r} />)}
+        <circle cx="120" cy="24" r="17" /><circle cx="100" cy="32" r="15" /><circle cx="140" cy="32" r="15" /></g>;
+    }
+    case 19: { // short curls
+      const puffs: [number, number, number][] = [];
+      for (let i = 0; i < 8; i++) {
+        const ang = Math.PI * (0.1 + i * 0.114);
+        puffs.push([120 - Math.cos(ang) * (fw + 1), 56 - Math.sin(ang) * 30, 10.5 - Math.abs(i - 3.5) * 0.7]);
+      }
+      return <g fill={fill}>{puffs.map(([x, y, r], i) => <circle key={i} cx={x} cy={y} r={r} />)}
+        <circle cx="108" cy="32" r="10" /><circle cx="126" cy="29" r="10.5" /></g>;
+    }
+    case 20: return ( // bangs
+      <g fill={fill}>
+        {cap(22, 62, `L ${120 + fw - 4} 50 L ${120 - fw + 4} 50 L ${120 - fw - 2} 62`)}
+        <path d={`M${120 - fw + 6} 50 L${120 + fw - 6} 50`} stroke={hairSh} strokeWidth="2" opacity="0.7" />
+      </g>
+    );
+    case 21: return ( // pixie
+      <g fill={fill}>
+        <path d={`M${120 - fw - 2} 58 C ${120 - fw - 4} 26 ${120 - 10} 18 120 18 C ${120 + fw * 0.9} 18 ${120 + fw + 3} 34 ${120 + fw + 1} 50 C ${120 + fw * 0.4} 34 ${120 - 6} 36 ${120 - fw * 0.55} 46 C ${120 - fw * 0.8} 50 ${120 - fw - 1} 54 ${120 - fw - 2} 58Z`} />
+        <path d={`M${120 - 14} 28 Q ${120 + 14} 22 ${120 + fw - 4} 38`} stroke={hairSh} strokeWidth="2.2" fill="none" opacity="0.75" />
+      </g>
+    );
+    case 22: return ( // asymmetric bob
+      <g fill={fill}>
+        <path d={`M${120 - fw - 6} 96 C ${120 - fw - 9} 38 ${120 - fw * 0.6} 19 120 19 C ${120 + fw * 0.6} 19 ${120 + fw + 9} 38 ${120 + fw + 6} 122 L ${120 + fw - 7} 116 C ${120 + fw - 2} 78 ${120 + fw * 0.7} 52 ${120 + 10} 45 L ${120 - 16} 45 C ${120 - fw * 0.7} 52 ${120 - fw + 2} 72 ${120 - fw + 6} 92 Z`} />
+      </g>
+    );
+    case 23: // high ponytail
+    case 24: return ( // low ponytail
+      <g fill={fill}>
+        {cap(23, 58, `C ${120 + fw * 0.6} 40 ${120 - fw * 0.55} 42 ${120 - fw - 2} 58`)}
+        <circle cx={120 + fw - 10} cy={style === 23 ? 28 : 42} r="7.5" fill={hairSh} />
+      </g>
+    );
+    case 25: return ( // double bun
+      <g fill={fill}>
+        <circle cx={120 - fw + 2} cy="24" r="12" /><circle cx={120 + fw - 2} cy="24" r="12" />
+        {cap(25, 56, `C ${120 + fw * 0.55} 42 ${120 - fw * 0.55} 42 ${120 - fw - 2} 56`)}
+      </g>
+    );
+    case 26: return ( // braids
+      <g fill={fill}>
+        {cap(22, 56, `C ${120 + fw * 0.55} 40 120 38 120 50 C 120 38 ${120 - fw * 0.55} 40 ${120 - fw - 2} 56`)}
+        {([-1, 1] as const).map(side => (
+          <g key={side}>
+            {[0, 1, 2, 3, 4, 5].map(i => (
+              <ellipse key={i} cx={120 + side * (fw + 3) + (i % 2 ? side * 3 : -side * 3)} cy={74 + i * 19} rx="8.5" ry="11" />
+            ))}
+            <circle cx={120 + side * (fw + 3)} cy="192" r="4" fill={hairSh} />
+          </g>
+        ))}
+      </g>
+    );
+    case 27: return ( // long waves
+      <g fill={fill}>
+        {cap(21, 64, `C ${120 + fw * 0.5} 40 120 37 120 52 C 120 37 ${120 - fw * 0.5} 40 ${120 - fw - 2} 64`)}
+        <path d={`M${120 - fw - 5} 56 q-9 26 0 48 q8 20 -1 42 q-8 20 2 40 l13 -4 q-8 -20 -1 -40 q7 -20 -1 -42 q-7 -20 1 -44 Z`} />
+        <path d={`M${120 + fw + 5} 56 q9 26 0 48 q-8 20 1 42 q8 20 -2 40 l-13 -4 q8 -20 1 -40 q-7 -20 1 -42 q7 -20 -1 -44 Z`} />
+        <g fill="none" stroke="#fff" strokeWidth="2" opacity="0.2" strokeLinecap="round">
+          <path d={`M${120 - fw} 74 q-6 24 1 44 q6 18 0 38`} />
+          <path d={`M${120 + fw} 74 q6 24 -1 44 q-6 18 0 38`} />
+        </g>
+      </g>
+    );
+    case 28: return ( // long straight
+      <g fill={fill}>
+        {cap(21, 64, `C ${120 + fw * 0.5} 40 120 37 120 52 C 120 37 ${120 - fw * 0.5} 40 ${120 - fw - 2} 64`)}
+        <path d={`M${120 - fw - 5} 56 L${120 - fw - 3} 196 L${120 - fw + 11} 196 L${120 - fw + 7} 66 Z`} />
+        <path d={`M${120 + fw + 5} 56 L${120 + fw + 3} 196 L${120 + fw - 11} 196 L${120 + fw - 7} 66 Z`} />
+        <g stroke={hairSh} strokeWidth="2" opacity="0.65">
+          <path d={`M${120 - fw + 1} 80 L${120 - fw + 3} 188`} /><path d={`M${120 + fw - 1} 80 L${120 + fw - 3} 188`} />
+        </g>
+      </g>
+    );
+    case 29: return ( // shag / wolf cut
+      <g fill={fill}>
+        <path d={`M${120 - fw - 6} 92 L${120 - fw + 1} 78 L${120 - fw - 4} 60 L${120 - fw + 3} 46 C ${120 - fw} 24 ${120 - 14} 16 120 16 C ${120 + fw * 0.85} 16 ${120 + fw + 3} 30 ${120 + fw - 2} 46 L${120 + fw + 5} 62 L${120 + fw - 2} 80 L${120 + fw + 6} 94 L${120 + fw - 6} 88 C ${120 + fw * 0.6} 52 ${120 + 8} 40 120 42 C ${120 - fw * 0.6} 40 ${120 - fw + 5} 54 ${120 - fw + 6} 88 Z`} />
+      </g>
+    );
+    case 30: return ( // side sweep with fringe
+      <g fill={fill}>
+        <path d={`M${120 - fw - 2} 60 C ${120 - fw - 5} 26 ${120 - 16} 18 120 18 C ${120 + fw * 0.9} 18 ${120 + fw + 4} 34 ${120 + fw + 2} 58 C ${120 + fw - 2} 44 ${120 + 18} 34 ${120 - 4} 38 C ${120 - fw * 0.75} 42 ${120 - fw + 1} 50 ${120 - fw - 2} 60Z`} />
+        <path d={`M${120 - 18} 30 Q ${120 + 16} 26 ${120 + fw - 2} 44`} stroke={hairSh} strokeWidth="2.4" fill="none" opacity="0.75" />
+      </g>
+    );
+    case 31: return ( // faux hawk
+      <g fill={fill}>
+        <path d={`M${120 - 13} 56 C ${120 - 15} 28 ${120 - 8} 10 120 4 C ${120 + 9} 10 ${120 + 15} 28 ${120 + 13} 56 C ${120 + 6} 46 ${120 - 6} 46 ${120 - 13} 56Z`} />
+        <path d={`M${120 - fw} 54 C ${120 - fw} 38 ${120 + fw} 38 ${120 + fw} 54 C ${120 + 16} 45 ${120 - 16} 45 ${120 - fw} 54Z`} opacity="0.5" />
+      </g>
+    );
     default: return cap(23, 54, `C ${120 + fw * 0.6} 42 ${120 - fw * 0.6} 42 ${120 - fw - 2} 54`);
   }
+}
+
+/** Premium profile backgrounds (shop items, variant bg_*). */
+function BackgroundScene({ visual, uid }: { visual: Item['visual']; uid: string }) {
+  const kind = `${visual.variant ?? ''} ${visual.icon}`.toLowerCase();
+  const c1 = visual.c1, c2 = visual.c2;
+  const stars = [[30, 40], [70, 24], [120, 34], [176, 22], [212, 48], [52, 84], [196, 92], [96, 58], [152, 70], [24, 130], [220, 140]] as const;
+  const windows = (x0: number, y0: number, cols: number, rows: number, dx: number, dy: number, color: string) => (
+    <g fill={color}>
+      {Array.from({ length: cols * rows }, (_, i) => (
+        <rect key={i} x={x0 + (i % cols) * dx} y={y0 + Math.floor(i / cols) * dy} width="5" height="7" opacity={0.35 + ((i * 37) % 10) / 16} />
+      ))}
+    </g>
+  );
+  let scene: React.ReactNode = (
+    <g>
+      {stars.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={2 + (i % 3)} fill={c2} opacity="0.35" />)}
+      <circle cx="120" cy="120" r="98" fill="none" stroke={c2} strokeWidth="1.6" opacity="0.35" />
+      <circle cx="120" cy="120" r="78" fill="none" stroke={c2} strokeWidth="1" opacity="0.22" />
+    </g>
+  );
+  if (/penthouse|night|city|neon|club/.test(kind)) {
+    scene = (
+      <g>
+        <rect x="-40" y="-40" width="320" height="440" fill={shade(c1, 0.55)} opacity="0.55" />
+        {stars.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="1.6" fill="#fff" opacity="0.8" />)}
+        <circle cx="204" cy="42" r="15" fill="#f6efdd" opacity="0.9" />
+        <g fill={shade(c1, 0.4)}>
+          <rect x="-16" y="120" width="52" height="280" /><rect x="42" y="86" width="40" height="314" />
+          <rect x="164" y="96" width="44" height="304" /><rect x="212" y="140" width="48" height="260" />
+        </g>
+        {windows(-6, 136, 4, 10, 11, 22, c2)}{windows(50, 102, 3, 11, 11, 22, '#ffd76a')}
+        {windows(172, 112, 3, 10, 11, 22, c2)}{windows(220, 156, 3, 8, 11, 22, '#ffd76a')}
+        <rect x="-40" y="318" width="320" height="82" fill="#000" opacity="0.35" />
+      </g>
+    );
+  } else if (/yacht|sea|ocean/.test(kind)) {
+    scene = (
+      <g>
+        <circle cx="196" cy="52" r="24" fill="#ffd76a" opacity="0.95" />
+        <circle cx="196" cy="52" r="36" fill="#ffd76a" opacity="0.22" />
+        <path d="M-40 252 Q30 232 90 252 T220 252 T320 252 L320 400 L-40 400 Z" fill={shade(c1, 0.8)} opacity="0.8" />
+        <path d="M-40 282 Q40 264 110 282 T260 282 L320 282 L320 400 L-40 400 Z" fill={shade(c1, 0.55)} opacity="0.85" />
+        <g stroke="#fff" strokeWidth="2.4" fill="none" opacity="0.55" strokeLinecap="round">
+          <path d="M6 300 q14 -8 28 0 M60 322 q14 -8 28 0 M170 306 q14 -8 28 0 M216 330 q14 -8 28 0" />
+        </g>
+        <path d="M18 238 L66 238 L56 252 L28 252 Z" fill="#f6efdd" />
+        <path d="M42 238 L42 196 L64 238 Z M40 238 L40 206 L24 238 Z" fill="#fff" opacity="0.92" />
+      </g>
+    );
+  } else if (/paris/.test(kind)) {
+    scene = (
+      <g>
+        {stars.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="1.5" fill="#fff" opacity="0.75" />)}
+        <g fill={shade(c1, 0.35)}>
+          <path d="M196 300 L214 130 L222 96 L230 130 L248 300 L232 300 L226 236 L218 236 L212 300 Z" />
+          <rect x="208" y="196" width="28" height="6" /><rect x="214" y="150" width="16" height="5" />
+          <rect x="-16" y="236" width="70" height="164" /><rect x="252" y="252" width="40" height="148" />
+        </g>
+        {windows(-6, 252, 4, 5, 13, 24, c2)}
+        <circle cx="222" cy="88" r="4" fill="#ffd76a" />
+      </g>
+    );
+  } else if (/space|galaxy|cosmos/.test(kind)) {
+    scene = (
+      <g>
+        {stars.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={1.4 + (i % 3) * 0.7} fill="#fff" opacity="0.9" />)}
+        <circle cx="198" cy="66" r="27" fill={c2} opacity="0.9" />
+        <ellipse cx="198" cy="66" rx="46" ry="12" fill="none" stroke={c1} strokeWidth="5" opacity="0.8" transform="rotate(-16 198 66)" />
+        <circle cx="36" cy="150" r="13" fill={c1} opacity="0.85" />
+        <path d="M-40 340 Q120 300 280 340 L280 400 L-40 400 Z" fill={shade(c1, 0.45)} opacity="0.8" />
+      </g>
+    );
+  } else if (/emerald|felt|casino|vip|gold|royal|vault|hall/.test(kind)) {
+    scene = (
+      <g>
+        <g fill={shade(c1, 0.6)} opacity="0.85">
+          <rect x="-8" y="40" width="26" height="320" /><rect x="222" y="40" width="26" height="320" />
+          <rect x="30" y="64" width="16" height="296" /><rect x="194" y="64" width="16" height="296" />
+        </g>
+        <g fill={c2} opacity="0.85">
+          <rect x="-12" y="30" width="34" height="12" /><rect x="218" y="30" width="34" height="12" />
+          <rect x="26" y="54" width="24" height="10" /><rect x="190" y="54" width="24" height="10" />
+        </g>
+        <path d="M46 40 Q120 -6 194 40" stroke={c2} strokeWidth="4" fill="none" opacity="0.8" />
+        <g>
+          <path d="M120 6 L120 30" stroke={c2} strokeWidth="2.4" />
+          <ellipse cx="120" cy="44" rx="34" ry="10" fill="none" stroke={c2} strokeWidth="2.6" />
+          {[88, 104, 120, 136, 152].map(x => <circle key={x} cx={x} cy={44 + Math.abs(x - 120) * 0.14} r="4" fill="#ffd76a" />)}
+          <circle cx="120" cy="58" r="5" fill="#ffd76a" />
+        </g>
+        <ellipse cx="120" cy="352" rx="150" ry="34" fill={c2} opacity="0.14" />
+        {stars.slice(0, 6).map(([x, y], i) => <circle key={i} cx={x} cy={y + 60} r="2" fill="#ffd76a" opacity="0.5" />)}
+      </g>
+    );
+  }
+  return (
+    <g>
+      <defs>
+        <radialGradient id={`bgscene${uid}`} cx="50%" cy="26%" r="90%">
+          <stop offset="0%" stopColor={shade(c1, 1.45)} />
+          <stop offset="55%" stopColor={c1} />
+          <stop offset="100%" stopColor={shade(c1, 0.42)} />
+        </radialGradient>
+      </defs>
+      <rect x="-40" y="-40" width="320" height="440" fill={`url(#bgscene${uid})`} />
+      {scene}
+      <rect x="-40" y="-40" width="320" height="440" fill="#fff" opacity="0.04" />
+    </g>
+  );
 }
 
 function ClothingDetails({ kind, cloth, accent, bw, waist, f, full, bust = 1, muscle = 0, skinSh = '#b57e49' }:

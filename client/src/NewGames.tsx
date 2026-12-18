@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { api, fmt } from './api';
+import { api, fmt, roundSnapshot } from './api';
 import { audio } from './audio';
 import { haptic } from './telegram';
 import { PlayingCard } from './art';
@@ -62,6 +62,23 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
   const [flipKey, setFlipKey] = useState(0);
 
   const active = roundId !== null;
+  const busyRef = useRef(false);
+  // 6.0: restore unfinished Hi-Lo round after reload (validated server-side)
+  useEffect(() => {
+    const snap = roundSnapshot.load<any>('hilo');
+    api.get('/api/games/active').then(r => {
+      const entry = (r.active ?? []).find((a: any) => a.game === 'hilo');
+      if (!entry) { roundSnapshot.clear('hilo'); return; }
+      const src = snap?.roundId === entry.roundId ? snap : entry.view;
+      if (!src) return;
+      setRoundId(entry.roundId); setCard(src.card); setHistory(src.history ?? []);
+      setStreak(src.streak ?? 0); setPayout(src.payout ?? 0); setOdds(src.odds ?? null);
+      if (src.bet) setBet(src.bet);
+    }).catch(() => {});
+  }, []);
+  const saveSnap = (patch: any) => roundSnapshot.save('hilo', {
+    roundId, card, history, streak, payout, odds, bet, ...patch,
+  });
 
   const applyOdds = (r: any) => {
     if (r && (r.multHigher !== undefined || r.multLower !== undefined)) {
@@ -75,13 +92,16 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
   };
 
   const start = async () => {
-    if (busy || active) return;
+    if (busy || busyRef.current || active) return;
+    busyRef.current = true;
     setBusy(true);
     setBanner({ kind: '', text: '' });
     audio.shuffle();
     const r = await call(ctx, () => api.post('/api/games/hilo/start', { bet }));
+    busyRef.current = false;
     setBusy(false);
     if (!r) return;
+    roundSnapshot.save('hilo', { roundId: r.roundId, card: r.card, history: r.card ? [r.card] : [], streak: Number(r.streak) || 0, payout: Number(r.payout) || bet, bet, odds: { multHigher: Number(r.multHigher) || 0, multLower: Number(r.multLower) || 0, probHigher: Number(r.probHigher) || 0, probLower: Number(r.probLower) || 0 } });
     setRoundId(r.roundId);
     setCard(r.card);
     setHistory(r.card ? [r.card] : []);
@@ -95,9 +115,11 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
   };
 
   const guess = async (choice: 'higher' | 'lower') => {
-    if (busy || !active) return;
+    if (busy || busyRef.current || !active) return;
+    busyRef.current = true;
     setBusy(true);
     const r = await call(ctx, () => api.post('/api/games/hilo/guess', { roundId, choice }));
+    busyRef.current = false;
     setBusy(false);
     if (!r) return;
     if (r.card) {
@@ -110,6 +132,7 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
     setStreak(Number(r.streak) || 0);
     if (r.finished || !r.win) {
       // проигрыш (включая равенство рангов): раунд закрыт сервером
+      roundSnapshot.clear('hilo');
       setRoundId(null);
       setPayout(0);
       setOdds(null);
@@ -119,6 +142,7 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
     } else {
       setPayout(Number(r.payout) || 0);
       applyOdds(r);
+      saveSnap({ card: r.card, history: Array.isArray(r.history) && r.history.length ? r.history : [...history, r.card], streak: Number(r.streak) || 0, payout: Number(r.payout) || 0, odds: { multHigher: Number(r.multHigher) || 0, multLower: Number(r.multLower) || 0, probHigher: Number(r.probHigher) || 0, probLower: Number(r.probLower) || 0 } });
       setBanner({ kind: 'win', text: `Верно! Серия ${Number(r.streak) || 0} · можно забрать ${fmt(Number(r.payout) || 0)}` });
       audio.safe();
       haptic('success');
@@ -127,11 +151,14 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
   };
 
   const cashout = async () => {
-    if (busy || !active) return;
+    if (busy || busyRef.current || !active) return;
+    busyRef.current = true;
     setBusy(true);
     const r = await call(ctx, () => api.post('/api/games/hilo/cashout', { roundId }));
+    busyRef.current = false;
     setBusy(false);
     if (!r) return;
+    roundSnapshot.clear('hilo');
     const got = Number(r.payout) || payout;
     setRoundId(null);
     setOdds(null);
@@ -279,15 +306,17 @@ export function Keno({ ctx }: { ctx: Ctx }) {
     setPicks(chosen.sort((a, b) => a - b));
   };
 
+  const playRef = useRef(false);
   const play = async () => {
-    if (busy) return;
+    if (busy || playRef.current) return;
     if (picks.length === 0) { ctx.toast('Выберите от 1 до 5 чисел'); return; }
+    playRef.current = true;
     setBusy(true);
     setResult(null);
     setRevealed([]);
     setLastTicket([...picks]);
     const r = await call(ctx, () => api.post('/api/games/keno', { bet, picks, risk }));
-    if (!r) { setBusy(false); return; }
+    if (!r) { playRef.current = false; setBusy(false); return; }
     const drawn: number[] = Array.isArray(r.drawn) ? r.drawn.map(Number) : [];
     // лототрон: шары выпадают последовательно, результат уже определён сервером
     drawn.forEach((n, i) => {
@@ -307,6 +336,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
     if (payout > bet) { audio.win(payout >= bet * 5); haptic('success'); }
     else if (payout > 0) haptic('light');
     else { audio.lose(); haptic('error'); }
+    playRef.current = false;
     setBusy(false);
     await ctx.refresh();
   };
@@ -719,10 +749,13 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
   };
   const defFor = (ticketId: string | number) => tickets.find(t => String(t.id) === String(ticketId));
 
+  const scratchRef = useRef(false);
   const buy = async (def: ScratchTicketDef) => {
-    if (busy) return;
+    if (busy || scratchRef.current) return;
+    scratchRef.current = true;
     setBusy(true);
     const r = await call(ctx, () => api.post('/api/scratch/buy', { ticketId: def.id }));
+    scratchRef.current = false;
     setBusy(false);
     if (!r) return;
     audio.purchase();
@@ -753,7 +786,8 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
   const canClaim = !!active && progress >= CLAIM_AT;
 
   const claim = async () => {
-    if (!active || busy || !canClaim) return;
+    if (!active || busy || scratchRef.current || !canClaim) return;
+    scratchRef.current = true;
     setBusy(true);
     // сначала фиксируем финальный прогресс, затем забираем выплату ровно один раз
     await api.post('/api/scratch/progress', {
@@ -766,6 +800,7 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
       scratched: Array(8).fill(progressRef.current),
       totalProgress: progressRef.current,
     }));
+    scratchRef.current = false;
     setBusy(false);
     if (!r) return;
     const res = {

@@ -519,3 +519,20 @@ export function recordExternalRound(db: DB, userId: number, game: string, bet: n
   const achievements = checkAchievements(db, userId);
   return { xpGain, level: newLevel, leveledUp: newLevel > oldLevel, achievements, multiplier };
 }
+
+/** 6.0 audit: ledger integrity — every wallet balance must equal the sum
+ *  of its ledger transactions, per currency, and balance_after must chain.
+ *  Returns a list of mismatches (empty = integrity holds). */
+export function verifyLedger(db: DB): { userId: number; currency: string; wallet: number; ledgerSum: number }[] {
+  const rows = db.prepare(`
+    SELECT w.user_id AS userId,
+      w.chips AS walletChips, COALESCE((SELECT SUM(amount) FROM transactions t WHERE t.user_id=w.user_id AND t.currency='chips'),0) AS sumChips,
+      w.pearls AS walletPearls, COALESCE((SELECT SUM(amount) FROM transactions t WHERE t.user_id=w.user_id AND t.currency='pearls'),0) AS sumPearls
+    FROM wallets w`).all() as any[];
+  const bad: { userId: number; currency: string; wallet: number; ledgerSum: number }[] = [];
+  for (const r of rows) {
+    if (r.walletChips !== r.sumChips) bad.push({ userId: r.userId, currency: 'chips', wallet: r.walletChips, ledgerSum: r.sumChips });
+    if (r.walletPearls !== r.sumPearls) bad.push({ userId: r.userId, currency: 'pearls', wallet: r.walletPearls, ledgerSum: r.sumPearls });
+  }
+  return bad;
+}

@@ -463,7 +463,14 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       .get(body(req).roundId, user.id) as any;
     if (!round) throw new ApiError(409, 'Раунд не активен');
     const st = JSON.parse(round.state);
-    const choice = body(req).choice === 'lower' ? 'lower' : 'higher';
+    if (!st.deck?.length) { // deck exhausted: settle at current multiplier
+      const payout = Math.floor(st.bet * st.mult);
+      st.finished = true;
+      const fin = finishRound(db, round.id, payout, { ...st, deck: [] });
+      return { card: st.current, win: true, finished: true, payout, streak: st.streak, history: st.history, wallet: wallet(db, user.id), ...fin };
+    }
+    if (!['higher', 'lower'].includes(body(req).choice)) throw new ApiError(400, 'choice: higher или lower');
+    const choice = body(req).choice as 'higher' | 'lower';
     const p = hiloProbabilities(st.current.rank, st.history.map((c: any) => c.rank));
     const next = st.deck.pop();
     const win = hiloStep(st.current.rank, next.rank, choice);
@@ -500,7 +507,8 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     if (picks.length !== rawPicks.length || picks.length < 1 || picks.length > 5 ||
         picks.some(n => !Number.isInteger(n) || n < 1 || n > 80))
       throw new ApiError(400, 'Выберите от 1 до 5 разных чисел от 1 до 80');
-    const risk: KenoRisk = ['low', 'med', 'high'].includes(body(req).risk) ? body(req).risk : 'med';
+    if (!['low', 'med', 'high'].includes(body(req).risk)) throw new ApiError(400, 'risk: low, med или high');
+    const risk = body(req).risk as KenoRisk;
     const drawn = drawKeno();
     const matches = picks.filter(n => drawn.includes(n)).length;
     const multiplier = kenoPayout(risk, picks.length, matches);
@@ -733,12 +741,13 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
         if (table.currentPlayer === idx && table.street !== 'finished' && table.street !== 'showdown') {
           try { applyAction(table, idx, { type: 'fold' }); } catch { /* ignore */ }
         }
+        state.seats[idx] = { ...state.seats[idx], left: true };
+        table.players[idx].folded = true;
         advanceRoomBots(state);
+        if (table.street === 'finished' || table.street === 'showdown') recordRoomHand(room, state);
         const stack = table.players[idx].stack;
         if (stack > 0) applyTx(db, userId, 'chips', stack, 'poker_room_cashout', `room:${room.id}`);
         table.players[idx].stack = 0;
-        table.players[idx].folded = true;
-        state.seats[idx] = { ...state.seats[idx], left: true };
         saveRoom(room, state);
       }
     }
@@ -757,6 +766,11 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     while (table.currentPlayer !== null && table.street !== 'finished' && table.street !== 'showdown' && guard++ < 200) {
       const idx = table.currentPlayer;
       const seat = state.seats[idx];
+      if (!seat?.isBot && seat?.left) { // 6.0: departed player auto-folds, table never sticks
+        try { applyAction(table, idx, { type: 'fold' }); } catch { break; }
+        steps.push({ player: idx, action: 'fold' });
+        continue;
+      }
       if (!seat?.isBot) break; // wait for human
       const action = botDecide(table, idx);
       applyAction(table, idx, action);
@@ -779,9 +793,23 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const room = loadRoom(b.roomId);
     if (room.host_id !== user.id) throw new ApiError(403, 'Начать игру может только хозяин комнаты');
     const state = JSON.parse(room.state);
+    // 6.0 audit: starting again mid-game charged buy-ins twice and lost stacks
+    if (state.phase === 'playing' && state.table &&
+        state.table.street !== 'finished' && state.table.street !== 'showdown')
+      throw new ApiError(409, 'Игра уже идёт');
+    if (state.phase === 'playing' && state.table) {
+      // previous game finished: cash out remaining human stacks before restart
+      (state.seats ?? []).forEach((seat: any, i: number) => {
+        if (!seat.isBot && seat.userId && !seat.left && state.table.players[i]?.stack > 0)
+          applyTx(db, seat.userId, 'chips', state.table.players[i].stack, 'poker_room_cashout', `room:${room.id}`);
+      });
+    }
     const members = db.prepare('SELECT * FROM room_members WHERE room_id=? ORDER BY seat').all(room.id) as any[];
     const smallBlind = [5, 10, 25, 50, 100].includes(Number(b.smallBlind)) ? Number(b.smallBlind) : 10;
+    if (b.buyIn !== undefined && !Number.isInteger(b.buyIn)) throw new ApiError(400, 'Бай-ин должен быть целым числом');
     const buyIn = Math.max(smallBlind * 20, Number(b.buyIn) || smallBlind * 100);
+    for (const m of members)
+      if (!settings(m.user_id)?.age_confirmed) throw new ApiError(403, 'Все игроки должны подтвердить возраст 18+');
     const bots: BotProfile[] = (state.botIds ?? []).map((id: number) => botById(db, id)).filter(Boolean);
     const total = members.length + bots.length;
     if (total < 2) throw new ApiError(400, 'Нужно минимум 2 участника (добавьте ботов или друзей)');
@@ -895,7 +923,13 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   }
   function settleRouletteRoom(room: any, state: any) {
     const r = state.roulette;
-    if (!r || r.phase !== 'betting' || !r.spinAt || Date.now() < r.spinAt) return;
+    if (!r) return;
+    // 6.0 audit: reopen betting synchronously after the result window, so a
+    // server restart during 'result' cannot stick the room forever.
+    if (r.phase === 'result' && Date.now() - (r.resultAt ?? 0) > 12000) {
+      r.phase = 'betting'; r.result = null; saveRoom(room, state); return;
+    }
+    if (r.phase !== 'betting' || !r.spinAt || Date.now() < r.spinAt) return;
     const result = randInt(37);
     r.result = result; r.phase = 'result'; r.history = [result, ...(r.history ?? [])].slice(0, 30);
     for (const [uid, bets] of Object.entries(r.bets ?? {})) {
@@ -919,6 +953,9 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   app.post('/api/rooms/roulette/bet', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!; const b = body(req);
     const room = loadRoom(b.roomId);
+    if (room.game !== 'roulette') throw new ApiError(400, 'Это не рулеточная комната');
+    if (!db.prepare('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?').get(room.id, user.id))
+      throw new ApiError(403, 'Вы не в этой комнате');
     const state = JSON.parse(room.state);
     state.roulette = state.roulette ?? { phase: 'betting', bets: {}, history: [], spinAt: null, result: null };
     settleRouletteRoom(room, state);
@@ -955,7 +992,11 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   }
   function tournamentView(t: any, viewerId: number) {
     const entries = db.prepare('SELECT * FROM tournament_entries WHERE tournament_id=? ORDER BY chips DESC').all(t.id) as any[];
-    const bots = randomBots(db, 9).map((b, i) => ({
+    // 6.0 audit: deterministic bot table per tournament (place must not
+    // change between view and claim because of random bot selection)
+    const botIds = (db.prepare('SELECT id FROM bot_profiles ORDER BY id LIMIT 9 OFFSET ?')
+      .all((t.id * 7) % 50) as any[]).map(r => r.id);
+    const bots = botIds.map((id: number) => botById(db, id)!).filter(Boolean).map((b, i) => ({
       name: `${b.name} · BOT`, chips: 10000 + Math.round(Math.sin(t.id * 10 + i) * 4000 + i * 137 % 3000), isBot: true, bot: botPublic(b),
     }));
     const table = [
@@ -979,6 +1020,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     ensureTournaments();
     const t = db.prepare('SELECT * FROM tournaments WHERE id=?').get(body(req).tournamentId) as any;
     if (!t || Date.now() > t.ends_at) throw new ApiError(409, 'Турнир недоступен');
+    if (!settings(user.id)?.age_confirmed) throw new ApiError(403, 'Сначала подтвердите, что вам есть 18 лет');
     if (db.prepare('SELECT 1 FROM tournament_entries WHERE tournament_id=? AND user_id=?').get(t.id, user.id))
       throw new ApiError(409, 'Вы уже участвуете');
     applyTx(db, user.id, 'chips', -t.entry, 'tournament_entry', t.kind);
@@ -989,7 +1031,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   app.post('/api/tournaments/create-private', async (req) => {
     const user = req.user!; const b = body(req);
     const game = ['poker', 'blackjack', 'roulette', 'mixed'].includes(b.game) ? b.game : 'poker';
-    const entry = Math.max(0, Math.min(10000, Number(b.entry) || 500));
+    const entry = Math.max(0, Math.min(10000, Math.floor(Number(b.entry) || 500)));
     const now = Date.now();
     const info = db.prepare('INSERT INTO tournaments(kind,game,entry,starts_at,ends_at,code,host_id,created_at) VALUES (?,?,?,?,?,?,?,?)')
       .run('private', game, entry, now, now + 15 * 60000, roomCode(), user.id, now);
@@ -997,15 +1039,21 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     return { tournament: tournamentView(t, user.id) };
   });
   app.post('/api/tournaments/score', async (req) => {
-    // tournament chips change only through tournament play; client reports round net within caps
+    // 6.0 audit: score is derived server-side from finished rounds since
+    // joining (client-reported delta was farmable for 1st-place pearls).
     const user = req.user!; const b = body(req);
     const entry = db.prepare('SELECT * FROM tournament_entries WHERE tournament_id=? AND user_id=?')
       .get(b.tournamentId, user.id) as any;
     if (!entry) throw new ApiError(404, 'Вы не в турнире');
-    const delta = Math.max(-2000, Math.min(2000, Math.floor(Number(b.delta) || 0)));
-    const chips = Math.max(0, entry.chips + delta);
-    db.prepare('UPDATE tournament_entries SET chips=? WHERE tournament_id=? AND user_id=?').run(chips, b.tournamentId, user.id);
     const t = db.prepare('SELECT * FROM tournaments WHERE id=?').get(b.tournamentId) as any;
+    if (!t) throw new ApiError(404, 'Турнир не найден');
+    const gameFilter = t.game && t.game !== 'mixed' ? 'AND game=?' : '';
+    const args: any[] = [user.id, entry.joined_at];
+    if (gameFilter) args.push(t.game);
+    const net = db.prepare(`SELECT COALESCE(SUM(payout-bet),0) net FROM game_rounds
+      WHERE user_id=? AND status='finished' AND created_at>=? ${gameFilter}`).get(...args) as any;
+    const chips = Math.max(0, 10000 + net.net);
+    db.prepare('UPDATE tournament_entries SET chips=? WHERE tournament_id=? AND user_id=?').run(chips, b.tournamentId, user.id);
     return { tournament: tournamentView(t, user.id) };
   });
   app.post('/api/tournaments/claim', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {

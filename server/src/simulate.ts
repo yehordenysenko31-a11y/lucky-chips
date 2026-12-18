@@ -4,7 +4,7 @@ import {
   newShoe, handValue, isBlackjack, roulettePayout, SLOT_MACHINES, spinSlotsOnce, slotsExactRtp,
   minesMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, plinkoExactRtp, dropPlinko, randInt,
 } from './games.js';
-import { hiloProbabilities, drawKeno, kenoPayout, generateScratch, SCRATCH_TICKETS } from './games2.js';
+import { hiloProbabilities, drawKeno, kenoPayout, generateScratch, SCRATCH_TICKETS, spinWheel, WHEEL_SEGMENTS, wheelExpectedValue } from './games2.js';
 
 const N = Number(process.argv[2] ?? 100000);
 const results: Record<string, { rounds: number; wagered: number; returned: number; rtp: number; strategy: string }> = {};
@@ -84,7 +84,7 @@ for (const m of SLOT_MACHINES) {
     }
     if (alive) returned += mult;
   }
-  record('hilo', N, returned, 'likelier side, cash out after 3');
+  record('hilo', N, returned, 'likelier side, cash out after 3 (each step EV=0.97, so 3 steps = 0.97^3 ≈ 91.3%; cash out after 1 step = 97%)');
 }
 // Keno: 5 picks, each risk
 for (const risk of ['low', 'med', 'high'] as const) {
@@ -123,10 +123,27 @@ for (const rows of [8, 10, 12, 14, 16]) {
   }
 }
 
+// Wheel: free spins, no wager — report expected chips per spin instead of RTP
+{
+  let chips = 0, pearls = 0;
+  for (let i = 0; i < N; i++) {
+    const seg = WHEEL_SEGMENTS[spinWheel()];
+    if (seg.kind === 'chips') chips += seg.amount ?? 0;
+    if (seg.kind === 'pearls') pearls += seg.amount ?? 0;
+  }
+  const ev = wheelExpectedValue();
+  results['wheel'] = { rounds: N, wagered: 0, returned: Math.round(chips), rtp: 0,
+    strategy: `free spin, avg ${(chips / N).toFixed(1)} chips + ${(pearls / N).toFixed(3)} pearls/spin (exact EV ${ev.chips.toFixed(1)} chips + ${ev.pearls.toFixed(3)} pearls, items excluded)` };
+}
+// Poker vs bots has no fixed RTP (player-vs-bots, rake-free): not simulated.
+
 console.log(`RTP simulation, ${N.toLocaleString()} rounds per game\n`);
 for (const [game, r] of Object.entries(results)) {
-  const ok = r.rtp >= 95 && r.rtp <= 98 ? 'OK ' : 'OUT';
+  const ok = r.wagered === 0 ? 'EV ' : r.rtp >= 95 && r.rtp <= 98 ? 'OK ' : 'OUT';
   console.log(`${ok} ${game.padEnd(16)} RTP ${r.rtp.toFixed(2)}%  (${r.strategy})`);
 }
-writeFileSync(new URL('../../docs/rtp-results.json', import.meta.url), JSON.stringify({ roundsPerGame: N, date: new Date().toISOString(), results }, null, 2));
-console.log('\nSaved to docs/rtp-results.json');
+if (process.env.SIM_NO_WRITE === '1') console.log('\n(SIM_NO_WRITE=1: docs/rtp-results.json not written)');
+else {
+  writeFileSync(new URL('../../docs/rtp-results.json', import.meta.url), JSON.stringify({ roundsPerGame: N, date: new Date().toISOString(), results }, null, 2));
+  console.log('\nSaved to docs/rtp-results.json');
+}

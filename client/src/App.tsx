@@ -92,7 +92,9 @@ export default function App() {
     })();
     const startAudio = () => audio.start();
     window.addEventListener('pointerdown', startAudio, { once: true });
-    const breakTimer = window.setInterval(() => setBreakReminder(true), 45 * 60 * 1000);
+    // 6.0: break reminder after 45 minutes of ACTIVE session only
+    // (visible+focused), accumulated in the heartbeat below — not wall clock.
+    let activeSeconds = 0;
     // 5.0: активное время (колесо фортуны) считается ТОЛЬКО когда окно
     // видимо И в фокусе. Heartbeat каждые 5 с; при сворачивании/потере
     // фокуса один раз шлём active:false, время отсутствия не засчитывается.
@@ -104,7 +106,11 @@ export default function App() {
     if (wasActive) sendPresence(true);
     const heartbeat = window.setInterval(() => {
       const nowActive = isActiveNow();
-      if (nowActive) sendPresence(true);
+      if (nowActive) {
+        sendPresence(true);
+        activeSeconds += 5;
+        if (activeSeconds >= 45 * 60) { activeSeconds = 0; setBreakReminder(true); }
+      }
       else if (wasActive) sendPresence(false);
       wasActive = nowActive;
     }, 5000);
@@ -135,7 +141,6 @@ export default function App() {
     try { bb?.onClick?.(onBack); } catch { /* noop */ }
     return () => {
       window.removeEventListener('pointerdown', startAudio);
-      window.clearInterval(breakTimer);
       window.clearInterval(heartbeat);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
@@ -170,6 +175,9 @@ export default function App() {
   const recent: string[] = (me.settings.recentGames ?? []).filter((id: string) => GAME_LIST.some(g => g.id === id));
   const rewardsReady = (me.levelRewards ?? []).filter((r: any) => r.available).length;
 
+  // 6.0: подтверждение 18+ — только один раз, в регистрации; registered и
+  // ageConfirmed хранятся на сервере, поэтому после перезапуска, очистки
+  // кэша и смены устройства окно больше не показывается (не localStorage).
   if (!me.user.registered) {
     return (
       <div>
@@ -292,7 +300,6 @@ export default function App() {
                   Здесь пока пусто. Нажмите ☆ на карточке игры, чтобы добавить её в избранное.
                 </div>
               )}
-              <div className="responsible">{t(lang, 'responsible.disclaimer')}</div>
             </div>
           )}
 
@@ -380,7 +387,8 @@ export default function App() {
         </motion.main>
       </AnimatePresence>
 
-      {tab !== 'games' && <div className="responsible">{t(lang, 'responsible.disclaimer')}</div>}
+      {/* 6.0: постоянная плашка на всех экранах, включая игры */}
+      <div className="responsible">{t(lang, 'responsible.disclaimer')}</div>
 
       <nav className="bottomnav" style={{ gridTemplateColumns: 'repeat(5,1fr)' }}>
         {([['games', '🎰', t(lang, 'nav.games')], ['shop', '🛍', t(lang, 'nav.shop')],

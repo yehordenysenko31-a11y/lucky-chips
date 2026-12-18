@@ -96,6 +96,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   };
 
   const start = async () => {
+    if (busy) return;
     setBusy(true); setMessage('');
     try {
       const r = await api.post('/api/games/poker/start', { botCount, difficulty, smallBlind, buyIn, minBuyIn: smallBlind * 20, maxBuyIn: smallBlind * 200, botNames: botProfiles.slice(0, botCount).map((b: any) => b.name) });
@@ -121,6 +122,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   };
 
   const next = async () => {
+    if (busy || !session) return;
     setBusy(true); setMessage('');
     try {
       const r = await api.post('/api/games/poker/next', { sessionId: session.sessionId });
@@ -133,6 +135,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   };
 
   const leave = async () => {
+    if (busy || !session) return;
     setBusy(true);
     try {
       const r = await api.post('/api/games/poker/leave', { sessionId: session.sessionId });

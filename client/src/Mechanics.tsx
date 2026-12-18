@@ -181,7 +181,10 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
   };
 
   /** Один платный спин (+ фриспины). false = ошибка/не хватило фишек. */
+  const spinGuard = useRef(false);
   const spinOnce = async (): Promise<boolean> => {
+    if (spinGuard.current) return false;
+    spinGuard.current = true;
     setBusy(true); setResult(null); setFreeInfo('');
     try {
       const r = await api.post('/api/games/slots', { bet, machineId: 'golden' });
@@ -202,7 +205,7 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
       await ctx.refresh();
       return true;
     } catch (e: any) { ctx.toast(e.message); haptic('error'); return false; }
-    finally { setBusy(false); }
+    finally { spinGuard.current = false; setBusy(false); }
   };
 
   const runAuto = async (n: number) => {
@@ -681,8 +684,10 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
     rafRef.current = requestAnimationFrame(frame);
   });
 
+  const rollGuard = useRef(false);
   const doRoll = async () => {
-    if (busy) return;
+    if (busy || rollGuard.current) return;
+    rollGuard.current = true;
     setBusy(true); setResult(null);
     try {
       const r = await api.post('/api/games/dice', { bet, betType, value });
@@ -696,7 +701,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
       else { audio.lose(); haptic('error'); }
       await ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); haptic('error'); }
-    finally { setBusy(false); }
+    finally { rollGuard.current = false; setBusy(false); }
   };
 
   return (
@@ -842,8 +847,10 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
     rafRef.current = requestAnimationFrame(frame);
   });
 
+  const flipGuard = useRef(false);
   const flip = async () => {
-    if (busy) return;
+    if (busy || flipGuard.current) return;
+    flipGuard.current = true;
     setBusy(true); setResult(null);
     try {
       const r = await api.post('/api/games/coin', { bet, side });
@@ -853,7 +860,7 @@ export function CoinFlip({ ctx }: { ctx: Ctx }) {
       else { audio.lose(); haptic('error'); }
       await ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); haptic('error'); setPhase('idle'); }
-    finally { setBusy(false); }
+    finally { flipGuard.current = false; setBusy(false); }
   };
 
   const landed = result?.result?.result as 'heads' | 'tails' | undefined;

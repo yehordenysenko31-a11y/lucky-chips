@@ -53,9 +53,13 @@ type LibsqlConstructor = new (path: string, opts: {
 function openLibsqlReplica(path: string, turso: TursoConfig): RawDb {
   const require = createRequire(import.meta.url);
   const Database = require('libsql') as LibsqlConstructor;
-  // syncPeriod (seconds) is a background safety net; manual syncs below are
-  // the primary mechanism (before/after transactions, after migrations).
-  return new Database(path, { syncUrl: turso.syncUrl, authToken: turso.authToken, readYourWrites: true });
+  // Remote-only mode (no embedded replica): embedded replicas hold a sync
+  // connection per serverless instance and blew through Turso's free-tier
+  // connection limit (429) with many concurrent Vercel instances. Remote
+  // statements are short Hrana requests against the primary; every read
+  // sees the latest committed data, no sync needed.
+  void path;
+  return new Database(turso.syncUrl, { authToken: turso.authToken } as never);
 }
 
 // libsql get() decorates rows with `_metadata: {duration}` — strip it so API
@@ -86,7 +90,8 @@ export class DB {
    *  logged, not thrown: a failed pull must not fail a request whose write
    *  already reached the primary; the next sync retries. */
   syncNow(force = false): boolean {
-    if (!this.replica || !this.raw.sync) return true;
+    if (!this.replica || !this.raw.sync) return true; // remote-only: nothing to sync
+    if (process.env.TURSO_REPLICA !== '1') return true;
     const now = Date.now();
     if (!force && now - this.lastSyncAt < SYNC_THROTTLE_MS) return true;
     try {
@@ -192,7 +197,12 @@ export function openDb(path: string, opts: OpenDbOptions = {}): DB {
   const marker = (() => {
     try {
       return db.prepare("SELECT value FROM schema_meta WHERE key='version'").get() as { value: string } | undefined;
-    } catch { return undefined; }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (msg.includes('no such table')) return undefined;
+      if (turso) throw new Error(`[db] Turso initial sync failed — cannot reach the primary. Check TURSO_DATABASE_URL/TURSO_AUTH_TOKEN. Cause: ${msg}`);
+      return undefined;
+    }
   })();
   if (marker?.value === SCHEMA_VERSION) {
     console.log(`[db] schema ${SCHEMA_VERSION} present, skipping migrate/seed (${Date.now() - t0}ms)`);

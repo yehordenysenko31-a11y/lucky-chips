@@ -21,7 +21,8 @@ export const CONFIG = {
     perRoundBase: 10,
     perRoundBetSqrt: 1, // + floor(sqrt(bet)) capped
     perRoundBetCap: 40,
-    levelXp: (level: number) => 100 * (level - 1) * (level - 1),
+    // XP curve to level 100: level 10 ≈ 2.3k, 25 ≈ 12k, 50 ≈ 38k, 100 ≈ 118k XP
+    levelXp: (level: number) => Math.round(60 * Math.pow(Math.max(0, level - 1), 1.65)),
     pearlsPerLevel: (level: number) => level * 2,
   },
   rateLimitPerMinute: 120,
@@ -35,11 +36,14 @@ export const CONFIG = {
     dice: { name: 'Кости', rtp: 97.0 },
     coin: { name: 'Орёл и решка', rtp: 97.0 },
     plinko: { name: 'Плинко', rtp: 96.5 },
+    poker: { name: 'Покер', rtp: 0 }, // vs bots, no fixed RTP
   } as Record<string, { name: string; rtp: number; decks?: number; blackjackPays?: number }>,
 };
 
+export const MAX_LEVEL = 100;
 export function levelFromXp(xp: number): number {
-  return Math.floor(Math.sqrt(Math.max(0, xp) / 100)) + 1;
+  const lvl = Math.floor(Math.pow(Math.max(0, xp) / 60, 1 / 1.65)) + 1;
+  return Math.min(MAX_LEVEL, Math.max(1, lvl));
 }
 export function maxBetForLevel(level: number): number {
   return level >= CONFIG.limits.vipLevel ? CONFIG.limits.vipMaxBet : CONFIG.limits.maxBet;

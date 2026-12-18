@@ -1,47 +1,47 @@
 {
   "roundsPerGame": 100000,
-  "date": "2026-12-16T23:56:00.917Z",
+  "date": "2026-12-18T15:12:57.560Z",
   "results": {
     "blackjack": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 97730,
-      "rtp": 97.73,
+      "returned": 97833,
+      "rtp": 97.83,
       "strategy": "basic hit/stand decisions, no double/split (optimal play returns more)"
     },
     "roulette": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 97682,
-      "rtp": 97.68,
+      "returned": 97208,
+      "rtp": 97.21,
       "strategy": "red"
     },
     "slots:golden": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 97291,
-      "rtp": 97.29,
+      "returned": 96170,
+      "rtp": 96.17,
       "strategy": "exact RTP 96.80%"
     },
     "slots:emerald": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 97879,
-      "rtp": 97.88,
+      "returned": 95831,
+      "rtp": 95.83,
       "strategy": "exact RTP 96.79%"
     },
     "mines": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 96669,
-      "rtp": 96.67,
+      "returned": 96209,
+      "rtp": 96.21,
       "strategy": "3 mines, cash out after 5 cells at x1.95"
     },
     "crash": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 95786,
-      "rtp": 95.79,
+      "returned": 96540,
+      "rtp": 96.54,
       "strategy": "auto-cashout x2.00"
     },
     "dice": {
@@ -54,30 +54,114 @@
     "coin": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 96965,
-      "rtp": 96.97,
+      "returned": 97307,
+      "rtp": 97.31,
       "strategy": "heads"
     },
-    "plinko:low": {
+    "plinko:8:low": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96559,
+      "rtp": 96.56,
+      "strategy": "exact RTP 96.51%"
+    },
+    "plinko:8:med": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96535,
+      "rtp": 96.53,
+      "strategy": "exact RTP 96.46%"
+    },
+    "plinko:8:high": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96943,
+      "rtp": 96.94,
+      "strategy": "exact RTP 96.40%"
+    },
+    "plinko:10:low": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96398,
+      "rtp": 96.4,
+      "strategy": "exact RTP 96.41%"
+    },
+    "plinko:10:med": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96766,
+      "rtp": 96.77,
+      "strategy": "exact RTP 96.35%"
+    },
+    "plinko:10:high": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 97050,
+      "rtp": 97.05,
+      "strategy": "exact RTP 96.52%"
+    },
+    "plinko:12:low": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96537,
+      "rtp": 96.54,
+      "strategy": "exact RTP 96.51%"
+    },
+    "plinko:12:med": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 97122,
+      "rtp": 97.12,
+      "strategy": "exact RTP 96.41%"
+    },
+    "plinko:12:high": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 98148,
+      "rtp": 98.15,
+      "strategy": "exact RTP 96.68%"
+    },
+    "plinko:14:low": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96459,
+      "rtp": 96.46,
+      "strategy": "exact RTP 96.41%"
+    },
+    "plinko:14:med": {
       "rounds": 100000,
       "wagered": 100000,
       "returned": 96771,
       "rtp": 96.77,
-      "strategy": "exact RTP 96.63%"
+      "strategy": "exact RTP 96.56%"
     },
-    "plinko:med": {
+    "plinko:14:high": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 96574,
-      "rtp": 96.57,
+      "returned": 95081,
+      "rtp": 95.08,
+      "strategy": "exact RTP 96.11%"
+    },
+    "plinko:16:low": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 96282,
+      "rtp": 96.28,
+      "strategy": "exact RTP 96.36%"
+    },
+    "plinko:16:med": {
+      "rounds": 100000,
+      "wagered": 100000,
+      "returned": 95671,
+      "rtp": 95.67,
       "strategy": "exact RTP 96.38%"
     },
-    "plinko:high": {
+    "plinko:16:high": {
       "rounds": 100000,
       "wagered": 100000,
-      "returned": 95441,
-      "rtp": 95.44,
-      "strategy": "exact RTP 96.40%"
+      "returned": 96133,
+      "rtp": 96.13,
+      "strategy": "exact RTP 96.51%"
     }
   }
 }

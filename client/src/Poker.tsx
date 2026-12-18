@@ -1,0 +1,349 @@
+import { useEffect, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { api, fmt } from './api';
+import { audio } from './audio';
+import { haptic } from './telegram';
+import { PlayingCard, Chip } from './art';
+import { GameShell, type Ctx } from './Games';
+
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+const RANK_LABEL = (r: number) => r === 14 ? 'A' : r === 13 ? 'K' : r === 12 ? 'Q' : r === 11 ? 'J' : String(r);
+const SUIT_LABEL: Record<string, string> = { s: '♠', h: '♥', d: '♦', c: '♣' };
+const PERSONALITY: Record<string, string> = {
+  cautious: 'осторожный', aggressive: 'агрессивный', pro: 'профессионал',
+  novice: 'новичок', bluffer: 'любитель блефа', unpredictable: 'непредсказуемый',
+};
+const AVA_COLORS = ['#7a1f2b', '#0e4d33', '#1c2b4a', '#5a3a8a', '#8a5a12', '#0f5a6b', '#6b1f4d'];
+const COMBOS = [
+  ['Стрит-флеш', '5 карт подряд одной масти'], ['Каре', '4 карты одного ранга'],
+  ['Фулл-хаус', 'тройка + пара'], ['Флеш', '5 карт одной масти'],
+  ['Стрит', '5 карт подряд'], ['Тройка', '3 карты одного ранга'],
+  ['Две пары', 'две разные пары'], ['Пара', '2 карты одного ранга'], ['Старшая карта', 'ничего из выше'],
+];
+
+/** Rough current-hand label for the player (client-side hint only). */
+function handHint(hole: any[] | null, board: any[]): string {
+  if (!hole || hole.length < 2) return '';
+  const cards = [...hole, ...board];
+  const ranks = cards.map(c => c.rank);
+  const counts = new Map<number, number>();
+  ranks.forEach(r => counts.set(r, (counts.get(r) ?? 0) + 1));
+  const groups = [...counts.values()].sort((a, b) => b - a);
+  const suits = new Map<string, number>();
+  cards.forEach(c => suits.set(c.suit, (suits.get(c.suit) ?? 0) + 1));
+  const flush = [...suits.values()].some(v => v >= 5);
+  const uniq = [...new Set(ranks)].sort((a, b) => a - b);
+  if (uniq.includes(14)) uniq.unshift(1);
+  let straight = false;
+  for (let i = 0; i + 4 < uniq.length; i++) if (uniq[i + 4] - uniq[i] === 4) straight = true;
+  if (straight && flush) return 'Стрит-флеш';
+  if (groups[0] === 4) return 'Каре';
+  if (groups[0] === 3 && groups[1] >= 2) return 'Фулл-хаус';
+  if (flush) return 'Флеш';
+  if (straight) return 'Стрит';
+  if (groups[0] === 3) return 'Тройка';
+  if (groups[0] === 2 && groups[1] === 2) return 'Две пары';
+  if (groups[0] === 2) return 'Пара';
+  return board.length ? 'Старшая карта' : hole[0].rank === hole[1].rank ? 'Карманная пара' : 'Старшая карта';
+}
+
+export function Poker({ ctx }: { ctx: Ctx }) {
+  const [botCount, setBotCount] = useState(5);
+  const [difficulty, setDifficulty] = useState('normal');
+  const [smallBlind, setSmallBlind] = useState(10);
+  const [buyIn, setBuyIn] = useState(1000);
+  const [session, setSession] = useState<any>(null);
+  const [table, setTable] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [raiseTo, setRaiseTo] = useState(0);
+  const [showCombos, setShowCombos] = useState(false);
+  const [message, setMessage] = useState('');
+  const playingSteps = useRef(false);
+
+  useEffect(() => {
+    api.get('/api/games/poker/active').then(r => {
+      if (r.session) { setSession(r.session); setTable(r.session.table); }
+    }).catch(() => {});
+  }, []);
+
+  const playSteps = async (steps: any[], finalTable: any) => {
+    playingSteps.current = true;
+    for (const step of steps) {
+      setTable(step.table);
+      if (step.player !== 0) {
+        audio.chip();
+        await wait(750 + Math.random() * 1200);
+      } else {
+        await wait(260);
+      }
+    }
+    setTable(finalTable);
+    playingSteps.current = false;
+  };
+
+  const start = async () => {
+    setBusy(true); setMessage('');
+    try {
+      const r = await api.post('/api/games/poker/start', { botCount, difficulty, smallBlind, buyIn });
+      setSession(r);
+      audio.shuffle();
+      await playSteps(r.steps ?? [], r.table);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const act = async (action: any) => {
+    if (!session || busy) return;
+    setBusy(true);
+    audio.chip(); haptic('light');
+    try {
+      const r = await api.post('/api/games/poker/action', { sessionId: session.sessionId, action });
+      setSession(r);
+      await playSteps(r.steps ?? [], r.table);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const next = async () => {
+    setBusy(true); setMessage('');
+    try {
+      const r = await api.post('/api/games/poker/next', { sessionId: session.sessionId });
+      setSession(r);
+      audio.shuffle();
+      await playSteps(r.steps ?? [], r.table);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const leave = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post('/api/games/poker/leave', { sessionId: session.sessionId });
+      setMessage(`Вы покинули стол: забрали ${fmt(r.cashedOut)} фишек (бай-ин ${fmt(r.buyIn)}, итог ${r.net >= 0 ? '+' : ''}${fmt(r.net)})`);
+      setSession(null); setTable(null);
+      audio.chipStack();
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const legal = table?.legalActions;
+  const me = table?.players?.[0];
+  const handOver = table && (table.street === 'finished' || table.street === 'showdown');
+  useEffect(() => {
+    if (legal?.minRaiseTo) setRaiseTo(legal.minRaiseTo);
+  }, [legal?.minRaiseTo, table?.currentPlayer]);
+
+  const seatPos = (i: number, total: number) => {
+    // player 0 at bottom center; bots around the oval
+    if (i === 0) return { left: '50%', top: '96%' };
+    const bots = total - 1;
+    const t = (i - 1) / Math.max(1, bots - 1 || 1); // 0..1
+    const angle = Math.PI * (0.92 - t * 0.84); // left-bottom -> top -> right-bottom (upper arc)
+    const x = 50 + Math.cos(angle) * 44;
+    const y = 50 - Math.sin(angle) * 46;
+    return { left: `${x}%`, top: `${Math.max(6, y)}%` };
+  };
+
+  return (
+    <GameShell ctx={ctx} title="Покер · Texas Hold'em">
+      <div className="muted" style={{ marginTop: 4 }}>
+        Против ботов, без фиксированного RTP — результат зависит от ваших решений. Блайнды, side pots и split pot по настоящим правилам.
+      </div>
+      {message && <div className="card" style={{ marginTop: 10, borderColor: 'rgba(46,230,168,.5)' }}>{message}</div>}
+
+      {!session && (
+        <div className="card" style={{ marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>Выберите стол</h3>
+          <div className="muted">Количество ботов</div>
+          <div className="cat-row">
+            {[3, 4, 5, 6].map(n => (
+              <button key={n} className={`cat-chip ${botCount === n ? 'active' : ''}`} onClick={() => setBotCount(n)}>{n} бота</button>
+            ))}
+          </div>
+          <div className="muted">Сложность ботов</div>
+          <div className="cat-row">
+            {[['easy', 'Лёгкая'], ['normal', 'Обычная'], ['hard', 'Сложная']].map(([id, name]) => (
+              <button key={id} className={`cat-chip ${difficulty === id ? 'active' : ''}`} onClick={() => setDifficulty(id)}>{name}</button>
+            ))}
+          </div>
+          <div className="muted">Блайнды (малый / большой)</div>
+          <div className="cat-row">
+            {[5, 10, 25, 50].map(sb => (
+              <button key={sb} className={`cat-chip ${smallBlind === sb ? 'active' : ''}`}
+                onClick={() => { setSmallBlind(sb); setBuyIn(sb * 100); }}>{sb} / {sb * 2}</button>
+            ))}
+          </div>
+          <div className="muted">Бай-ин (стек за столом, вернётся при выходе)</div>
+          <div className="cat-row">
+            {[smallBlind * 50, smallBlind * 100, smallBlind * 200].map(v => (
+              <button key={v} className={`cat-chip ${buyIn === v ? 'active' : ''}`} onClick={() => setBuyIn(v)}>{fmt(v)}</button>
+            ))}
+          </div>
+          <button className="btn btn-gold" disabled={busy} onClick={start} style={{ marginTop: 10 }}>
+            Сесть за стол · {fmt(buyIn)}
+          </button>
+        </div>
+      )}
+
+      {session && table && (
+        <>
+          <div className="poker-table">
+            <div className="pot-label">
+              Банк: {fmt(table.pot)}{table.currentBet > 0 ? ` · ставка ${fmt(table.currentBet)}` : ''}
+            </div>
+            <div className="board-cards">
+              {[0, 1, 2, 3, 4].map(i => {
+                const c = table.board[i];
+                return c ? (
+                  <motion.div key={i + c.rank + c.suit} initial={{ y: -18, opacity: 0, rotateY: 90 }}
+                    animate={{ y: 0, opacity: 1, rotateY: 0 }} transition={{ duration: 0.4 }}>
+                    <PlayingCard rank={RANK_LABEL(c.rank)} suit={SUIT_LABEL[c.suit]} width={46} />
+                  </motion.div>
+                ) : (
+                  <div key={i} style={{
+                    width: 46, height: 64, borderRadius: 8,
+                    border: '1.5px dashed rgba(255,215,106,.35)', background: 'rgba(0,0,0,.18)',
+                  }} />
+                );
+              })}
+            </div>
+            {table.players.map((p: any, i: number) => {
+              const pos = seatPos(i, table.players.length);
+              return (
+                <div key={p.id} className={`poker-seat ${p.isCurrent ? 'turn' : ''} ${p.folded ? 'folded' : ''}`}
+                  style={{ left: pos.left, top: pos.top }}>
+                  <div style={{ display: 'flex', justifyContent: 'center', marginBottom: -10, minHeight: i === 0 ? 0 : 34, position: 'relative', zIndex: 1 }}>
+                    {i !== 0 && p.holeCards && p.holeCards.map((c: any, ci: number) => (
+                      <div key={ci} style={{ marginLeft: ci ? -12 : 0, transform: `rotate(${ci ? 7 : -7}deg)` }}>
+                        <PlayingCard rank={RANK_LABEL(c.rank)} suit={SUIT_LABEL[c.suit]} width={26} />
+                      </div>
+                    ))}
+                    {i !== 0 && !p.holeCards && !p.folded && (
+                      <>
+                        <div style={{ transform: 'rotate(-7deg)' }}><PlayingCard faceDown width={26} /></div>
+                        <div style={{ marginLeft: -12, transform: 'rotate(7deg)' }}><PlayingCard faceDown width={26} /></div>
+                      </>
+                    )}
+                  </div>
+                  <div className="ava" style={{ background: `radial-gradient(circle at 35% 30%, ${AVA_COLORS[i % AVA_COLORS.length]}, #101018)` }}>
+                    {p.name.replace(/ \(бот\)/, '').slice(0, 1)}
+                    {p.isDealer && <span className="dealer-btn" style={{ right: -10, bottom: -6 }}>D</span>}
+                  </div>
+                  <div className="pname">{p.name.replace(/ \(бот\)/, '').split(' ')[0]}{p.isBot ? <span style={{ opacity: .65, fontWeight: 600 }}> · бот</span> : null}</div>
+                  <div className="pstack">{fmt(p.stack)}{p.allIn ? ' · ALL-IN' : ''}</div>
+                  {p.betThisRound > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4 }}>
+                      <Chip value={p.betThisRound} size={26} />
+                      <span style={{ fontSize: 11, fontWeight: 900, color: '#ffe9b0', textShadow: '0 2px 6px #000' }}>{fmt(p.betThisRound)}</span>
+                    </div>
+                  )}
+                  {p.lastAction && <div className="pact">{p.lastAction}</div>}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* player cards */}
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+              {(me?.holeCards ?? []).map((c: any, i: number) => (
+                <motion.div key={i + c.rank + c.suit} initial={{ y: 24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: i * 0.15 }}>
+                  <PlayingCard rank={RANK_LABEL(c.rank)} suit={SUIT_LABEL[c.suit]} width={66}
+                    highlighted={handOver && (me?.wonLastHand ?? 0) > 0} dimmed={me?.folded} />
+                </motion.div>
+              ))}
+            </div>
+            <div style={{ fontWeight: 800, marginTop: 6 }}>
+              {me?.folded ? 'Вы сбросили карты' : handHint(me?.holeCards, table.board)}
+              {table.lastResult?.handNames?.[0] && handOver ? ` · ${table.lastResult.handNames[0]}` : ''}
+            </div>
+            <div className="muted">
+              Ваш стек: {fmt(me?.stack ?? 0)} · раздача №{table.handNumber} · {table.street}
+            </div>
+          </div>
+
+          <AnimatePresence>
+            {handOver && (
+              <motion.div className="card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
+                style={{ marginTop: 12, textAlign: 'center' }}>
+                <div style={{ fontWeight: 900, fontSize: 17 }}>
+                  {(me?.wonLastHand ?? 0) > 0 ? `🎉 Вы забрали ${fmt(me.wonLastHand)} фишек` : 'Раздача завершена'}
+                </div>
+                {table.lastResult?.handNames && Object.entries(table.lastResult.handNames).length > 0 && (
+                  <div className="muted" style={{ marginTop: 6 }}>
+                    {Object.entries(table.lastResult.handNames).map(([idx, name]: any) =>
+                      `${table.players[Number(idx)]?.name}: ${name}`).join(' · ')}
+                  </div>
+                )}
+                <div className="btn-row" style={{ marginTop: 12 }}>
+                  <button className="btn btn-gold" disabled={busy || (me?.stack ?? 0) <= 0} onClick={next}>Следующая раздача</button>
+                  <button className="btn btn-ghost" disabled={busy} onClick={leave}>Покинуть стол</button>
+                </div>
+                {(me?.stack ?? 0) <= 0 && <div className="muted" style={{ marginTop: 8 }}>Стек закончился — покиньте стол и сядьте заново.</div>}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {!handOver && legal && table.currentPlayer === 0 && (
+            <div className="card" style={{ marginTop: 12 }}>
+              <div style={{ fontWeight: 900, marginBottom: 8 }}>Ваш ход</div>
+              <div className="btn-row">
+                <button className="btn btn-red" disabled={busy} onClick={() => act({ type: 'fold' })}>Fold</button>
+                {legal.check
+                  ? <button className="btn btn-emerald" disabled={busy} onClick={() => act({ type: 'check' })}>Check</button>
+                  : <button className="btn btn-emerald" disabled={busy} onClick={() => act({ type: 'call' })}>Call {fmt(legal.call)}</button>}
+                <button className="btn btn-ghost" disabled={busy} onClick={() => act({ type: 'allin' })}>All-in</button>
+              </div>
+              {legal.minRaiseTo && legal.maxRaiseTo > legal.minRaiseTo && (
+                <>
+                  <div className="setting-row" style={{ marginTop: 6 }}>
+                    <label>{table.currentBet > 0 ? 'Raise до' : 'Bet'}: {fmt(raiseTo)}</label>
+                    <input type="range" min={legal.minRaiseTo} max={legal.maxRaiseTo} step={table.smallBlind}
+                      value={raiseTo} style={{ flex: 1.5 }}
+                      onChange={e => setRaiseTo(Number(e.target.value))} />
+                  </div>
+                  <div className="quick-row">
+                    {[0.25, 0.5, 0.75, 1].map(f => (
+                      <button key={f} className="quick-btn" disabled={busy}
+                        onClick={() => setRaiseTo(Math.min(legal.maxRaiseTo, Math.max(legal.minRaiseTo, Math.round((table.currentBet + table.pot * f) / table.smallBlind) * table.smallBlind)))}>
+                        {f === 1 ? 'Банк' : `${f * 100}% банка`}
+                      </button>
+                    ))}
+                  </div>
+                  <button className="btn btn-gold" disabled={busy} onClick={() => act({ type: table.currentBet > 0 ? 'raise' : 'bet', amount: raiseTo })}>
+                    {table.currentBet > 0 ? 'Raise' : 'Bet'} до {fmt(raiseTo)}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {!handOver && table.currentPlayer !== 0 && (
+            <div className="muted" style={{ textAlign: 'center', marginTop: 12 }}>
+              Ход: {table.players[table.currentPlayer]?.name}…
+            </div>
+          )}
+          {!handOver && (
+            <button className="btn btn-ghost" disabled={busy} onClick={leave} style={{ marginTop: 12 }}>
+              Выйти из-за стола (после раздачи)
+            </button>
+          )}
+        </>
+      )}
+
+      <button className="btn btn-ghost" style={{ marginTop: 14 }} onClick={() => setShowCombos(s => !s)}>
+        {showCombos ? 'Скрыть комбинации' : 'Справочник комбинаций'}
+      </button>
+      {showCombos && (
+        <div className="card" style={{ marginTop: 10 }}>
+          {COMBOS.map(([name, desc], i) => (
+            <div key={name} className="lb-row"><span><b>{i + 1}. {name}</b></span><span className="muted">{desc}</span></div>
+          ))}
+        </div>
+      )}
+    </GameShell>
+  );
+}

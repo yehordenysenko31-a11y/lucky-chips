@@ -86,10 +86,12 @@ for (const m of SLOT_MACHINES) {
   for (let i = 0; i < N; i++) if (randInt(2) === 0) returned += COIN_MULTIPLIER;
   record('coin', N, returned, 'heads');
 }
-for (const risk of ['low', 'med', 'high']) {
-  let returned = 0;
-  for (let i = 0; i < N; i++) returned += PLINKO_TABLES[risk][dropPlinko().bin];
-  record(`plinko:${risk}`, N, returned, `exact RTP ${(plinkoExactRtp(PLINKO_TABLES[risk]) * 100).toFixed(2)}%`);
+for (const rows of [8, 10, 12, 14, 16]) {
+  for (const risk of ['low', 'med', 'high']) {
+    let returned = 0;
+    for (let i = 0; i < N; i++) returned += PLINKO_TABLES[rows][risk][dropPlinko(rows).bin];
+    record(`plinko:${rows}:${risk}`, N, returned, `exact RTP ${(plinkoExactRtp(PLINKO_TABLES[rows][risk]) * 100).toFixed(2)}%`);
+  }
 }
 
 console.log(`RTP simulation, ${N.toLocaleString()} rounds per game\n`);

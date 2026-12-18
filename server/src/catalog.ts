@@ -1,13 +1,16 @@
-export type Rarity = 'common' | 'rare' | 'epic' | 'legendary';
+export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic';
 export interface ItemDef {
   id: string; name: string; category: string; rarity: Rarity;
   priceChips: number; pricePearls: number; levelReq: number;
-  visual: { icon: string; c1: string; c2: string };
+  visual: { icon: string; c1: string; c2: string; variant?: string; hue?: number };
 }
 const it = (id: string, name: string, category: string, rarity: Rarity, priceChips: number, pricePearls: number, levelReq: number, icon: string, c1: string, c2: string): ItemDef =>
   ({ id, name, category, rarity, priceChips, pricePearls, levelReq, visual: { icon, c1, c2 } });
 
-/** 48 items. Direct purchase at a visible price — no loot boxes, no randomness. */
+const it2 = (id: string, name: string, category: string, rarity: Rarity, priceChips: number, pricePearls: number, levelReq: number, icon: string, variant: string, hue: number, c1: string, c2: string): ItemDef =>
+  ({ id, name, category, rarity, priceChips, pricePearls, levelReq, visual: { icon, c1, c2, variant, hue } });
+
+/** 142 items. Direct purchase at a visible price — no loot boxes, no randomness. */
 export const ITEMS: ItemDef[] = [
   // Одежда
   it('cloth_suit_black', 'Чёрный смокинг', 'clothing', 'rare', 8000, 0, 2, 'suit', '#1a1a22', '#d4af37'),
@@ -68,6 +71,101 @@ export const ITEMS: ItemDef[] = [
   // VIP-столы (открывают повышенные лимиты визуально + статус)
   it('vip_table_gold', 'VIP-стол «Золотой»', 'background', 'epic', 50000, 0, 5, 'viptable', '#2e240b', '#ffd700'),
   it('vip_table_black', 'VIP-стол «Чёрный»', 'background', 'legendary', 0, 90, 8, 'viptable', '#0a0a0f', '#c0c0c8'),
+  // --- 2.0: маски, часы, рубашки карт, стили фишек, титулы, анимации победы и др. ---
+  it2('cloth_tuxedo_midnight', 'Смокинг «Полночь»', 'clothing', 'rare', 12000, 0, 6, '🤵', 'tuxedo', 230, '#101828', '#c9a227'),
+  it2('cloth_shirt_silk', 'Шёлковая рубашка', 'clothing', 'uncommon', 4500, 0, 3, '👔', 'shirt_silk', 45, '#f3e5c3', '#b8860b'),
+  it2('cloth_jacket_leather', 'Кожаный пиджак', 'clothing', 'rare', 15000, 0, 8, '🧥', 'jacket_leather', 20, '#2b1a12', '#c0c0c8'),
+  it2('cloth_suit_burgundy', 'Бордовый костюм', 'clothing', 'epic', 45000, 0, 14, '🍷', 'suit_burgundy', 345, '#4a0e18', '#d4af37'),
+  it2('cloth_dress_emerald', 'Изумрудное платье', 'clothing', 'epic', 52000, 0, 16, '👗', 'dress_emerald', 155, '#06382a', '#2ee6a8'),
+  it2('cloth_coat_fur', 'Меховое манто', 'clothing', 'legendary', 120000, 0, 28, '🦊', 'coat_fur', 30, '#5a3a22', '#f5e6d3'),
+  it2('cloth_suit_diamond', 'Костюм «Бриллиант»', 'clothing', 'mythic', 0, 180, 55, '💎', 'suit_diamond', 200, '#d9f2ff', '#ffffff'),
+  it2('cloth_kimono', 'Киото-кимоно', 'clothing', 'rare', 18000, 0, 10, '👘', 'kimono', 350, '#7a1020', '#ffd700'),
+  it2('glass_monocle', 'Монокль', 'glasses', 'uncommon', 6000, 0, 5, '🧐', 'monocle', 45, '#d4af37', '#101018'),
+  it2('glass_steampunk', 'Стимпанк-очки', 'glasses', 'rare', 11000, 0, 9, '⚙️', 'steampunk', 35, '#8a5a2b', '#ffd700'),
+  it2('glass_vr', 'VR-очки «Неон»', 'glasses', 'epic', 38000, 0, 18, '🥽', 'vr', 280, '#1a0b2e', '#ff5ca8'),
+  it2('glass_emerald', 'Изумрудные очки', 'glasses', 'epic', 0, 35, 20, '🕶️', 'emerald_shades', 155, '#0b3d2e', '#2ee6a8'),
+  it2('glass_royal', 'Очки «Монарх»', 'glasses', 'legendary', 85000, 0, 32, '👑', 'royal_shades', 45, '#2e240b', '#ffd700'),
+  it2('hat_beret', 'Берет художника', 'hat', 'common', 1400, 0, 2, '🎨', 'beret', 345, '#5a1020', '#d4af37'),
+  it2('hat_cowboy', 'Ковбойская шляпа', 'hat', 'uncommon', 5200, 0, 4, '🤠', 'cowboy', 30, '#6b4423', '#d9b380'),
+  it2('hat_pirate', 'Пиратская треуголка', 'hat', 'rare', 13000, 0, 9, '🏴\u200d☠️', 'pirate', 220, '#14141c', '#ffd700'),
+  it2('hat_wizard', 'Шляпа волшебника', 'hat', 'epic', 42000, 0, 17, '🧙', 'wizard', 265, '#241040', '#b79cff'),
+  it2('hat_samurai', 'Шлем самурая', 'hat', 'legendary', 95000, 0, 30, '⚔️', 'samurai', 0, '#3d0b0b', '#d4af37'),
+  it2('hat_pharaoh', 'Головной убор фараона', 'hat', 'mythic', 260000, 0, 60, '𓂀', 'pharaoh', 45, '#123a6d', '#ffd700'),
+  it2('mask_venetian', 'Венецианская маска', 'mask', 'rare', 14000, 0, 8, '🎭', 'venetian', 45, '#f5f0e6', '#b8860b'),
+  it2('mask_phantom', 'Маска Фантома', 'mask', 'epic', 48000, 0, 19, '🎭', 'phantom', 230, '#e8e6df', '#14141c'),
+  it2('mask_fox', 'Маска лисы', 'mask', 'uncommon', 6500, 0, 5, '🦊', 'fox', 25, '#e86a17', '#ffffff'),
+  it2('mask_owl', 'Маска совы', 'mask', 'rare', 16000, 0, 11, '🦉', 'owl', 35, '#5a3a22', '#ffd700'),
+  it2('mask_dragon', 'Маска дракона', 'mask', 'legendary', 110000, 0, 34, '🐉', 'dragon', 150, '#0b3d2e', '#ffd700'),
+  it2('mask_skull', 'Маска «День мёртвых»', 'mask', 'epic', 0, 40, 22, '💀', 'skull', 320, '#f5f0e6', '#ff5ca8'),
+  it2('mask_void', 'Маска Пустоты', 'mask', 'mythic', 0, 220, 70, '🌑', 'void', 265, '#05050a', '#7c5cff'),
+  it2('watch_classic', 'Классические часы', 'watch', 'common', 2800, 0, 3, '⌚', 'classic_watch', 45, '#d4af37', '#f5f0e6'),
+  it2('watch_sport', 'Спортивный хронограф', 'watch', 'uncommon', 7500, 0, 6, '⏱️', 'sport_watch', 210, '#14141c', '#7cd4ff'),
+  it2('watch_gold', 'Золотые часы', 'watch', 'rare', 22000, 0, 12, '🕰️', 'gold_watch', 45, '#ffd700', '#8a6d1f'),
+  it2('watch_skeleton', 'Часы «Скелетон»', 'watch', 'epic', 65000, 0, 24, '⚙️', 'skeleton_watch', 220, '#c0c0c8', '#14141c'),
+  it2('watch_tourbillon', 'Турбийон', 'watch', 'legendary', 180000, 0, 42, '💎', 'tourbillon', 200, '#bfe9ff', '#d4af37'),
+  it2('watch_cosmic', 'Часы «Космос»', 'watch', 'mythic', 0, 200, 65, '🌌', 'cosmic_watch', 265, '#12082e', '#7cd4ff'),
+  it2('jewel_ring_ruby', 'Рубиновый перстень', 'jewelry', 'rare', 19000, 0, 11, '💍', 'ruby_ring', 345, '#8a1020', '#ffd700'),
+  it2('jewel_bracelet', 'Браслет «Волна»', 'jewelry', 'uncommon', 5800, 0, 5, '🌊', 'bracelet', 200, '#7cd4ff', '#c0c0c8'),
+  it2('jewel_earrings', 'Серьги «Капли»', 'jewelry', 'epic', 34000, 0, 15, '💧', 'earrings', 200, '#bfe9ff', '#ffffff'),
+  it2('jewel_crown_necklace', 'Колье «Империя»', 'jewelry', 'legendary', 140000, 0, 38, '👑', 'empire_necklace', 45, '#ffd700', '#8a1020'),
+  it2('jewel_star', 'Кулон «Северная звезда»', 'jewelry', 'mythic', 240000, 0, 58, '⭐', 'north_star', 50, '#ffe98a', '#ffffff'),
+  it2('acc_umbrella', 'Зонт-трость', 'accessory', 'common', 1900, 0, 2, '☂️', 'umbrella', 230, '#14141c', '#d4af37'),
+  it2('acc_briefcase', 'Кейс с фишками', 'accessory', 'rare', 17000, 0, 10, '💼', 'briefcase', 30, '#3a2a1a', '#ffd700'),
+  it2('acc_guitar', 'Гитара', 'accessory', 'epic', 39000, 0, 18, '🎸', 'guitar', 25, '#8a4a1f', '#ffd700'),
+  it2('acc_cat', 'Кот-компаньон', 'accessory', 'legendary', 0, 75, 30, '🐈\u200d⬛', 'cat', 230, '#14141c', '#2ee6a8'),
+  it2('acc_drone', 'Дрон-камера', 'accessory', 'epic', 56000, 0, 21, '🛸', 'drone', 200, '#c0c0c8', '#7cd4ff'),
+  it2('emoji_cool', 'Реакция «Круто»', 'emoji', 'common', 900, 0, 2, '😎', 'cool', 210, '#14141c', '#ffd700'),
+  it2('emoji_money', 'Реакция «Деньги»', 'emoji', 'uncommon', 4200, 0, 4, '🤑', 'money', 120, '#2ee6a8', '#ffd700'),
+  it2('emoji_rocket', 'Реакция «Ракета»', 'emoji', 'rare', 9500, 0, 7, '🚀', 'rocket', 0, '#ff5c5c', '#ffffff'),
+  it2('emoji_shark', 'Реакция «Акула»', 'emoji', 'epic', 27000, 0, 14, '🦈', 'shark', 200, '#7cd4ff', '#0b2e4d'),
+  it2('emoji_unicorn', 'Реакция «Единорог»', 'emoji', 'legendary', 0, 48, 26, '🦄', 'unicorn', 320, '#ff5ca8', '#b79cff'),
+  it2('emoji_phoenix', 'Реакция «Феникс»', 'emoji', 'mythic', 210000, 0, 52, '🔥', 'phoenix', 20, '#ff7a18', '#ffd700'),
+  it2('avatar_wave', 'Аватар «Волна»', 'avatar', 'common', 2400, 0, 2, '🌊', 'wave', 200, '#0b2e4d', '#7cd4ff'),
+  it2('avatar_matrix', 'Аватар «Матрица»', 'avatar', 'rare', 15000, 0, 9, '💚', 'matrix', 130, '#031207', '#2ee66b'),
+  it2('avatar_flame', 'Аватар «Пламя»', 'avatar', 'epic', 44000, 0, 19, '🔥', 'flame', 20, '#3d0b0b', '#ff7a18'),
+  it2('avatar_galaxy', 'Аватар «Галактика»', 'avatar', 'legendary', 105000, 0, 33, '🌌', 'galaxy', 265, '#12082e', '#ff5ca8'),
+  it2('avatar_singularity', 'Аватар «Сингулярность»', 'avatar', 'mythic', 0, 240, 75, '🕳️', 'singularity', 280, '#05050a', '#ffd700'),
+  it2('bg_paris', 'Фон «Париж ночью»', 'background', 'rare', 14000, 0, 8, '🗼', 'paris', 265, '#1a1230', '#ffd700'),
+  it2('bg_yacht', 'Фон «Яхта»', 'background', 'epic', 46000, 0, 18, '🛥️', 'yacht', 200, '#06283d', '#7cd4ff'),
+  it2('bg_casino_hall', 'Фон «Зал казино»', 'background', 'epic', 58000, 0, 22, '🎰', 'casino_hall', 345, '#2e0b14', '#ffd700'),
+  it2('bg_space', 'Фон «Космическая станция»', 'background', 'legendary', 130000, 0, 36, '🚀', 'space_station', 230, '#050a1e', '#7cd4ff'),
+  it2('bg_burgundy_felt', 'Сукно «Бордо»', 'background', 'uncommon', 6800, 0, 5, '🍷', 'burgundy_felt', 345, '#4a0e18', '#d4af37'),
+  it2('bg_mythic_vault', 'Фон «Хранилище»', 'background', 'mythic', 280000, 0, 68, '🏦', 'vault', 45, '#141008', '#ffd700'),
+  it2('frame_bronze', 'Бронзовая рамка', 'frame', 'common', 1700, 0, 2, '🥉', 'bronze', 30, '#b87333', '#6b4423'),
+  it2('frame_neon', 'Неоновая рамка', 'frame', 'rare', 12500, 0, 8, '💜', 'neon_frame', 280, '#ff5ca8', '#7c5cff'),
+  it2('frame_flame', 'Огненная рамка', 'frame', 'epic', 47000, 0, 20, '🔥', 'flame_frame', 20, '#ff7a18', '#ffd700'),
+  it2('frame_ice', 'Ледяная рамка', 'frame', 'epic', 0, 38, 21, '❄️', 'ice_frame', 200, '#bfe9ff', '#ffffff'),
+  it2('frame_royal', 'Королевская рамка', 'frame', 'legendary', 125000, 0, 35, '👑', 'royal_frame', 45, '#ffd700', '#8a1020'),
+  it2('frame_mythic', 'Мифическая рамка', 'frame', 'mythic', 0, 260, 80, '🌟', 'mythic_frame', 0, '#ff2e4d', '#ffd700'),
+  it2('card_classic_red', 'Рубашка «Классика»', 'card_back', 'common', 1600, 0, 2, '🂠', 'classic_red', 0, '#8a1020', '#f5f0e6'),
+  it2('card_emerald', 'Рубашка «Изумруд»', 'card_back', 'uncommon', 5500, 0, 5, '🂠', 'emerald_back', 155, '#0b3d2e', '#d4af37'),
+  it2('card_gold_pattern', 'Рубашка «Золотой узор»', 'card_back', 'rare', 16000, 0, 10, '🂠', 'gold_pattern', 45, '#2e240b', '#ffd700'),
+  it2('card_neon', 'Рубашка «Неон»', 'card_back', 'epic', 41000, 0, 18, '🂠', 'neon_back', 300, '#1a0b2e', '#ff5ca8'),
+  it2('card_dragon', 'Рубашка «Дракон»', 'card_back', 'legendary', 115000, 0, 34, '🐉', 'dragon_back', 150, '#06281c', '#ffd700'),
+  it2('card_galaxy', 'Рубашка «Галактика»', 'card_back', 'legendary', 0, 85, 40, '🌌', 'galaxy_back', 265, '#12082e', '#7cd4ff'),
+  it2('card_legend', 'Рубашка «Легенда»', 'card_back', 'mythic', 300000, 0, 85, '♠️', 'legend_back', 45, '#05050a', '#ffd700'),
+  it2('chips_classic', 'Фишки «Классика»', 'chip_style', 'common', 2000, 0, 2, '🪙', 'classic_chips', 0, '#c0392b', '#f5f0e6'),
+  it2('chips_emerald', 'Фишки «Изумруд»', 'chip_style', 'uncommon', 6200, 0, 5, '🟢', 'emerald_chips', 155, '#0b6d4d', '#ffffff'),
+  it2('chips_gold', 'Золотые фишки', 'chip_style', 'rare', 20000, 0, 12, '🟡', 'gold_chips', 45, '#ffd700', '#8a6d1f'),
+  it2('chips_neon', 'Неоновые фишки', 'chip_style', 'epic', 50000, 0, 20, '🟣', 'neon_chips', 280, '#7c5cff', '#ff5ca8'),
+  it2('chips_diamond', 'Бриллиантовые фишки', 'chip_style', 'legendary', 150000, 0, 40, '💎', 'diamond_chips', 200, '#bfe9ff', '#ffffff'),
+  it2('chips_mythic', 'Фишки «Мифик»', 'chip_style', 'mythic', 0, 230, 72, '🔴', 'mythic_chips', 0, '#ff2e4d', '#ffd700'),
+  it2('title_rookie', 'Титул «Новичок удачи»', 'title', 'common', 1200, 0, 2, '🍀', 'rookie', 130, '#2ee6a8', '#0b3d2e'),
+  it2('title_shark', 'Титул «Акула»', 'title', 'rare', 18000, 0, 11, '🦈', 'shark_title', 200, '#7cd4ff', '#0b2e4d'),
+  it2('title_aristocrat', 'Титул «Аристократ»', 'title', 'epic', 60000, 0, 25, '🎩', 'aristocrat', 45, '#2e240b', '#ffd700'),
+  it2('title_highroller', 'Титул «Хайроллер»', 'title', 'epic', 0, 45, 28, '🎲', 'highroller', 345, '#4a0e18', '#ffd700'),
+  it2('title_king', 'Титул «Король стола»', 'title', 'legendary', 160000, 0, 45, '👑', 'king_title', 45, '#ffd700', '#8a1020'),
+  it2('title_legend', 'Титул «Легенда казино»', 'title', 'mythic', 350000, 0, 90, '🌟', 'legend_title', 50, '#ffe98a', '#ff7a18'),
+  it2('title_ghost', 'Титул «Призрак»', 'title', 'rare', 0, 18, 13, '👻', 'ghost_title', 230, '#e8e6df', '#7c5cff'),
+  it2('anim_confetti', 'Анимация «Конфетти»', 'victory_anim', 'common', 2600, 0, 3, '🎉', 'confetti', 320, '#ff5ca8', '#ffd700'),
+  it2('anim_coins_rain', 'Анимация «Дождь монет»', 'victory_anim', 'uncommon', 7000, 0, 6, '🪙', 'coin_rain', 45, '#ffd700', '#b8860b'),
+  it2('anim_fireworks', 'Анимация «Фейерверк»', 'victory_anim', 'rare', 21000, 0, 13, '🎆', 'fireworks', 265, '#7c5cff', '#ff5ca8'),
+  it2('anim_spotlight', 'Анимация «Прожектор»', 'victory_anim', 'epic', 54000, 0, 23, '🔦', 'spotlight', 50, '#ffe98a', '#14141c'),
+  it2('anim_dragon', 'Анимация «Дракон»', 'victory_anim', 'legendary', 145000, 0, 39, '🐉', 'dragon_anim', 150, '#0b3d2e', '#ffd700'),
+  it2('anim_supernova', 'Анимация «Сверхновая»', 'victory_anim', 'mythic', 0, 210, 66, '💥', 'supernova', 20, '#ff7a18', '#ffffff'),
+  it2('sound_slot_bell', 'Звук «Колокольчик»', 'win_sound', 'uncommon', 4800, 0, 4, '🔔', 'slot_bell', 45, '#ffd700', '#ffffff'),
+  it2('sound_chips_stack', 'Звук «Стопка фишек»', 'win_sound', 'rare', 13500, 0, 9, '🪙', 'chip_stack', 155, '#2ee6a8', '#ffd700'),
+  it2('sound_legend', 'Звук «Легенда»', 'win_sound', 'mythic', 220000, 0, 62, '🎺', 'legend_sound', 45, '#ffd700', '#ff2e4d'),
 ];
 
 export interface AchievementDef { id: string; name: string; desc: string; pearls: number; metric: string; target: number }

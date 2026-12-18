@@ -6,7 +6,7 @@ Telegram Mini App, социальное казино только на вирт�
 Онлайн-мультиплеера нет; в краше «другие игроки» — явно помеченные симулированные боты.
 
 ## Монорепо
-- `server/` — Node.js + TypeScript + Fastify + better-sqlite3 + grammY.
+- `server/` — Node.js + TypeScript + Fastify + node:sqlite (встроенный SQLite Node) + grammY.
 - `client/` — React + TypeScript + Vite + Framer Motion + Telegram WebApp SDK (script + типы-обёртка).
 - Корень — npm workspaces; `npm install && npm run dev` поднимает API (:3001) и клиент (:5173, proxy /api).
 
@@ -20,7 +20,7 @@ Telegram Mini App, социальное казино только на вирт�
 4. Авторизация — серверная проверка подписи Telegram initData (HMAC с ключом WebAppData).
    Вне Telegram при `ALLOW_DEV_AUTH=1` (по умолчанию в dev) — моковый пользователь.
 5. Rate limit на пользователя, валидация ставок/лимитов из `server/src/config.ts`, защита от гонок —
-   синхронные транзакции better-sqlite3 + проверка статуса раунда внутри транзакции.
+   синхронные транзакции node:sqlite (встроенный SQLite Node) + проверка статуса раунда внутри транзакции.
 6. Ответственная игра: плашка 18+, подтверждение возраста, напоминание каждые 45 мин,
    режим паузы 24ч/7д, добровольный дневной лимит проигрыша, без «почти выиграл» и push-спама.
 

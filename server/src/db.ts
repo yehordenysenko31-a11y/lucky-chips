@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CONFIG, levelFromXp } from './config.js';
 import { ITEMS, ACHIEVEMENTS, QUEST_POOL } from './catalog.js';
+import { ACHIEVEMENTS_V2, WEEKLY_QUESTS } from './progression.js';
 import { newServerSeed } from './rng.js';
 
 // Thin wrapper over Node's built-in SQLite (node:sqlite, Node >= 22.5) with
@@ -152,12 +153,32 @@ function migrate(db: DB) {
 
 function seed(db: DB) {
   const cols = db.prepare(`PRAGMA table_info(settings)`).all() as any[];
-  if (!cols.some(c => c.name === 'vip_until')) db.exec('ALTER TABLE settings ADD COLUMN vip_until INTEGER NOT NULL DEFAULT 0');
+  const addCol = (name: string, ddl: string) => { if (!cols.some(c => c.name === name)) db.exec(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
+  addCol('vip_until', 'vip_until INTEGER NOT NULL DEFAULT 0');
+  addCol('ui_volume', 'ui_volume REAL NOT NULL DEFAULT 0.5');
+  addCol('music_enabled', 'music_enabled INTEGER NOT NULL DEFAULT 0');
+  addCol('chat_enabled', 'chat_enabled INTEGER NOT NULL DEFAULT 1');
+  addCol('favorites', "favorites TEXT NOT NULL DEFAULT '[]'");
+  addCol('recent_games', "recent_games TEXT NOT NULL DEFAULT '[]'");
+  addCol('title', "title TEXT NOT NULL DEFAULT ''");
+  addCol('pinned_achievements', "pinned_achievements TEXT NOT NULL DEFAULT '[]'");
+  addCol('outfits', "outfits TEXT NOT NULL DEFAULT '[]'");
+  // 2.0: pause mode removed — unblock everyone who had it on.
+  db.exec('UPDATE settings SET pause_until=0 WHERE pause_until<>0');
+  db.exec(`CREATE TABLE IF NOT EXISTS level_rewards_claimed(
+    user_id INTEGER NOT NULL, level INTEGER NOT NULL, claimed_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, level))`);
+  db.exec(`CREATE TABLE IF NOT EXISTS poker_sessions(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+    buy_in INTEGER NOT NULL, state TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+  const qcols = db.prepare(`PRAGMA table_info(quests)`).all() as any[];
+  if (!qcols.some(c => c.name === 'period')) db.exec("ALTER TABLE quests ADD COLUMN period TEXT NOT NULL DEFAULT 'daily'");
   const insItem = db.prepare(`INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?)`);
   const insAch = db.prepare(`INSERT OR REPLACE INTO achievements VALUES (?,?,?,?,?,?)`);
   db.transaction(() => {
     for (const i of ITEMS) insItem.run(i.id, i.name, i.category, i.rarity, i.priceChips, i.pricePearls, i.levelReq, JSON.stringify(i.visual));
-    for (const a of ACHIEVEMENTS) insAch.run(a.id, a.name, a.desc, a.pearls, a.metric, a.target);
+    for (const a of ACHIEVEMENTS_V2) insAch.run(a.id, a.name, a.desc, a.pearls, a.metric, a.target);
   })();
 }
 
@@ -171,7 +192,7 @@ export function getOrCreateUser(db: DB, telegramId: string, nickname: string): U
       .run(telegramId, nickname.slice(0, 32) || 'Игрок', newServerSeed().slice(0, 16), Date.now());
     const id = Number(info.lastInsertRowid);
     db.prepare('INSERT INTO wallets(user_id,chips,pearls) VALUES (?,?,?)').run(id, 0, 0);
-    db.prepare('INSERT INTO settings(user_id) VALUES (?)').run(id);
+    db.prepare('INSERT INTO settings(user_id, music_volume, music_enabled) VALUES (?,?,0)').run(id, 0.15);
     db.prepare('INSERT INTO daily_bonus(user_id) VALUES (?)').run(id);
     applyTx(db, id, 'chips', CONFIG.startChips, 'start_bonus', null);
     return db.prepare('SELECT * FROM users WHERE id=?').get(id) as UserRow;
@@ -227,28 +248,54 @@ export function ensureDailyQuests(db: DB, userId: number) {
   for (const q of picked) ins.run(userId, q.id, day, q.target);
 }
 
+export function weekKey(d = new Date()): string {
+  const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const dayNum = (date.getUTCDay() + 6) % 7;
+  date.setUTCDate(date.getUTCDate() - dayNum + 3);
+  const firstThursday = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
+  const fday = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - fday + 3);
+  const week = 1 + Math.round((date.getTime() - firstThursday.getTime()) / (7 * 86400000));
+  return `${date.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+export function ensureWeeklyQuests(db: DB, userId: number) {
+  const wk = weekKey();
+  const have = db.prepare('SELECT COUNT(*) c FROM quests WHERE user_id=? AND day=?').get(userId, wk) as { c: number };
+  if (have.c >= 3) return;
+  let h = 0; const str = `${userId}:${wk}`;
+  for (const ch of str) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const pool = [...WEEKLY_QUESTS];
+  const ins = db.prepare("INSERT OR IGNORE INTO quests(user_id,quest_id,day,target,period) VALUES (?,?,?,?,'weekly')");
+  for (let i = 0; i < 3; i++) { h = (h * 1103515245 + 12345) >>> 0; const q = pool.splice(h % pool.length, 1)[0]; ins.run(userId, q.id, wk, q.target); }
+}
 export function questView(db: DB, userId: number) {
   ensureDailyQuests(db, userId);
-  const rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day=?').all(userId, today()) as any[];
+  ensureWeeklyQuests(db, userId);
+  const rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?)').all(userId, today(), weekKey()) as any[];
   return rows.map(r => {
-    const def = QUEST_POOL.find(q => q.id === r.quest_id)!;
-    return { id: r.id, questId: r.quest_id, name: def.name, progress: Math.min(r.progress, r.target), target: r.target, rewardChips: def.rewardChips, rewardPearls: def.rewardPearls, claimed: !!r.claimed, done: r.progress >= r.target };
+    const def = [...QUEST_POOL, ...WEEKLY_QUESTS].find(q => q.id === r.quest_id)!;
+    return { id: r.id, questId: r.quest_id, period: r.period ?? 'daily', name: def.name, progress: Math.min(r.progress, r.target), target: r.target, rewardChips: def.rewardChips, rewardPearls: def.rewardPearls, claimed: !!r.claimed, done: r.progress >= r.target };
   });
 }
 
 function bumpQuests(db: DB, userId: number, game: string, bet: number, payout: number, multiplier: number) {
   ensureDailyQuests(db, userId);
-  const rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day=? AND claimed=0').all(userId, today()) as any[];
+  ensureWeeklyQuests(db, userId);
+  const rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?) AND claimed=0').all(userId, today(), weekKey()) as any[];
   for (const r of rows) {
-    const def = QUEST_POOL.find(q => q.id === r.quest_id)!;
+    const def = [...QUEST_POOL, ...WEEKLY_QUESTS].find(q => q.id === r.quest_id)!;
     let inc = 0;
     if (def.metric === 'rounds') inc = 1;
     else if (def.metric === 'wins') inc = payout > bet ? 1 : 0;
     else if (def.metric === 'wager') inc = bet;
     else if (def.metric === `game:${game}`) inc = 1;
     else if (def.metric === 'mult3') inc = multiplier >= 3 ? 1 : 0;
+    else if (def.metric === 'mult5') inc = multiplier >= 5 ? 1 : 0;
     else if (def.metric === 'distinct_games') {
-      const c = db.prepare(`SELECT COUNT(DISTINCT game) c FROM game_rounds WHERE user_id=? AND date(created_at/1000,'unixepoch')=?`).get(userId, today()) as { c: number };
+      const since = r.period === 'weekly' ? Date.now() - 7 * 86400000 : null;
+      const c = since
+        ? db.prepare(`SELECT COUNT(DISTINCT game) c FROM game_rounds WHERE user_id=? AND created_at>=?`).get(userId, since) as { c: number }
+        : db.prepare(`SELECT COUNT(DISTINCT game) c FROM game_rounds WHERE user_id=? AND date(created_at/1000,'unixepoch')=?`).get(userId, today()) as { c: number };
       db.prepare('UPDATE quests SET progress=? WHERE id=?').run(c.c, r.id);
       continue;
     }
@@ -263,25 +310,50 @@ export function userStats(db: DB, userId: number) {
   const items = db.prepare('SELECT COUNT(*) c FROM inventory WHERE user_id=?').get(userId) as { c: number };
   const bonus = db.prepare('SELECT streak FROM daily_bonus WHERE user_id=?').get(userId) as { streak: number };
   const user = db.prepare('SELECT xp, max_multiplier FROM users WHERE id=?').get(userId) as any;
+  const perGameRows = db.prepare(`SELECT game, COUNT(*) rounds, SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) wins,
+    COALESCE(SUM(bet),0) wagered, COALESCE(SUM(payout),0) returned
+    FROM game_rounds WHERE user_id=? AND status='finished' GROUP BY game`).all(userId) as any[];
+  const perGame: Record<string, any> = {};
+  for (const r of perGameRows) perGame[r.game] = { rounds: r.rounds, wins: r.wins ?? 0, wagered: r.wagered, returned: r.returned };
   return {
     rounds: s.rounds, wagered: s.wagered, returned: s.returned, wins: s.wins ?? 0,
+    losses: Math.max(0, s.rounds - (s.wins ?? 0)),
+    winRate: s.rounds > 0 ? Math.round(((s.wins ?? 0) / s.rounds) * 1000) / 10 : 0,
     biggestWin: s.biggest_win, items: items.c, streak: bonus.streak,
-    level: levelFromXp(user.xp), maxMultiplier: user.max_multiplier,
+    level: levelFromXp(user.xp), maxMultiplier: user.max_multiplier, perGame,
   };
 }
 
-function checkAchievements(db: DB, userId: number): string[] {
+export function achievementMetrics(db: DB, userId: number): Record<string, number> {
   const stats = userStats(db, userId) as any;
-  const metricValue: Record<string, number> = {
-    rounds: stats.rounds, wins: stats.wins, max_multiplier: stats.maxMultiplier,
-    level: stats.level, items: stats.items, streak: stats.streak,
+  const q = (sql: string, ...args: any[]) => (db.prepare(sql).get(userId, ...args) as any)?.c ?? 0;
+  const per = (g: string) => stats.perGame[g]?.rounds ?? 0;
+  const perWins = (g: string) => stats.perGame[g]?.wins ?? 0;
+  return {
+    rounds: stats.rounds, wins: stats.wins, wagered: stats.wagered,
+    max_multiplier: stats.maxMultiplier, level: stats.level, items: stats.items,
+    bonus_streak: stats.streak, streak: stats.streak,
+    distinct_games: Object.keys(stats.perGame).length,
+    big_win: stats.biggestWin,
+    shop_spent: q(`SELECT COALESCE(-SUM(amount),0) c FROM transactions WHERE user_id=? AND type='shop' AND currency='chips'`),
+    quests_done: q(`SELECT COUNT(*) c FROM quests WHERE user_id=? AND claimed=1`),
+    poker_hands: per('poker'),
+    crash_cashouts: q(`SELECT COUNT(*) c FROM game_rounds WHERE user_id=? AND game='crash' AND status='finished' AND payout>0`),
+    mines_cleared: q(`SELECT COUNT(*) c FROM game_rounds WHERE user_id=? AND game='mines' AND status='finished' AND payout>bet`),
+    roulette_wins: perWins('roulette'),
+    slots_spins: per('slots'),
+    blackjack_wins: perWins('blackjack'),
   };
+}
+function checkAchievements(db: DB, userId: number): string[] {
+  const metricValue = achievementMetrics(db, userId);
   const unlocked: string[] = [];
-  for (const a of ACHIEVEMENTS) {
+  for (const a of ACHIEVEMENTS_V2) {
     if ((metricValue[a.metric] ?? 0) >= a.target) {
       const info = db.prepare('INSERT OR IGNORE INTO user_achievements VALUES (?,?,?)').run(userId, a.id, Date.now());
       if (info.changes > 0) {
         if (a.pearls > 0) applyTx(db, userId, 'pearls', a.pearls, 'achievement', a.id);
+        if (a.chips) applyTx(db, userId, 'chips', a.chips, 'achievement', a.id);
         unlocked.push(a.id);
       }
     }
@@ -302,9 +374,7 @@ export function finishRound(db: DB, roundId: number, payout: number, state: unkn
   const oldLevel = levelFromXp(before.xp);
   db.prepare('UPDATE users SET xp=xp+?, max_multiplier=MAX(max_multiplier,?) WHERE id=?').run(xpGain, multiplier, round.user_id);
   const newLevel = levelFromXp(before.xp + xpGain);
-  let levelUpPearls = 0;
-  for (let l = oldLevel + 1; l <= newLevel; l++) levelUpPearls += CONFIG.xp.pearlsPerLevel(l);
-  if (levelUpPearls > 0) applyTx(db, round.user_id, 'pearls', levelUpPearls, 'level_up', `level:${newLevel}`);
+  const levelUpPearls = 0; // 2.0: level rewards are claimed on the Path page
   bumpQuests(db, round.user_id, round.game, round.bet, payout, multiplier);
   const achievements = checkAchievements(db, round.user_id);
   return { xpGain, level: newLevel, leveledUp: newLevel > oldLevel, levelUpPearls, achievements, multiplier };
@@ -323,3 +393,20 @@ export function updateRoundState(db: DB, roundId: number, state: unknown, bet?: 
 }
 
 export { checkAchievements };
+
+/** Record a round whose money already moved outside the ledger (poker stack):
+ *  stats/XP/quests/achievements like finishRound, but no payout transaction. */
+export function recordExternalRound(db: DB, userId: number, game: string, bet: number, payout: number, state: unknown) {
+  const roundId = createRound(db, userId, game, bet, state);
+  const multiplier = bet > 0 ? payout / bet : 0;
+  db.prepare(`UPDATE game_rounds SET status='finished', payout=?, multiplier=?, finished_at=? WHERE id=?`)
+    .run(payout, multiplier, Date.now(), roundId);
+  const xpGain = CONFIG.xp.perRoundBase + Math.min(CONFIG.xp.perRoundBetCap, Math.floor(Math.sqrt(bet)));
+  const before = db.prepare('SELECT xp FROM users WHERE id=?').get(userId) as { xp: number };
+  const oldLevel = levelFromXp(before.xp);
+  db.prepare('UPDATE users SET xp=xp+?, max_multiplier=MAX(max_multiplier,?) WHERE id=?').run(xpGain, multiplier, userId);
+  const newLevel = levelFromXp(before.xp + xpGain);
+  bumpQuests(db, userId, game, bet, payout, multiplier);
+  const achievements = checkAchievements(db, userId);
+  return { xpGain, level: newLevel, leveledUp: newLevel > oldLevel, achievements, multiplier };
+}

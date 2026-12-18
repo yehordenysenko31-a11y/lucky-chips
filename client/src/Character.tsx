@@ -1,7 +1,7 @@
 export interface Item {
   id: string; name: string; category: string; rarity: string;
   priceChips: number; pricePearls: number; levelReq: number;
-  visual: { icon: string; c1: string; c2: string };
+  visual: { icon: string; c1: string; c2: string; variant?: string; hue?: number };
 }
 
 /** Semi-realistic stylish SVG silhouette with equip slots. */
@@ -10,7 +10,8 @@ export default function Character({ equipped, items, size = 190 }: { equipped: R
   const get = (slot: string) => (equipped[slot] ? byId.get(equipped[slot]) : undefined);
   const clothing = get('clothing'), glasses = get('glasses'), hat = get('hat'),
     jewelry = get('jewelry'), accessory = get('accessory'), bg = get('background'),
-    frame = get('frame'), avatar = get('avatar'), emoji = get('emoji');
+    frame = get('frame'), avatar = get('avatar'), emoji = get('emoji'),
+    mask = get('mask'), watch = get('watch');
   const suit = clothing?.visual.c1 ?? '#23232e';
   const accent = clothing?.visual.c2 ?? '#d4af37';
   const bg1 = bg?.visual.c1 ?? '#14141c';
@@ -111,6 +112,22 @@ export default function Character({ equipped, items, size = 190 }: { equipped: R
         ) : (
           <g fill={accessory.visual.c1}><ellipse cx="46" cy="182" rx="11" ry="15" /><ellipse cx="154" cy="182" rx="11" ry="15" /></g>
         ))}
+        {mask && (
+          <g>
+            <path d="M72 68 Q100 52 128 68 Q126 86 112 84 Q104 76 100 76 Q96 76 88 84 Q74 86 72 68Z"
+              fill={mask.visual.c1} stroke={mask.visual.c2} strokeWidth="2" />
+            <ellipse cx="89" cy="71" rx="6" ry="3.4" fill="#0a0a10" />
+            <ellipse cx="111" cy="71" rx="6" ry="3.4" fill="#0a0a10" />
+            <circle cx="100" cy="60" r="3" fill={mask.visual.c2} />
+          </g>
+        )}
+        {watch && (
+          <g>
+            <rect x="138" y="164" width="18" height="26" rx="5" fill={watch.visual.c2} stroke={watch.visual.c1} strokeWidth="2" />
+            <circle cx="147" cy="177" r="7.5" fill="#f6efdd" stroke={watch.visual.c1} />
+            <path d="M147 177 L147 171 M147 177 L151 179" stroke="#222" strokeWidth="1.6" strokeLinecap="round" />
+          </g>
+        )}
       </svg>
       {emoji && <div className="character-emoji">{emoji.visual.icon}</div>}
     </div>

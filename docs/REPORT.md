@@ -5,7 +5,7 @@
 
 ## Что сделано
 
-Монорепо (npm workspaces): `server/` — Node.js + TypeScript + Fastify + better-sqlite3 + grammY,
+Монорепо (npm workspaces): `server/` — Node.js + TypeScript + Fastify + node:sqlite (встроенный SQLite Node) + grammY,
 `client/` — React + TypeScript + Vite + Framer Motion + Telegram WebApp SDK.
 Запуск одной командой без Docker: `npm install && npm run dev`.
 

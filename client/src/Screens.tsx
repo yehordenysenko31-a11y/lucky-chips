@@ -1,168 +1,428 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import { api, fmt } from './api';
-import { audio } from './audio';
+import { audio, MUSIC_TRACKS } from './audio';
 import { haptic } from './telegram';
 import Character, { type Item } from './Character';
 import type { Ctx } from './Games';
 
-const CATEGORIES: [string, string][] = [
-  ['all', 'Всё'], ['clothing', '👔 Одежда'], ['glasses', '🕶 Очки'], ['hat', '🎩 Шляпы'],
-  ['jewelry', '💎 Украшения'], ['accessory', '🧤 Аксессуары'], ['emoji', '😀 Реакции'],
-  ['avatar', '✨ Аватарки'], ['background', '🖼 Фоны и столы'], ['frame', '🖼 Рамки'], ['win_sound', '🔊 Звуки'],
+export const CATEGORIES: [string, string][] = [
+  ['all', 'Всё'], ['clothing', '👔 Костюмы'], ['glasses', '🕶 Очки'], ['hat', '🎩 Шляпы'],
+  ['mask', '🎭 Маски'], ['jewelry', '💎 Цепочки'], ['watch', '⌚ Часы'], ['accessory', '🧤 Аксессуары'],
+  ['emoji', '😀 Реакции'], ['avatar', '✨ Аватары'], ['background', '🖼 Фоны и столы'], ['frame', '🖼 Рамки'],
+  ['card_back', '🂠 Рубашки карт'], ['chip_style', '🪙 Стили фишек'], ['victory_anim', '🎉 Победы'],
+  ['win_sound', '🔊 Звуки'], ['title', '👑 Титулы'],
 ];
-const RARITY: Record<string, string> = { common: 'Обычный', rare: 'Редкий', epic: 'Эпический', legendary: 'Легендарный' };
+export const RARITY: Record<string, string> = {
+  common: 'Обычный', uncommon: 'Необычный', rare: 'Редкий',
+  epic: 'Эпический', legendary: 'Легендарный', mythic: 'Мифический',
+};
+const RARITY_ORDER: Record<string, number> = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4, mythic: 5 };
+export const CATEGORY_NAMES: Record<string, string> = Object.fromEntries(CATEGORIES);
+
+export function ItemPreview({ item, size = 64 }: { item: Item; size?: number }) {
+  const v = item.visual;
+  const hue = v.hue ?? 45;
+  return (
+    <svg viewBox="0 0 100 100" width={size} height={size} role="img" aria-label={item.name}>
+      <defs>
+        <radialGradient id={`ip-${item.id}`} cx="42%" cy="34%" r="80%">
+          <stop offset="0%" stopColor={v.c2} stopOpacity="0.55" />
+          <stop offset="60%" stopColor={v.c1} />
+          <stop offset="100%" stopColor="#0a0a10" />
+        </radialGradient>
+      </defs>
+      <rect width="100" height="100" rx="16" fill={`url(#ip-${item.id})`} />
+      <circle cx="50" cy="46" r="27" fill="none" stroke={`hsl(${hue} 85% 68%)`} strokeOpacity="0.5" strokeWidth="1.6" />
+      <text x="50" y="60" textAnchor="middle" fontSize="34">{v.icon.length <= 2 ? v.icon : '✦'}</text>
+      {v.icon.length > 2 && (
+        <text x="50" y="88" textAnchor="middle" fontSize="10.5" fill="#f4ecd9" fontWeight="700">
+          {v.icon.slice(0, 12)}
+        </text>
+      )}
+    </svg>
+  );
+}
 
 export function Shop({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   const [cat, setCat] = useState('all');
   const [preview, setPreview] = useState<Item | null>(null);
   const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('available');
+  const [filter, setFilter] = useState('all');
+  const [rarityFilter, setRarityFilter] = useState('all');
+  const [priceMax, setPriceMax] = useState(0);
   const me = ctx.me;
   const equippedPreview = preview ? { ...me.equipped, [preview.category]: preview.id } : me.equipped;
-  const shown = items.filter(i => cat === 'all' || i.category === cat);
+  const owned = new Set<string>(me.inventory);
+  const level = me.user.level;
+
+  const priceOf = (i: Item) => i.priceChips > 0 ? i.priceChips : i.pricePearls * 800;
+  const visible = useMemo(() => {
+    let list = items.filter(i =>
+      (cat === 'all' || i.category === cat) &&
+      (rarityFilter === 'all' || i.rarity === rarityFilter) &&
+      i.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+      (filter === 'all' ||
+        (filter === 'chips' && i.priceChips > 0) ||
+        (filter === 'pearls' && i.pricePearls > 0) ||
+        (filter === 'owned' && owned.has(i.id)) ||
+        (filter === 'notowned' && !owned.has(i.id)) ||
+        (filter === 'available' && !owned.has(i.id) && level >= i.levelReq &&
+          (i.priceChips === 0 || me.wallet.chips >= i.priceChips) &&
+          (i.pricePearls === 0 || me.wallet.pearls >= i.pricePearls))) &&
+      (priceMax === 0 || priceOf(i) <= priceMax));
+    const by: Record<string, (a: Item, b: Item) => number> = {
+      cheap: (a, b) => priceOf(a) - priceOf(b),
+      expensive: (a, b) => priceOf(b) - priceOf(a),
+      rarity: (a, b) => RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity],
+      level: (a, b) => a.levelReq - b.levelReq,
+      new: (a, b) => items.indexOf(b) - items.indexOf(a),
+      name: (a, b) => a.name.localeCompare(b.name, 'ru'),
+      available: (a, b) => {
+        const score = (i: Item) => owned.has(i.id) ? 2 : level < i.levelReq ? 1 : 0;
+        return score(a) - score(b) || priceOf(a) - priceOf(b);
+      },
+    };
+    return [...list].sort(by[sort] ?? by.available);
+  }, [items, cat, search, sort, filter, rarityFilter, priceMax, me]);
 
   const buy = async (item: Item) => {
     setBusy(true);
     try {
       await api.post('/api/shop/buy', { itemId: item.id });
-      audio.chip(); haptic('success'); ctx.toast(`Куплено: ${item.name}`);
+      audio.purchase(); haptic('success');
       await api.post('/api/shop/equip', { itemId: item.id }).catch(() => {});
+      ctx.toast(`Куплено: ${item.name}`);
       await ctx.refresh();
-    } catch (e: any) { ctx.toast(e.message); haptic('error'); }
-    setBusy(false);
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
   };
-  const toggleEquip = async (item: Item) => {
+  const equip = async (item: Item) => {
     const isOn = me.equipped[item.category] === item.id;
     try {
       await api.post('/api/shop/equip', isOn ? { slot: item.category } : { itemId: item.id });
-      if (item.category === 'win_sound' && !isOn) { audio.winSound = item.visual.icon; audio.win(true); }
+      audio.click(); haptic('light');
       await ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
   };
 
   return (
     <div>
-      <h1>🛍 Магазин</h1>
-      <div className="muted">Прямая покупка по видимой цене. Никаких лутбоксов и случайности.</div>
-      <div className="card" style={{ marginTop: 12, textAlign: 'center' }}>
-        <Character equipped={equippedPreview} items={items} />
-        <div style={{ fontWeight: 800, marginTop: 10 }}>{me.user.nickname} · уровень {me.user.level}</div>
-        {preview && <div className="muted">Предпросмотр: {preview.name} <button style={{ color: '#ffd700', fontWeight: 700 }} onClick={() => setPreview(null)}>сбросить</button></div>}
+      <h1>Магазин</h1>
+      <div className="muted">{items.length} предметов · прямая покупка по видимой цене, без лутбоксов</div>
+      <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 12 }}>
+        <Character equipped={equippedPreview} items={items} size={118} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {preview ? (
+            <>
+              <div style={{ fontWeight: 900 }}>{preview.name}</div>
+              <div className={`rarity-${preview.rarity}`} style={{ fontWeight: 800 }}>{RARITY[preview.rarity]}</div>
+              <div className="muted">{CATEGORY_NAMES[preview.category] ?? preview.category} · нужен уровень {preview.levelReq}</div>
+              <div style={{ fontWeight: 800, margin: '4px 0' }}>
+                {preview.priceChips > 0 ? `🪙 ${fmt(preview.priceChips)}` : `💎 ${fmt(preview.pricePearls)}`}
+              </div>
+              {owned.has(preview.id)
+                ? <button className="btn btn-emerald" disabled={busy} onClick={() => equip(preview)}>
+                    {me.equipped[preview.category] === preview.id ? 'Снять' : 'Надеть'}
+                  </button>
+                : <button className="btn btn-gold" disabled={busy || level < preview.levelReq} onClick={() => buy(preview)}>
+                    {level < preview.levelReq ? `Нужен уровень ${preview.levelReq}` : 'Купить и надеть'}
+                  </button>}
+            </>
+          ) : (
+            <div className="muted">Нажмите на предмет, чтобы примерить его на персонажа перед покупкой.</div>
+          )}
+        </div>
       </div>
-      <div className="card" style={{ marginTop: 12, borderColor: 'rgba(212,175,55,.55)' }}>
-        <div style={{ fontWeight: 900 }}>👑 VIP-столы на {ctx.config.vipPass.days} дней</div>
-        <div className="muted">Повышенный лимит ставок до 25 000 фишек.
-          {me.settings.vipUntil > Date.now() ? ` Активен до ${new Date(me.settings.vipUntil).toLocaleDateString('ru-RU')}.` : ''}</div>
-        <button className="btn btn-gold" style={{ marginTop: 10 }} disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try { await api.post('/api/vip/buy', {}); audio.win(true); haptic('success'); ctx.toast('VIP-столы открыты!'); await ctx.refresh(); }
-            catch (e: any) { ctx.toast(e.message); }
-            setBusy(false);
-          }}>Купить за 🪙 {fmt(ctx.config.vipPass.costChips)}</button>
+
+      <div className="shop-toolbar">
+        <input placeholder="🔎 Поиск по названию" value={search} onChange={e => setSearch(e.target.value)} />
+        <select value={sort} onChange={e => setSort(e.target.value)} aria-label="Сортировка">
+          <option value="available">Сначала доступные</option>
+          <option value="cheap">Сначала дешёвые</option>
+          <option value="expensive">Сначала дорогие</option>
+          <option value="rarity">По редкости</option>
+          <option value="level">По уровню</option>
+          <option value="new">Сначала новые</option>
+          <option value="name">По названию</option>
+        </select>
       </div>
       <div className="cat-row">
-        {CATEGORIES.map(([k, label]) => (
-          <button key={k} className={`cat-chip ${cat === k ? 'active' : ''}`} onClick={() => setCat(k)}>{label}</button>
+        {CATEGORIES.map(([id, name]) => (
+          <button key={id} className={`cat-chip ${cat === id ? 'active' : ''}`} onClick={() => setCat(id)}>{name}</button>
         ))}
       </div>
+      <div className="cat-row">
+        {[['all', 'Все'], ['chips', 'За фишки'], ['pearls', 'За жемчужины'], ['available', 'Доступные'],
+          ['owned', 'Приобретённые'], ['notowned', 'Неприобретённые']].map(([id, name]) => (
+          <button key={id} className={`cat-chip ${filter === id ? 'active' : ''}`} onClick={() => setFilter(id)}>{name}</button>
+        ))}
+      </div>
+      <div className="cat-row">
+        <button className={`cat-chip ${rarityFilter === 'all' ? 'active' : ''}`} onClick={() => setRarityFilter('all')}>Любая редкость</button>
+        {Object.entries(RARITY).map(([id, name]) => (
+          <button key={id} className={`cat-chip ${rarityFilter === id ? 'active' : ''}`} onClick={() => setRarityFilter(id)}>{name}</button>
+        ))}
+        {[0, 5000, 25000, 100000].map(v => (
+          <button key={v} className={`cat-chip ${priceMax === v ? 'active' : ''}`} onClick={() => setPriceMax(v)}>
+            {v === 0 ? 'Любая цена' : `До ${fmt(v)}`}
+          </button>
+        ))}
+      </div>
+
+      <div className="muted" style={{ marginTop: 8 }}>Показано: {visible.length}</div>
       <div className="shop-grid">
-        {shown.map(item => {
-          const owned = me.inventory.includes(item.id);
-          const equipped = me.equipped[item.category] === item.id;
-          const locked = me.user.level < item.levelReq;
+        {visible.map(item => {
+          const isOwned = owned.has(item.id);
+          const isOn = me.equipped[item.category] === item.id;
           return (
-            <div key={item.id} className={`shop-item ${preview?.id === item.id ? 'selected' : ''} glow-${item.rarity}`}
-              onClick={() => { setPreview(item); audio.click(); }}>
-              <div className="preview" style={{ background: `linear-gradient(145deg, ${item.visual.c1}33, ${item.visual.c2}22)`, border: `1px solid ${item.visual.c1}66` }}>
-                {item.category === 'emoji' ? item.visual.icon :
-                  { clothing: '👔', glasses: '🕶️', hat: '🎩', jewelry: '💎', accessory: '🧤', avatar: '✨', background: '🖼️', frame: '🔲', win_sound: '🔊' }[item.category] ?? '🎁'}
+            <button key={item.id}
+              className={`shop-item ${preview?.id === item.id ? 'selected' : ''} glow-${item.rarity}`}
+              onClick={() => { audio.click(); setPreview(item); }}>
+              <div className={`preview ${item.rarity === 'mythic' ? 'mythic-shine' : ''}`}>
+                <ItemPreview item={item} size={78} />
               </div>
               <div style={{ fontWeight: 800, fontSize: 14 }}>{item.name}</div>
-              <div className={`rarity-${item.rarity}`} style={{ fontSize: 12, fontWeight: 700 }}>{RARITY[item.rarity]}</div>
-              <div className="muted">{locked ? `🔒 Уровень ${item.levelReq}` : item.pricePearls ? `💎 ${item.pricePearls}` : `🪙 ${fmt(item.priceChips)}`}</div>
-              {owned ? (
-                <button className={`btn ${equipped ? 'btn-emerald' : 'btn-ghost'}`} style={{ padding: 9, marginTop: 8 }}
-                  onClick={e => { e.stopPropagation(); toggleEquip(item); }}>{equipped ? 'Надето ✓' : 'Надеть'}</button>
-              ) : (
-                <button className="btn btn-gold" style={{ padding: 9, marginTop: 8 }} disabled={busy || locked}
-                  onClick={e => { e.stopPropagation(); buy(item); }}>Купить</button>
-              )}
+              <div className={`rarity-${item.rarity}`} style={{ fontSize: 12.5, fontWeight: 800 }}>{RARITY[item.rarity]}</div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                {CATEGORY_NAMES[item.category] ?? item.category} · ур. {item.levelReq}
+              </div>
+              <div style={{ fontWeight: 900, marginTop: 4 }}>
+                {isOwned ? (isOn ? '✓ Надето' : '✓ У вас есть')
+                  : item.priceChips > 0 ? `🪙 ${fmt(item.priceChips)}` : `💎 ${fmt(item.pricePearls)}`}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      {visible.length === 0 && <div className="card" style={{ marginTop: 12, textAlign: 'center' }}>Ничего не нашлось. Попробуйте изменить фильтры.</div>}
+
+      <div className="card" style={{ marginTop: 16 }}>
+        <h3 style={{ marginTop: 0 }}>👑 VIP-стол</h3>
+        <div className="muted">
+          Лимит ставки 25 000 на 7 дней за {fmt(ctx.config.vipPass.costChips)} фишек.
+          {me.settings.vipUntil > Date.now() && ` Активен до ${new Date(me.settings.vipUntil).toLocaleDateString('ru-RU')}.`}
+          {' '}С 5 уровня лимит открыт и без пропуска.
+        </div>
+        <button className="btn btn-gold" style={{ marginTop: 10 }} disabled={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            await api.post('/api/vip/buy');
+            audio.purchase(); ctx.toast('VIP-стол активирован на 7 дней');
+            await ctx.refresh();
+          } catch (e: any) { ctx.toast(e.message); }
+          finally { setBusy(false); }
+        }}>Купить VIP на 7 дней</button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Quests ----------------
+export function Quests({ ctx }: { ctx: Ctx }) {
+  const [busy, setBusy] = useState(false);
+  const me = ctx.me;
+  const daily = me.quests.filter((q: any) => q.period !== 'weekly');
+  const weekly = me.quests.filter((q: any) => q.period === 'weekly');
+  const claimBonus = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post('/api/daily-bonus/claim');
+      audio.win(false); haptic('success');
+      ctx.toast(`Бонус дня ${r.streak}: +${fmt(r.reward)} фишек${r.pearls ? ` и +${r.pearls} 💎` : ''}`);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+  const claimQuest = async (q: any) => {
+    setBusy(true);
+    try {
+      await api.post('/api/quests/claim', { questId: q.id });
+      audio.purchase(); haptic('success');
+      ctx.toast('Награда за квест получена');
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+  const questRow = (q: any) => (
+    <div className="quest-row" key={q.id}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontWeight: 700 }}>{q.name}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 }}>
+          <div className="progress"><div style={{ width: `${Math.min(100, q.progress / q.target * 100)}%` }} /></div>
+          <span className="muted">{fmt(q.progress)}/{fmt(q.target)}</span>
+        </div>
+        <div className="muted">Награда: 🪙 {fmt(q.rewardChips)}{q.rewardPearls ? ` · 💎 ${q.rewardPearls}` : ''}</div>
+      </div>
+      <button className="btn btn-gold" style={{ width: 104, padding: 10 }} disabled={busy || !q.done || q.claimed}
+        onClick={() => claimQuest(q)}>
+        {q.claimed ? 'Получено' : q.done ? 'Забрать' : 'В процессе'}
+      </button>
+    </div>
+  );
+  return (
+    <div>
+      <h1>Квесты и бонусы</h1>
+      <div className="card" style={{ borderColor: 'rgba(212,175,55,.55)' }}>
+        <div style={{ fontSize: 34 }}>🎁</div>
+        <h2 style={{ margin: '4px 0' }}>Ежедневный бонус</h2>
+        <div className="muted">
+          Серия: {me.dailyBonus.streak} дн. · завтра больше: 1 000 → 5 000 фишек за 7 дней, в 7-й день ещё +5 💎.
+        </div>
+        <div style={{ display: 'flex', gap: 5, margin: '10px 0' }}>
+          {ctx.config.dailyBonus.map((v: number, i: number) => (
+            <div key={i} style={{
+              flex: 1, textAlign: 'center', padding: '7px 0', borderRadius: 10, fontSize: 11.5, fontWeight: 800,
+              background: i < me.dailyBonus.streak ? 'rgba(46,230,168,.25)' : 'rgba(255,255,255,.06)',
+              border: '1px solid rgba(212,175,55,.3)',
+            }}>{fmt(v)}</div>
+          ))}
+        </div>
+        <button className="btn btn-gold" disabled={busy || !me.dailyBonus.canClaim} onClick={claimBonus}>
+          {me.dailyBonus.canClaim ? `Забрать +${fmt(me.dailyBonus.nextReward)} фишек` : 'Сегодня уже получен — приходите завтра'}
+        </button>
+        {me.rescue.available && (
+          <button className="btn btn-emerald" style={{ marginTop: 10 }} disabled={busy} onClick={async () => {
+            try {
+              const r = await api.post('/api/rescue');
+              ctx.toast(`Помощь казино: +${fmt(r.amount)} фишек`);
+              await ctx.refresh();
+            } catch (e: any) { ctx.toast(e.message); }
+          }}>Помощь казино +{fmt(me.rescue.amount)} фишек</button>
+        )}
+      </div>
+      <div className="section-title">Ежедневные задания</div>
+      <div className="card">{daily.map(questRow)}</div>
+      <div className="section-title">Еженедельные задания</div>
+      <div className="card">{weekly.length ? weekly.map(questRow) : <div className="muted">Новые задания появятся в понедельник.</div>}</div>
+    </div>
+  );
+}
+
+// ---------------- Path of the player ----------------
+export function Path({ ctx, items }: { ctx: Ctx; items: Item[] }) {
+  const [busy, setBusy] = useState(false);
+  const [celebration, setCelebration] = useState<any>(null);
+  const me = ctx.me;
+  const rewards = me.levelRewards as any[];
+  const available = rewards.filter(r => r.available);
+  const itemName = (id?: string) => items.find(i => i.id === id)?.name;
+  const describe = (r: any) => [
+    r.chips ? `🪙 ${fmt(r.chips)}` : '',
+    r.pearls ? `💎 ${r.pearls}` : '',
+    r.itemId ? `🎁 ${itemName(r.itemId) ?? r.itemId}` : '',
+    r.title ? `👑 Титул «${r.title}»` : '',
+  ].filter(Boolean).join(' · ');
+
+  const claim = async (level: number) => {
+    setBusy(true);
+    try {
+      const r = await api.post('/api/levels/claim', { level });
+      audio.levelUp(); haptic('success');
+      setCelebration(r.reward);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+  const claimAll = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post('/api/levels/claim-all');
+      audio.levelUp(); haptic('success');
+      ctx.toast(`Получено наград: ${r.claimed.length}`);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const xpPct = Math.min(100, (me.user.xp - me.user.xpForLevel) / Math.max(1, me.user.xpForNext - me.user.xpForLevel) * 100);
+  return (
+    <div>
+      <h1>Путь игрока</h1>
+      <div className="card" style={{ textAlign: 'center' }}>
+        <div style={{ fontSize: 40, fontWeight: 900, color: 'var(--gold2)' }}>Уровень {me.user.level}</div>
+        <div className="levelbar" style={{ height: 12 }}>
+          <motion.div animate={{ width: `${xpPct}%` }} transition={{ duration: 0.7 }} style={{ height: '100%' }} />
+        </div>
+        <div className="muted" style={{ marginTop: 6 }}>
+          {fmt(me.user.xp)} XP · до уровня {me.user.level + 1}: {fmt(Math.max(0, me.user.xpForNext - me.user.xp))} XP
+        </div>
+        {available.length > 0 && (
+          <button className="btn btn-gold" style={{ marginTop: 12 }} disabled={busy} onClick={claimAll}>
+            Забрать все награды ({available.length})
+          </button>
+        )}
+      </div>
+      <div style={{ marginTop: 18 }}>
+        {rewards.map(r => {
+          const done = r.claimed;
+          const current = me.user.level === r.level;
+          const locked = me.user.level < r.level;
+          return (
+            <div className="path-row" key={r.level}>
+              <div className="path-rail">
+                <div className={`path-dot ${done ? 'done' : current ? 'current' : ''}`}>
+                  {done ? '✓' : r.level}
+                </div>
+                <div className="path-line" />
+              </div>
+              <div className="card path-card" style={{
+                opacity: locked ? 0.55 : 1,
+                borderColor: r.available ? 'rgba(255,215,106,.75)' : undefined,
+                boxShadow: r.available ? '0 0 22px rgba(212,175,55,.35)' : undefined,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 900 }}>Уровень {r.level}</div>
+                    <div className="muted">{describe(r)}</div>
+                  </div>
+                  {r.itemId && items.find(i => i.id === r.itemId) && (
+                    <ItemPreview item={items.find(i => i.id === r.itemId)!} size={46} />
+                  )}
+                  {r.available
+                    ? <button className="btn btn-gold" style={{ width: 104, padding: 10 }} disabled={busy} onClick={() => claim(r.level)}>Забрать</button>
+                    : <span className="muted" style={{ fontWeight: 800 }}>{done ? 'Получено' : '🔒'}</span>}
+                </div>
+              </div>
             </div>
           );
         })}
       </div>
+      <AnimatePresence>
+        {celebration && (
+          <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div className="modal" initial={{ scale: 0.8, y: 30 }} animate={{ scale: 1, y: 0 }}>
+              <div style={{ fontSize: 56 }}>⭐</div>
+              <h1>Уровень {celebration.level}</h1>
+              <p style={{ fontWeight: 800 }}>{describe(celebration)}</p>
+              <button className="btn btn-gold" onClick={() => setCelebration(null)}>Отлично!</button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
-export function Quests({ ctx }: { ctx: Ctx }) {
-  const me = ctx.me;
-  const [busy, setBusy] = useState(false);
-  const act = async (fn: () => Promise<any>, ok: string) => {
-    setBusy(true);
-    try { const r = await fn(); audio.win(false); haptic('success'); ctx.toast(ok.replace('{n}', fmt(r.reward ?? r.amount ?? r.rewardChips ?? 0))); await ctx.refresh(); }
-    catch (e: any) { ctx.toast(e.message); haptic('error'); }
-    setBusy(false);
-  };
-  return (
-    <div>
-      <h1>🎯 Квесты и бонусы</h1>
-      <div className="card" style={{ marginTop: 12 }}>
-        <h2 style={{ marginTop: 0 }}>🎁 Ежедневный бонус</h2>
-        <div style={{ display: 'flex', gap: 6, margin: '10px 0' }}>
-          {ctx.config.dailyBonus.map((v: number, i: number) => (
-            <div key={i} style={{
-              flex: 1, textAlign: 'center', padding: '9px 0', borderRadius: 12, fontSize: 12, fontWeight: 800,
-              background: me.dailyBonus.streak > i ? 'rgba(46,230,168,.25)' : 'rgba(255,255,255,.05)',
-              border: `1px solid ${me.dailyBonus.streak === i && me.dailyBonus.canClaim ? '#ffd700' : 'rgba(255,255,255,.09)'}`,
-            }}>{fmt(v)}<div className="muted" style={{ fontSize: 10 }}>день {i + 1}</div></div>
-          ))}
-        </div>
-        <div className="muted">Серия: {me.dailyBonus.streak} дн. · день 7 даёт ещё +5 💎</div>
-        <button className="btn btn-gold" style={{ marginTop: 10 }} disabled={busy || !me.dailyBonus.canClaim}
-          onClick={() => act(() => api.post('/api/daily-bonus/claim'), 'Бонус +{n} фишек!')}>
-          {me.dailyBonus.canClaim ? `Забрать ${fmt(me.dailyBonus.nextReward)} фишек` : 'Сегодня уже получено'}
-        </button>
-        {me.rescue.available && (
-          <button className="btn btn-emerald" style={{ marginTop: 10 }} disabled={busy}
-            onClick={() => act(() => api.post('/api/rescue'), 'Помощь казино +{n} фишек')}>
-            🆘 Помощь казино: +{fmt(me.rescue.amount)} фишек
-          </button>
-        )}
-      </div>
-      <div className="card" style={{ marginTop: 12 }}>
-        <h2 style={{ marginTop: 0 }}>Ежедневные квесты</h2>
-        {me.quests.map((q: any) => (
-          <div className="quest-row" key={q.id}>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 700 }}>{q.name}</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                <div className="progress"><div style={{ width: `${Math.min(100, q.progress / q.target * 100)}%` }} /></div>
-                <span className="muted">{fmt(q.progress)}/{fmt(q.target)}</span>
-              </div>
-              <div className="muted">Награда: 🪙 {fmt(q.rewardChips)}{q.rewardPearls ? ` · 💎 ${q.rewardPearls}` : ''}</div>
-            </div>
-            <button className="btn btn-gold" style={{ width: 'auto', padding: '10px 16px' }} disabled={busy || !q.done || q.claimed}
-              onClick={() => act(() => api.post('/api/quests/claim', { questId: q.id }), 'Квест выполнен: +{n} фишек')}>
-              {q.claimed ? '✓' : 'Забрать'}
-            </button>
-          </div>
-        ))}
-        <div className="muted" style={{ marginTop: 8 }}>XP начисляется за сыгранные раунды, а не за выигрыш. Уровни дают 💎 жемчужины и открывают предметы и VIP-столы.</div>
-      </div>
-    </div>
-  );
-}
+// ---------------- Profile ----------------
+const GAME_NAMES: Record<string, string> = {
+  blackjack: 'Блэкджек', roulette: 'Рулетка', slots: 'Слоты', mines: 'Мины',
+  crash: 'Краш', dice: 'Кости', coin: 'Орёл и решка', plinko: 'Плинко', poker: 'Покер',
+};
 
 export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   const me = ctx.me;
+  const s = me.settings;
   const [nickname, setNickname] = useState('');
-  const [lossLimit, setLossLimit] = useState(String(me.settings.dailyLossLimit || ''));
-  const [clientSeed, setClientSeed] = useState(me.user.clientSeed);
   const [leaderboard, setLeaderboard] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
-  const [fair, setFair] = useState({ game: 'crash', serverSeed: '', clientSeed: me.user.clientSeed, nonce: '', mines: '3' });
+  const [fair, setFair] = useState({ game: 'crash', serverSeed: '', clientSeed: me.user.clientSeed, nonce: '', mines: 3 });
   const [fairResult, setFairResult] = useState<any>(null);
+  const [outfitName, setOutfitName] = useState('');
+  const ownedItems = items.filter(i => me.inventory.includes(i.id));
+  const titles = ownedItems.filter(i => i.category === 'title');
 
   useEffect(() => {
     api.get('/api/leaderboard').then(setLeaderboard).catch(() => {});
@@ -170,139 +430,282 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   }, []);
 
   const saveSettings = async (patch: any) => {
-    try { await api.post('/api/settings', patch); await ctx.refresh(); }
-    catch (e: any) { ctx.toast(e.message); }
+    try {
+      await api.post('/api/settings', patch);
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
   };
-  const s = me.settings;
-  const xpPct = Math.min(100, (me.user.xp - me.user.xpForLevel) / Math.max(1, me.user.xpForNext - me.user.xpForLevel) * 100);
+  const equip = async (item: Item) => {
+    const isOn = me.equipped[item.category] === item.id;
+    try {
+      await api.post('/api/shop/equip', isOn ? { slot: item.category } : { itemId: item.id });
+      audio.click();
+      await ctx.refresh();
+    } catch (e: any) { ctx.toast(e.message); }
+  };
+  const togglePin = (id: string) => {
+    const pinned: string[] = s.pinnedAchievements ?? [];
+    const next = pinned.includes(id) ? pinned.filter(x => x !== id) : [...pinned.slice(-4), id];
+    saveSettings({ pinnedAchievements: next });
+  };
+
+  const stats = me.stats;
+  const unlockedCount = me.achievements.filter((a: any) => a.unlocked).length;
+  const sortedAch = [...me.achievements].sort((a: any, b: any) =>
+    Number((s.pinnedAchievements ?? []).includes(b.id)) - Number((s.pinnedAchievements ?? []).includes(a.id)) ||
+    Number(b.unlocked) - Number(a.unlocked));
 
   return (
     <div>
-      <h1>👤 Профиль</h1>
-      <div className="card" style={{ marginTop: 12, textAlign: 'center' }}>
-        <Character equipped={me.equipped} items={items} size={170} />
-        <div style={{ fontWeight: 900, fontSize: 19, marginTop: 10 }}>{me.user.nickname}</div>
-        <div className="muted">Уровень {me.user.level} · {fmt(me.user.xp)} XP · рекорд ×{me.user.maxMultiplier.toFixed(2)}</div>
-        <div className="levelbar"><div style={{ width: `${xpPct}%` }} /></div>
-        <div className="stat-grid">
-          <div className="stat-box"><b>{fmt(me.stats.rounds)}</b><span>раундов</span></div>
-          <div className="stat-box"><b>{fmt(me.stats.wins)}</b><span>выигрышей</span></div>
-          <div className="stat-box"><b>{fmt(me.stats.biggestWin)}</b><span>лучший выигрыш</span></div>
-          <div className="stat-box"><b>{fmt(me.stats.wagered)}</b><span>поставлено</span></div>
-          <div className="stat-box"><b>{fmt(me.stats.returned)}</b><span>возвращено</span></div>
-          <div className="stat-box"><b>{me.stats.items}</b><span>предметов</span></div>
+      <h1>Профиль</h1>
+      <div className="card" style={{ textAlign: 'center' }}>
+        <Character equipped={me.equipped} items={items} size={196} />
+        <div style={{ fontWeight: 900, fontSize: 20, marginTop: 10 }}>{me.user.nickname}</div>
+        {s.title && <div style={{ color: 'var(--gold2)', fontWeight: 800 }}>👑 {s.title}</div>}
+        <div className="muted">
+          Уровень {me.user.level} · {fmt(me.user.xp)} XP
+          {me.user.createdAt ? ` · с нами с ${new Date(me.user.createdAt).toLocaleDateString('ru-RU')}` : ''}
         </div>
-        <div className="betbox">
-          <input placeholder="Новый ник" value={nickname} onChange={e => setNickname(e.target.value)} maxLength={24} />
-          <button className="btn btn-ghost" style={{ width: 'auto' }} onClick={async () => {
-            try { await api.post('/api/profile/nickname', { nickname }); ctx.toast('Ник изменён'); setNickname(''); await ctx.refresh(); }
-            catch (e: any) { ctx.toast(e.message); }
-          }}>Сменить · 🪙{fmt(ctx.config.nicknameChangeCost)}</button>
+        {(s.pinnedAchievements ?? []).length > 0 && (
+          <div style={{ marginTop: 8, fontSize: 22 }}>
+            {(s.pinnedAchievements as string[]).map(id => me.achievements.find((a: any) => a.id === id)?.icon ?? '🏅').join(' ')}
+          </div>
+        )}
+        <div className="betbox" style={{ marginTop: 14 }}>
+          <input placeholder={`Новый ник (${fmt(ctx.config.nicknameChangeCost)} фишек)`} value={nickname}
+            maxLength={24} onChange={e => setNickname(e.target.value)} />
+          <button className="btn btn-gold" style={{ width: 120 }} disabled={nickname.trim().length < 2} onClick={async () => {
+            try {
+              await api.post('/api/profile/nickname', { nickname: nickname.trim() });
+              ctx.toast('Ник изменён'); setNickname('');
+              await ctx.refresh();
+            } catch (e: any) { ctx.toast(e.message); }
+          }}>Сменить</button>
         </div>
+        {titles.length > 0 && (
+          <div className="cat-row" style={{ justifyContent: 'center' }}>
+            <button className={`cat-chip ${!s.title ? 'active' : ''}`} onClick={() => saveSettings({ title: '' })}>Без титула</button>
+            {titles.map(t => (
+              <button key={t.id} className={`cat-chip ${s.title === t.name ? 'active' : ''}`}
+                onClick={() => saveSettings({ title: t.name })}>👑 {t.name}</button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="card" style={{ marginTop: 12 }}>
-        <h2 style={{ marginTop: 0 }}>🏆 Достижения</h2>
-        <div className="ach-grid">
-          {me.achievements.map((a: any) => (
-            <div key={a.id} className={`ach ${a.unlocked ? 'unlocked' : ''}`}>
-              <div style={{ fontWeight: 800 }}>{a.unlocked ? '🏅' : '🔒'} {a.name}</div>
-              <div className="muted">{a.desc} · +{a.pearls} 💎</div>
+      <div className="section-title">Статистика</div>
+      <div className="stat-grid">
+        <div className="stat-box"><b>{fmt(stats.rounds)}</b><span>раундов</span></div>
+        <div className="stat-box"><b>{fmt(stats.wins)}</b><span>побед</span></div>
+        <div className="stat-box"><b>{fmt(stats.losses ?? 0)}</b><span>поражений</span></div>
+        <div className="stat-box"><b>{stats.winRate ?? 0}%</b><span>процент побед</span></div>
+        <div className="stat-box"><b>×{Number(stats.maxMultiplier).toFixed(2)}</b><span>макс. множитель</span></div>
+        <div className="stat-box"><b>{fmt(stats.biggestWin)}</b><span>крупнейший выигрыш</span></div>
+        <div className="stat-box"><b>{fmt(stats.items)}</b><span>предметов</span></div>
+        <div className="stat-box"><b>{unlockedCount}/{me.achievements.length}</b><span>достижений</span></div>
+        <div className="stat-box"><b>{fmt(stats.wagered)}</b><span>поставлено фишек</span></div>
+      </div>
+      {stats.perGame && Object.keys(stats.perGame).length > 0 && (
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>По играм</h3>
+          {Object.entries(stats.perGame).map(([game, g]: any) => (
+            <div key={game} className="lb-row">
+              <span>{GAME_NAMES[game] ?? game}</span>
+              <span className="muted">{fmt(g.rounds)} раундов · {fmt(g.wins)} побед</span>
             </div>
           ))}
-        </div>
-      </div>
-
-      {leaderboard && (
-        <div className="card" style={{ marginTop: 12 }}>
-          <h2 style={{ marginTop: 0 }}>📊 Лидерборды</h2>
-          <h3>По уровню</h3>
-          {leaderboard.byLevel.slice(0, 10).map((r: any, i: number) => (
-            <div className="lb-row" key={i}><span>{i + 1}. {r.nickname}</span><b>ур. {r.level}</b></div>
-          ))}
-          <h3>По рекорду множителя</h3>
-          {leaderboard.byMultiplier.slice(0, 10).map((r: any, i: number) => (
-            <div className="lb-row" key={i}><span>{i + 1}. {r.nickname}</span><b>×{r.maxMultiplier}</b></div>
-          ))}
-          <div className="muted" style={{ marginTop: 6 }}>Лидерборд по балансу не ведётся — фишки не имеют ценности.</div>
         </div>
       )}
 
-      <div className="card" style={{ marginTop: 12 }}>
-        <h2 style={{ marginTop: 0 }}>🔊 Звук</h2>
-        <div className="setting-row"><label>Музыка (лаунж) · {Math.round(s.musicVolume * 100)}%</label></div>
-        <input type="range" min={0} max={100} value={Math.round(s.musicVolume * 100)}
-          onChange={e => { const v = Number(e.target.value) / 100; audio.setVolumes(v, s.sfxVolume, s.muted); saveSettings({ musicVolume: v }); }} />
-        <div className="setting-row"><label>Эффекты · {Math.round(s.sfxVolume * 100)}%</label></div>
-        <input type="range" min={0} max={100} value={Math.round(s.sfxVolume * 100)}
-          onChange={e => { const v = Number(e.target.value) / 100; audio.setVolumes(s.musicVolume, v, s.muted); audio.chip(); saveSettings({ sfxVolume: v }); }} />
-        <div className="setting-row"><label>Выключить весь звук</label>
-          <button className={`switch ${s.muted ? 'on' : ''}`} onClick={() => { audio.setVolumes(s.musicVolume, s.sfxVolume, !s.muted); saveSettings({ muted: !s.muted }); }} /></div>
-        <div className="setting-row"><label>Уведомления бота (не чаще 1 раза в день)</label>
-          <button className={`switch ${s.notifications ? 'on' : ''}`} onClick={() => saveSettings({ notifications: !s.notifications })} /></div>
+      <div className="section-title">Гардероб и комплекты</div>
+      <div className="card">
+        {ownedItems.length === 0 && <div className="muted">Пока пусто — загляните в магазин.</div>}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {ownedItems.map(item => (
+            <button key={item.id} className={`cat-chip ${me.equipped[item.category] === item.id ? 'active' : ''}`}
+              onClick={() => equip(item)} title={`${item.name} · ${CATEGORY_NAMES[item.category] ?? item.category}`}>
+              {item.visual.icon.length <= 2 ? item.visual.icon : '✦'} {item.name}
+            </button>
+          ))}
+        </div>
+        <div className="betbox" style={{ marginTop: 14 }}>
+          <input placeholder="Название комплекта" value={outfitName} maxLength={24}
+            onChange={e => setOutfitName(e.target.value)} />
+          <button className="btn btn-ghost" style={{ width: 150 }} disabled={!outfitName.trim()} onClick={() => {
+            const outfits = [...(s.outfits ?? []), { name: outfitName.trim(), equipped: me.equipped }];
+            saveSettings({ outfits });
+            setOutfitName('');
+            ctx.toast('Комплект сохранён');
+          }}>Сохранить образ</button>
+        </div>
+        {(s.outfits ?? []).map((o: any, i: number) => (
+          <div key={i} className="lb-row">
+            <span>👔 {o.name}</span>
+            <span style={{ display: 'flex', gap: 8 }}>
+              <button className="cat-chip" onClick={async () => {
+                for (const [slot, itemId] of Object.entries(o.equipped ?? {})) {
+                  await api.post('/api/shop/equip', { itemId }).catch(() => {});
+                  void slot;
+                }
+                await ctx.refresh();
+                ctx.toast(`Образ «${o.name}» применён`);
+              }}>Надеть</button>
+              <button className="cat-chip" onClick={() => saveSettings({ outfits: (s.outfits ?? []).filter((_: any, j: number) => j !== i) })}>Удалить</button>
+            </span>
+          </div>
+        ))}
       </div>
 
-      <div className="card" style={{ marginTop: 12 }}>
-        <h2 style={{ marginTop: 0 }}>🛡 Ответственная игра</h2>
-        <div className="muted">Виртуальные фишки, не имеют денежной ценности, вывод невозможен. 18+. Игра — развлечение, а не способ заработка.</div>
-        {s.pauseUntil > Date.now() ? (
-          <>
-            <div style={{ margin: '10px 0', fontWeight: 700 }}>⏸ Пауза до {new Date(s.pauseUntil).toLocaleString('ru-RU')}</div>
-            <button className="btn btn-ghost" onClick={() => saveSettings({ pauseHours: 0 })}>Снять паузу досрочно</button>
-          </>
-        ) : (
-          <div className="btn-row" style={{ marginTop: 10 }}>
-            <button className="btn btn-ghost" onClick={() => { saveSettings({ pauseHours: 24 }); ctx.toast('Пауза на 24 часа включена'); }}>Пауза 24 ч</button>
-            <button className="btn btn-ghost" onClick={() => { saveSettings({ pauseHours: 168 }); ctx.toast('Пауза на 7 дней включена'); }}>Пауза 7 дней</button>
+      <div className="section-title">Достижения · {unlockedCount} из {me.achievements.length}</div>
+      <div className="muted" style={{ marginBottom: 8 }}>Нажмите на достижение, чтобы закрепить его в профиле (до 5).</div>
+      <div className="ach-grid">
+        {sortedAch.map((a: any) => (
+          <button key={a.id} className={`ach ${a.unlocked ? 'unlocked' : ''}`} style={{ textAlign: 'left' }}
+            onClick={() => togglePin(a.id)}>
+            <div style={{ fontSize: 24 }}>{a.icon} {(s.pinnedAchievements ?? []).includes(a.id) ? '📌' : ''}</div>
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>{a.name}</div>
+            <div className="muted" style={{ fontSize: 12 }}>{a.desc}</div>
+            <div className="progress" style={{ margin: '7px 0 4px' }}>
+              <div style={{ width: `${Math.min(100, (a.progress ?? 0) / a.target * 100)}%` }} />
+            </div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              {fmt(Math.floor(a.progress ?? 0))}/{fmt(a.target)} · награда 💎 {a.pearls}{a.chips ? ` + 🪙 ${fmt(a.chips)}` : ''}
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {leaderboard && (
+        <>
+          <div className="section-title">Лидерборды</div>
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>По уровню</h3>
+            {leaderboard.byLevel.slice(0, 10).map((r: any, i: number) => (
+              <div key={i} className="lb-row"><span>{i + 1}. {r.nickname}</span><span>ур. {r.level} · {fmt(r.xp)} XP</span></div>
+            ))}
+            <h3>По максимальному множителю</h3>
+            {leaderboard.byMultiplier.slice(0, 10).map((r: any, i: number) => (
+              <div key={i} className="lb-row"><span>{i + 1}. {r.nickname}</span><span>×{r.maxMultiplier}</span></div>
+            ))}
+            <div className="muted">Лидерборда по балансу нет специально: фишки не имеют ценности.</div>
+          </div>
+        </>
+      )}
+
+      <div className="section-title">Звук и музыка</div>
+      <div className="card">
+        <div className="setting-row">
+          <label>🎷 Фоновая музыка (джаз-лаунж)</label>
+          <button className={`switch ${s.musicEnabled ? 'on' : ''}`} aria-label="Музыка"
+            onClick={() => {
+              const on = !s.musicEnabled;
+              audio.setMusicEnabled(on);
+              saveSettings({ musicEnabled: on, musicVolume: s.musicVolume || 0.15 });
+            }} />
+        </div>
+        <div className="muted">Треки: {MUSIC_TRACKS.join(' · ')} — плавные переходы каждые ~85 секунд.</div>
+        <div className="setting-row">
+          <label>Громкость музыки</label>
+          <input type="range" min={0} max={100} value={Math.round(s.musicVolume * 100)} style={{ flex: 1.2 }}
+            onChange={e => { const v = Number(e.target.value) / 100; audio.setMusicVolume(v); }}
+            onMouseUp={e => saveSettings({ musicVolume: Number((e.target as HTMLInputElement).value) / 100 })}
+            onTouchEnd={e => saveSettings({ musicVolume: Number((e.target as HTMLInputElement).value) / 100 })} />
+        </div>
+        <div className="setting-row">
+          <label>Громкость эффектов</label>
+          <input type="range" min={0} max={100} value={Math.round(s.sfxVolume * 100)} style={{ flex: 1.2 }}
+            onChange={e => audio.setSfxVolume(Number(e.target.value) / 100)}
+            onMouseUp={e => saveSettings({ sfxVolume: Number((e.target as HTMLInputElement).value) / 100 })}
+            onTouchEnd={e => saveSettings({ sfxVolume: Number((e.target as HTMLInputElement).value) / 100 })} />
+        </div>
+        <div className="setting-row">
+          <label>Громкость интерфейса</label>
+          <input type="range" min={0} max={100} value={Math.round((s.uiVolume ?? 0.5) * 100)} style={{ flex: 1.2 }}
+            onChange={e => audio.setUiVolume(Number(e.target.value) / 100)}
+            onMouseUp={e => saveSettings({ uiVolume: Number((e.target as HTMLInputElement).value) / 100 })}
+            onTouchEnd={e => saveSettings({ uiVolume: Number((e.target as HTMLInputElement).value) / 100 })} />
+        </div>
+        <div className="setting-row">
+          <label>Без звука</label>
+          <button className={`switch ${s.muted ? 'on' : ''}`} aria-label="Без звука"
+            onClick={() => { audio.setMuted(!s.muted); saveSettings({ muted: !s.muted }); }} />
+        </div>
+        <div className="setting-row">
+          <label>💬 Игровой чат и реакции</label>
+          <button className={`switch ${s.chatEnabled ? 'on' : ''}`} aria-label="Чат"
+            onClick={() => saveSettings({ chatEnabled: !s.chatEnabled })} />
+        </div>
+        <div className="setting-row">
+          <label>Уведомления бота (макс. 1 в день)</label>
+          <button className={`switch ${s.notifications ? 'on' : ''}`} aria-label="Уведомления"
+            onClick={() => saveSettings({ notifications: !s.notifications })} />
+        </div>
+      </div>
+
+      <div className="section-title">Ответственная игра</div>
+      <div className="card">
+        <div className="muted" style={{ lineHeight: 1.55 }}>
+          Виртуальные фишки, не имеют денежной ценности, вывод невозможен. 18+
+          Напоминание о перерыве — каждые 45 минут, закрывается одной кнопкой.
+        </div>
+        <div className="setting-row">
+          <label>Дневной лимит проигрыша (0 = выкл)</label>
+          <input type="number" min={0} defaultValue={s.dailyLossLimit} style={{ width: 110 }}
+            onBlur={e => saveSettings({ dailyLossLimit: Number(e.target.value) || 0 })} />
+        </div>
+      </div>
+
+      <div className="section-title">Provably fair</div>
+      <div className="card">
+        <div className="muted">Ваш client seed: <b>{me.user.clientSeed}</b></div>
+        <div className="cat-row">
+          {['crash', 'mines'].map(g => (
+            <button key={g} className={`cat-chip ${fair.game === g ? 'active' : ''}`}
+              onClick={() => setFair({ ...fair, game: g })}>{g === 'crash' ? 'Краш' : 'Мины'}</button>
+          ))}
+        </div>
+        <input placeholder="Server seed (раскрыт после раунда)" style={{ width: '100%', marginBottom: 8 }}
+          value={fair.serverSeed} onChange={e => setFair({ ...fair, serverSeed: e.target.value })} />
+        <div className="betbox">
+          <input placeholder="Client seed" value={fair.clientSeed}
+            onChange={e => setFair({ ...fair, clientSeed: e.target.value })} />
+          <input placeholder="Nonce" type="number" style={{ maxWidth: 100 }} value={fair.nonce}
+            onChange={e => setFair({ ...fair, nonce: e.target.value })} />
+          {fair.game === 'mines' && (
+            <input placeholder="Мин" type="number" style={{ maxWidth: 80 }} value={fair.mines}
+              onChange={e => setFair({ ...fair, mines: Number(e.target.value) })} />
+          )}
+        </div>
+        <button className="btn btn-ghost" onClick={async () => {
+          try {
+            const r = await api.post('/api/fair/verify', { ...fair, nonce: Number(fair.nonce) });
+            setFairResult(r);
+          } catch (e: any) { ctx.toast(e.message); }
+        }}>Проверить</button>
+        {fairResult && (
+          <div className="fair-box" style={{ marginTop: 10 }}>
+            SHA-256(server seed) = {fairResult.hash}<br />
+            {fairResult.crashPoint !== undefined && `Точка краша: ×${fairResult.crashPoint}`}
+            {fairResult.minePositions && `Позиции мин: ${fairResult.minePositions.join(', ')}`}
           </div>
         )}
-        <div className="setting-row"><label>Дневной лимит проигрыша (фишек, 0 = нет)</label></div>
-        <div className="betbox">
-          <input type="number" value={lossLimit} onChange={e => setLossLimit(e.target.value)} placeholder="например, 2000" />
-          <button className="btn btn-ghost" style={{ width: 'auto' }} onClick={() => { saveSettings({ dailyLossLimit: Number(lossLimit) || 0 }); ctx.toast('Лимит сохранён'); }}>Сохранить</button>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginTop: 12 }}>
-        <h2 style={{ marginTop: 0 }}>🔐 Provably fair</h2>
-        <div className="muted">Для краша и мин хеш server seed показывается до раунда, сам seed раскрывается после. Проверьте любой раунд:</div>
-        <div className="betbox">
-          <select value={fair.game} onChange={e => setFair({ ...fair, game: e.target.value })}>
-            <option value="crash">Краш</option><option value="mines">Мины</option>
-          </select>
-          <input placeholder="nonce" value={fair.nonce} onChange={e => setFair({ ...fair, nonce: e.target.value })} />
-          {fair.game === 'mines' && <input placeholder="мин" value={fair.mines} onChange={e => setFair({ ...fair, mines: e.target.value })} style={{ width: 70 }} />}
-        </div>
-        <input placeholder="server seed (раскрытый после раунда)" value={fair.serverSeed} onChange={e => setFair({ ...fair, serverSeed: e.target.value })} style={{ width: '100%', marginBottom: 8 }} />
-        <input placeholder="client seed" value={fair.clientSeed} onChange={e => setFair({ ...fair, clientSeed: e.target.value })} style={{ width: '100%', marginBottom: 8 }} />
-        <button className="btn btn-ghost" onClick={async () => {
-          try { setFairResult(await api.post('/api/fair/verify', { ...fair, nonce: Number(fair.nonce), mines: Number(fair.mines) })); }
-          catch (e: any) { ctx.toast(e.message); }
-        }}>Проверить</button>
-        {fairResult && <div className="fair-box" style={{ marginTop: 10 }}>
-          SHA-256(seed) = {fairResult.hash}<br />
-          {fairResult.crashPoint !== undefined ? `Точка краша: ×${fairResult.crashPoint}` : `Мины на ячейках: ${fairResult.minePositions.join(', ')}`}
-        </div>}
-        <div className="setting-row"><label>Ваш client seed</label></div>
-        <div className="betbox">
-          <input value={clientSeed} onChange={e => setClientSeed(e.target.value)} />
-          <button className="btn btn-ghost" style={{ width: 'auto' }} onClick={() => { saveSettings({ clientSeed }); ctx.toast('Client seed обновлён'); }}>Сохранить</button>
-        </div>
       </div>
 
       {history.length > 0 && (
-        <div className="card" style={{ marginTop: 12 }}>
-          <h2 style={{ marginTop: 0 }}>История раундов</h2>
-          {history.map((r: any) => (
-            <div className="lb-row" key={r.id}>
-              <span>{ctx.config.games[r.game]?.name ?? r.game}</span>
-              <span className="muted">ставка {fmt(r.bet)}</span>
-              <b style={{ color: r.payout > r.bet ? '#2ee6a8' : r.payout === r.bet ? '#f2ead8' : '#ff8a8e' }}>
-                {r.payout > 0 ? `+${fmt(r.payout)}` : '0'} · ×{r.multiplier}
-              </b>
-            </div>
-          ))}
-        </div>
+        <>
+          <div className="section-title">История раундов</div>
+          <div className="card">
+            {history.slice(0, 15).map((r: any) => (
+              <div key={r.id} className="lb-row">
+                <span>{GAME_NAMES[r.game] ?? r.game}</span>
+                <span className="muted">ставка {fmt(r.bet)} · ×{r.multiplier}</span>
+                <span style={{ color: r.payout > r.bet ? 'var(--emerald)' : '#ff8a8e', fontWeight: 800 }}>
+                  {r.payout - r.bet >= 0 ? '+' : ''}{fmt(r.payout - r.bet)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
       )}
     </div>
   );

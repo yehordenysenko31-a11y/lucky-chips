@@ -24,13 +24,57 @@ export const isBlackjack = (cards: Card[]) => cards.length === 2 && handValue(ca
 
 // ---------- Roulette (European, single zero) ----------
 export const RED = new Set([1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36]);
-export interface RouletteBet { type: string; value?: number; amount: number }
+export interface RouletteBet { type: string; value?: number; numbers?: number[]; amount: number }
+export const ROULETTE_ORDER = [0,32,15,19,4,21,2,25,17,34,6,27,13,36,11,30,8,23,10,5,24,16,33,1,20,14,31,9,22,18,29,7,28,12,35,3,26];
+/** Gross payout multiplier (stake included) per bet type. */
+export const ROULETTE_MULTIPLIERS: Record<string, number> = {
+  straight: 36, split: 18, street: 12, corner: 9, sixline: 6,
+  dozen: 3, column: 3, red: 2, black: 2, even: 2, odd: 2, low: 2, high: 2,
+};
+/** Validate an inside bet's numbers against table geometry. Returns sorted numbers or null. */
+export function rouletteBetNumbers(bet: RouletteBet): number[] | null {
+  const nums = [...new Set(bet.numbers ?? (bet.value !== undefined ? [bet.value] : []))].sort((a, b) => a - b);
+  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 36)) return null;
+  const row = (n: number) => Math.ceil(n / 3); // 1..12 for 1..36
+  const col = (n: number) => ((n - 1) % 3) + 1;
+  switch (bet.type) {
+    case 'straight': return nums.length === 1 ? nums : null;
+    case 'split': {
+      if (nums.length !== 2) return null;
+      const [a, b] = nums;
+      if (a === 0) return [1, 2, 3].includes(b) ? nums : null;
+      const adjacent = (row(a) === row(b) && Math.abs(col(a) - col(b)) === 1) ||
+        (col(a) === col(b) && Math.abs(row(a) - row(b)) === 1);
+      return adjacent ? nums : null;
+    }
+    case 'street': {
+      if (nums.length !== 3) return null;
+      if (nums[0] === 0) return nums[1] === 1 && nums[2] === 2 || nums[1] === 2 && nums[2] === 3 ? nums : null;
+      return row(nums[0]) === row(nums[2]) && nums[2] - nums[0] === 2 ? nums : null;
+    }
+    case 'corner': {
+      if (nums.length !== 4) return null;
+      if (nums[0] === 0) return nums.join() === '0,1,2,3' ? nums : null;
+      const [a, b, c, d] = nums;
+      return b === a + 1 && c === a + 3 && d === a + 4 && col(a) !== 3 ? nums : null;
+    }
+    case 'sixline': {
+      if (nums.length !== 6 || nums[0] === 0) return null;
+      return nums[5] - nums[0] === 5 && col(nums[0]) === 1 ? nums : null;
+    }
+    default: return null;
+  }
+}
 export function roulettePayout(bets: RouletteBet[], spin: number): number {
   let payout = 0;
   for (const b of bets) {
     let mult = 0;
     switch (b.type) {
-      case 'straight': if (spin === b.value) mult = 36; break;
+      case 'straight': case 'split': case 'street': case 'corner': case 'sixline': {
+        const nums = rouletteBetNumbers(b);
+        if (nums && nums.includes(spin)) mult = ROULETTE_MULTIPLIERS[b.type];
+        break;
+      }
       case 'red': if (RED.has(spin)) mult = 2; break;
       case 'black': if (spin !== 0 && !RED.has(spin)) mult = 2; break;
       case 'even': if (spin !== 0 && spin % 2 === 0) mult = 2; break;
@@ -53,28 +97,28 @@ export interface SlotMachine {
 }
 export const SLOT_MACHINES: SlotMachine[] = [
   {
-    id: 'golden', name: 'Golden Lounge', theme: 'gold', freeSpins: 8,
+    id: 'golden', name: 'Gold Seven', theme: 'gold', freeSpins: 8,
     symbols: [
       { id: 'cherry', icon: '🍒', weight: 26, pays: [1.5, 5, 16] },
-      { id: 'lemon', icon: '🍋', weight: 22, pays: [2.45, 8, 32] },
+      { id: 'wild', icon: 'WILD', weight: 22, pays: [2.45, 8, 32] },
       { id: 'bell', icon: '🔔', weight: 17, pays: [3, 12.7, 64] },
-      { id: 'star', icon: '⭐', weight: 12, pays: [5.9, 23.3, 159] },
-      { id: 'gem', icon: '💎', weight: 8, pays: [12.7, 63.6, 477] },
-      { id: 'seven', icon: '7️⃣', weight: 4, pays: [31.8, 238, 2385] },
+      { id: 'bar', icon: 'BAR', weight: 12, pays: [5.9, 23.3, 159] },
+      { id: 'diamond', icon: '💎', weight: 8, pays: [12.7, 63.6, 477] },
+      { id: 'seven_gold', icon: '7', weight: 4, pays: [31.8, 238, 2385] },
     ],
-    scatter: { icon: '🎁', weight: 10, pays: [3, 15, 75] },
+    scatter: { icon: 'SCATTER', weight: 10, pays: [3, 15, 75] },
   },
   {
-    id: 'emerald', name: 'Emerald Night', theme: 'emerald', freeSpins: 10,
+    id: 'emerald', name: 'Лунный свет', theme: 'emerald', freeSpins: 10,
     symbols: [
-      { id: 'clover', icon: '🍀', weight: 24, pays: [1.2, 4.9, 17.6] },
-      { id: 'grape', icon: '🍇', weight: 22, pays: [2.4, 6.9, 29.4] },
+      { id: 'star', icon: '⭐', weight: 24, pays: [1.2, 4.9, 17.6] },
+      { id: 'gem_purple', icon: '🔮', weight: 22, pays: [2.4, 6.9, 29.4] },
       { id: 'moon', icon: '🌙', weight: 18, pays: [3.5, 11.8, 58.8] },
       { id: 'crown', icon: '👑', weight: 14, pays: [5.9, 23.5, 141] },
-      { id: 'pearl', icon: '🦪', weight: 10, pays: [11.8, 58.8, 470] },
-      { id: 'diamond', icon: '💠', weight: 6, pays: [29.4, 235, 2350] },
+      { id: 'horseshoe', icon: '🧲', weight: 10, pays: [11.8, 58.8, 470] },
+      { id: 'moon_gem', icon: '💠', weight: 6, pays: [29.4, 235, 2350] },
     ],
-    scatter: { icon: '✨', weight: 8, pays: [3, 15, 75] },
+    scatter: { icon: 'SCATTER', weight: 8, pays: [3, 15, 75] },
   },
 ];
 
@@ -148,19 +192,44 @@ export function diceMultiplier(target: number, direction: 'under' | 'over'): { p
   return { prob, multiplier: Math.floor((0.97 / prob) * 100) / 100 };
 }
 export const COIN_MULTIPLIER = 1.94;
+export const PLINKO_ROW_OPTIONS = [8, 10, 12, 14, 16] as const;
 export const PLINKO_ROWS = 12;
-export const PLINKO_TABLES: Record<string, number[]> = {
-  low:  [4.2, 2.0, 1.45, 1.15, 1.05, 0.9, 0.8, 0.9, 1.05, 1.15, 1.45, 2.0, 4.2],
-  med:  [13, 4.6, 2.1, 1.35, 1.05, 0.85, 0.6, 0.85, 1.05, 1.35, 2.1, 4.6, 13],
-  high: [70, 14.5, 4.7, 1.92, 0.91, 0.51, 0.31, 0.51, 0.91, 1.92, 4.7, 14.5, 70],
+/** Multiplier tables per row count and risk. Exact RTP of every table is
+ *  96.3–96.7% (verified by plinkoExactRtp in tests/simulations). */
+export const PLINKO_TABLES: Record<number, Record<string, number[]>> = {
+  8: {
+    low:  [3.68, 2.25, 1.29, 0.78, 0.63, 0.78, 1.29, 2.25, 3.68],
+    med:  [10.87, 4.73, 1.57, 0.4, 0.24, 0.4, 1.57, 4.73, 10.87],
+    high: [23.08, 6.93, 1.3, 0.12, 0.05, 0.12, 1.3, 6.93, 23.08],
+  },
+  10: {
+    low:  [3.98, 2.7, 1.75, 1.12, 0.78, 0.68, 0.78, 1.12, 1.75, 2.7, 3.98],
+    med:  [13.78, 7.2, 3.21, 1.16, 0.41, 0.3, 0.41, 1.16, 3.21, 7.2, 13.78],
+    high: [35.06, 13.78, 4.17, 0.82, 0.12, 0.08, 0.12, 0.82, 4.17, 13.78, 35.06],
+  },
+  12: {
+    low:  [4.2, 3.05, 2.15, 1.48, 1.03, 0.79, 0.72, 0.79, 1.03, 1.48, 2.15, 3.05, 4.2],
+    med:  [16.45, 9.67, 5.13, 2.37, 0.96, 0.43, 0.36, 0.43, 0.96, 2.37, 5.13, 9.67, 16.45],
+    high: [48.95, 22.82, 9.0, 2.77, 0.59, 0.14, 0.11, 0.14, 0.59, 2.77, 9.0, 22.82, 48.95],
+  },
+  14: {
+    low:  [4.37, 3.33, 2.48, 1.81, 1.31, 0.98, 0.8, 0.75, 0.8, 0.98, 1.31, 1.81, 2.48, 3.33, 4.37],
+    med:  [18.87, 12.03, 7.14, 3.86, 1.87, 0.84, 0.47, 0.41, 0.47, 0.84, 1.87, 3.86, 7.14, 12.03, 18.87],
+    high: [64.33, 33.74, 15.76, 6.26, 1.97, 0.48, 0.16, 0.14, 0.14, 0.48, 1.97, 6.26, 15.76, 33.74, 64.33],
+  },
+  16: {
+    low:  [4.51, 3.56, 2.76, 2.1, 1.59, 1.21, 0.95, 0.81, 0.77, 0.81, 0.95, 1.21, 1.59, 2.1, 2.76, 3.56, 4.51],
+    med:  [21.03, 14.24, 9.14, 5.48, 3.03, 1.54, 0.78, 0.5, 0.46, 0.5, 0.78, 1.54, 3.03, 5.48, 9.14, 14.24, 21.03],
+    high: [80.78, 46.18, 24.26, 11.38, 4.57, 1.49, 0.42, 0.19, 0.18, 0.19, 0.42, 1.49, 4.57, 11.38, 24.26, 46.18, 80.78],
+  },
 };
-export function plinkoExactRtp(table: number[]): number {
+export function plinkoExactRtp(table: number[], rows = table.length - 1): number {
   let ev = 0;
-  for (let k = 0; k <= PLINKO_ROWS; k++) ev += comb(PLINKO_ROWS, k) / 2 ** PLINKO_ROWS * table[k];
+  for (let k = 0; k <= rows; k++) ev += comb(rows, k) / 2 ** rows * table[k];
   return ev;
 }
-export function dropPlinko(): { path: number[]; bin: number } {
-  const path = Array.from({ length: PLINKO_ROWS }, () => randInt(2));
+export function dropPlinko(rows = PLINKO_ROWS): { path: number[]; bin: number } {
+  const path = Array.from({ length: rows }, () => randInt(2));
   return { path, bin: path.reduce((a, b) => a + b, 0) };
 }
 

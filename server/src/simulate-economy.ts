@@ -5,7 +5,8 @@
  * Tuning goal: engaged players neither grow infinitely (VIP+shop sinks absorb
  * the generous daily bonus) nor stay bankrupt (bonus+rescue floor). */
 import { writeFileSync } from 'node:fs';
-import { CONFIG } from './config.js';
+import { CONFIG, levelFromXp } from './config.js';
+import { LEVEL_REWARDS } from './progression.js';
 
 interface Style { name: string; roundsPerDay: number; betPct: number; betCap: number; activeDaysProb: number; questReward: number; shopPerWeek: number; vip: boolean }
 const STYLES: Style[] = [
@@ -18,10 +19,11 @@ const summary: Record<string, any> = {};
 
 for (const style of STYLES) {
   const finals: number[] = [];
-  let rescues = 0, totalBonus = 0, totalQuests = 0, totalShop = 0, totalVip = 0, totalWagered = 0;
+  let rescues = 0, totalBonus = 0, totalQuests = 0, totalShop = 0, totalVip = 0, totalWagered = 0, totalLevelRewards = 0, totalLevels = 0;
   for (let p = 0; p < PLAYERS; p++) {
     let balance = CONFIG.startChips;
     let streak = 0;
+    let xp = 0, claimedLevel = 1;
     for (let day = 0; day < DAYS; day++) {
       if (Math.random() > style.activeDaysProb) { streak = 0; continue; }
       streak++;
@@ -33,13 +35,23 @@ for (const style of STYLES) {
         const bet = Math.max(CONFIG.limits.minBet, Math.min(style.betCap, Math.round(balance * style.betPct), balance));
         balance -= bet; totalWagered += bet;
         if (Math.random() < 0.5) balance += Math.floor(bet * 1.94); // RTP 97%
+        xp += CONFIG.xp.perRoundBase + Math.min(CONFIG.xp.perRoundBetCap, Math.floor(Math.sqrt(bet)));
+      }
+      // level-up rewards claimed on the Path (chips part; pearls/items excluded)
+      const lvl = levelFromXp(xp);
+      while (claimedLevel < lvl) {
+        claimedLevel++;
+        const r = LEVEL_REWARDS.find(x => x.level === claimedLevel);
+        if (r?.chips) { balance += r.chips; totalLevelRewards += r.chips; }
       }
       if (day % 7 === 6) {
+        balance += 9000; totalQuests += 9000; // weekly quests (3 of 12, avg ~3000 chips each in rewards mix)
         if (style.vip && balance > CONFIG.vipPass.costChips) { balance -= CONFIG.vipPass.costChips; totalVip += CONFIG.vipPass.costChips; }
         const spend = Math.min(style.shopPerWeek, Math.max(0, balance - 2000));
         balance -= spend; totalShop += spend;
       }
     }
+    totalLevels += levelFromXp(xp);
     finals.push(balance);
   }
   finals.sort((a, b) => a - b);
@@ -48,7 +60,9 @@ for (const style of STYLES) {
     medianBalanceDay30: median,
     p10: finals[Math.floor(PLAYERS * 0.1)], p90: finals[Math.floor(PLAYERS * 0.9)],
     avgRescuesPerPlayer: Math.round(rescues / PLAYERS * 10) / 10,
-    avgInflowPerPlayer: Math.round((totalBonus + totalQuests) / PLAYERS),
+    avgInflowPerPlayer: Math.round((totalBonus + totalQuests + totalLevelRewards) / PLAYERS),
+    avgLevelRewardsPerPlayer: Math.round(totalLevelRewards / PLAYERS),
+    avgLevelDay30: Math.round(totalLevels / PLAYERS * 10) / 10,
     avgShopSpendPerPlayer: Math.round(totalShop / PLAYERS),
     avgVipSpendPerPlayer: Math.round(totalVip / PLAYERS),
     avgWageredPerPlayer: Math.round(totalWagered / PLAYERS),

@@ -139,7 +139,13 @@ export class DB {
         // interactive transaction on the primary; use its native
         // transaction() when available.
         if (this.replica && this.raw.transaction) {
-          return this.raw.transaction(fn as never)(...args);
+          const wrapped = (...a: never[]) => {
+            try { return fn(...a); } catch (e) {
+              console.error('[db] transaction body failed:', e instanceof Error ? e.message : e);
+              throw e;
+            }
+          };
+          return this.raw.transaction(wrapped as never)(...args);
         }
         this.raw.exec('BEGIN');
         try {

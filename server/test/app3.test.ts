@@ -72,32 +72,47 @@ describe('new games', () => {
     const guess = await post('/api/games/hilo/guess', { roundId: start.body.roundId, choice: 'higher' }, h);
     expect([true, false]).toContain(guess.body.win);
     const keno = await post('/api/games/keno', { bet: 50, picks: [1, 2, 3, 4, 5], risk: 'med' }, h);
-    expect(keno.body.result.drawn).toHaveLength(12);
-    expect(new Set(keno.body.result.drawn).size).toBe(12);
+    expect(keno.body.result.drawn).toHaveLength(5);
+    expect(new Set(keno.body.result.drawn).size).toBe(5);
+    const tooMany = await post('/api/games/keno', { bet: 50, picks: [1, 2, 3, 4, 5, 6], risk: 'med' }, h);
+    expect(tooMany.status).toBe(400);
     const dice = await post('/api/games/dice', { bet: 100, betType: 'exact', value: 5 }, h);
     expect(dice.body.result.roll).toBeGreaterThanOrEqual(1);
     expect(dice.body.result.roll).toBeLessThanOrEqual(6);
     if (dice.body.result.roll === 5) expect(dice.body.payout).toBe(570);
   });
-  it('scratch: buy, cannot claim before scratching all 8, claim pays once', async () => {
+  it('scratch: single coating, claim at >=70% totalProgress, pays once; legacy cells still work', async () => {
     const h = await ready();
+    const tickets = await get('/api/scratch/tickets', h);
+    expect(tickets.body.tickets[0].rulesRu).toContain('70%');
+    expect(tickets.body.tickets[0].rulesRu).not.toContain('8 ячеек');
     const buy = await post('/api/scratch/buy', { ticketId: 'lucky' }, h);
     const id = buy.body.ticket.id;
     expect(buy.body.ticket.cells).toHaveLength(8);
-    const early = await post('/api/scratch/claim', { id }, h);
-    expect(early.status).toBe(409);
-    await post('/api/scratch/progress', { id, scratched: [1, 1, 1, 1, 1, 1, 1, 1] }, h);
-    const claim = await post('/api/scratch/claim', { id }, h);
-    expect(claim.status).toBe(200);
-    const again = await post('/api/scratch/claim', { id }, h);
-    expect(again.status).toBe(409);
+    expect(buy.body.ticket.totalProgress).toBe(0);
+    expect((await post('/api/scratch/claim', { id }, h)).status).toBe(409);
+    await post('/api/scratch/progress', { id, scratched: [0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5], totalProgress: 0.69 }, h);
+    expect((await post('/api/scratch/claim', { id }, h)).status).toBe(409);
+    const prog = await post('/api/scratch/progress', { id, scratched: [0.7,0.7,0.7,0.7,0.7,0.7,0.7,0.7], totalProgress: 0.7 }, h);
+    expect(prog.body.totalProgress).toBe(0.7);
+    expect((await post('/api/scratch/claim', { id }, h)).status).toBe(200);
+    expect((await post('/api/scratch/claim', { id }, h)).status).toBe(409);
+    // legacy ticket scratched cell-by-cell (all 8 >= 55%) remains claimable
+    const buy2 = await post('/api/scratch/buy', { ticketId: 'lucky' }, h);
+    await post('/api/scratch/progress', { id: buy2.body.ticket.id, scratched: [0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6] }, h);
+    expect((await post('/api/scratch/claim', { id: buy2.body.ticket.id }, h)).status).toBe(200);
   });
-  it('wheel: activity earns spin, spin pays once per spin', async () => {
+  it('wheel: server-measured active time earns spin, spin pays once per spin', async () => {
     const h = await ready();
     const before = await get('/api/wheel', h);
     expect(before.body.spinsAvailable).toBe(0);
     expect(before.body.segments).toHaveLength(18);
-    for (let i = 0; i < 20; i++) await post('/api/presence', { activeSeconds: 30 }, h);
+    const me = await get('/api/me', h);
+    await post('/api/presence', { status: 'online', active: true }, h); // first ping: no credit
+    for (let i = 0; i < 60; i++) { // 60 gaps x 10s = 600 active seconds
+      db.prepare('UPDATE presence SET last_active_at=? WHERE user_id=?').run(Date.now() - 10000, me.body.user.id);
+      await post('/api/presence', { status: 'online', active: true }, h);
+    }
     const after = await get('/api/wheel', h);
     expect(after.body.spinsAvailable).toBe(1);
     const spin = await post('/api/wheel/spin', {}, h);

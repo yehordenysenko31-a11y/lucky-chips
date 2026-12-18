@@ -95,7 +95,7 @@ for (const risk of ['low', 'med', 'high'] as const) {
     const matches = picks.filter(n => drawn.includes(n)).length;
     returned += kenoPayout(risk, picks.length, matches);
   }
-  record(`keno:${risk}`, N, returned, '5 picks, 12 drawn of 80');
+  record(`keno:${risk}`, N, returned, '5 picks, 5 drawn of 80');
 }
 // Scratch: exact RTP per ticket
 for (const t of SCRATCH_TICKETS) {

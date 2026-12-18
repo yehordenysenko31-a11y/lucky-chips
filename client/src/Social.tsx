@@ -7,7 +7,7 @@ import { LANGS, t, type Lang } from './i18n';
 import Character, { DEFAULT_APPEARANCE, type Appearance, type Item } from './Character';
 import CharacterEditor from './CharacterEditor';
 import { PlayingCard, Chip, RouletteWheel, ROULETTE_RED } from './art';
-import { GameShell, type Ctx } from './Games';
+import { GameShell, FreeChipPicker, type Ctx } from './Games';
 
 export const flagOf = (cc?: string) => cc && cc.length === 2
   ? String.fromCodePoint(...[...cc.toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : '🌐';
@@ -221,7 +221,7 @@ export function ChatPanel({ ctx, scope, scopeId, botId, botIds, game, compact }:
             <div key={m.id} style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '85%' }}
               onDoubleClick={() => setReplyTo(m)}>
               <div className="muted" style={{ fontSize: 11, textAlign: mine ? 'right' : 'left' }}>
-                {m.authorName}{isBot && <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span>}
+                {String(m.authorName).replace(/ · BOT$/, '')}{isBot && <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span>}
                 {' · '}{new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </div>
               <div style={{
@@ -398,7 +398,9 @@ export function RoomsLobby({ ctx, game, onEnter }: { ctx: Ctx; game: string; onE
       {rooms.map(r => (
         <div key={r.id} className="lb-row" style={{ alignItems: 'center' }}>
           <span style={{ flex: 1, minWidth: 0 }}>
-            <b>{r.name}</b> <span className="muted">· {r.hall} · ставок {r.minBet}–{fmt(r.maxBet)}</span>
+            <b>{r.name}</b> <span className="muted">· {game === 'roulette'
+              ? 'рулетка без ограничений стола'
+              : `${r.hall} · ставок ${r.minBet}–${fmt(r.maxBet)}`}</span>
             <div className="muted" style={{ fontSize: 12 }}>
               Игроков: {r.members.length}{r.bots.length ? ` + ${r.bots.length} ботов` : ''} · свободно мест: {r.freeSeats}
             </div>
@@ -406,6 +408,11 @@ export function RoomsLobby({ ctx, game, onEnter }: { ctx: Ctx; game: string; onE
           <button className="btn btn-emerald" style={{ padding: '9px 14px' }} onClick={() => join(r.id)}>Сесть</button>
         </div>
       ))}
+      {game === 'roulette' && (
+        <div className="muted" style={{ marginTop: 8 }}>
+          В рулетке ограничений стола нет: любая фишка от 1, максимум — только баланс игрока.
+        </div>
+      )}
       <h4 style={{ marginBottom: 6 }}>Создать комнату</h4>
       <input className="input" value={name} maxLength={40} onChange={e => setName(e.target.value)} style={{ width: '100%', padding: 11 }} />
       <div className="cat-row" style={{ marginTop: 8 }}>
@@ -618,13 +625,27 @@ export function OnlineRoulette({ ctx, room, onLeave }: { ctx: Ctx; room: any; on
   const r = state?.roulette;
   const place = async () => {
     if (!bets.length) return;
+    const total = bets.reduce((a, b) => a + b.amount, 0);
+    if (total > (ctx.me.wallet.chips ?? 0)) {
+      ctx.toast(`Ставка ${fmt(total)} больше баланса ${fmt(ctx.me.wallet.chips ?? 0)} — уменьшите фишки`);
+      return;
+    }
     try {
       await api.post('/api/rooms/roulette/bet', { roomId: room.id, bets });
       setBets([]); await load(); await ctx.refresh();
       audio.chip();
     } catch (e: any) { ctx.toast(e.message); }
   };
-  const addBet = (bet: any) => { setBets(prev => [...prev, { ...bet, amount: chip }]); audio.chipSoft?.(); };
+  const addBet = (bet: any) => {
+    if (chip < 1) { ctx.toast('Введите сумму фишки от 1'); return; }
+    setBets(prev => {
+      const key = `${bet.type}:${bet.value ?? ''}`;
+      const found = prev.find(b => `${b.type}:${b.value ?? ''}` === key);
+      if (found) return prev.map(b => (`${b.type}:${b.value ?? ''}` === key ? { ...b, amount: b.amount + chip } : b));
+      return [...prev, { ...bet, amount: chip }];
+    });
+    audio.chipSoft?.();
+  };
   return (
     <div>
       <div className="card" style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -652,11 +673,7 @@ export function OnlineRoulette({ ctx, room, onLeave }: { ctx: Ctx; room: any; on
         </div>}
       </div>
       <div className="card" style={{ marginTop: 12 }}>
-        <div className="cat-row">
-          {[10, 25, 50, 100, 250, 500].map(v => (
-            <button key={v} className={`cat-chip ${chip === v ? 'active' : ''}`} onClick={() => setChip(v)}>{v}</button>
-          ))}
-        </div>
+        <FreeChipPicker chip={chip} setChip={setChip} balance={ctx.me.wallet.chips} />
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 5, marginTop: 10 }}>
           {Array.from({ length: 37 }, (_, n) => (
             <button key={n} className="quick-btn" onClick={() => addBet({ type: 'straight', value: n })}
@@ -680,7 +697,9 @@ export function OnlineRoulette({ ctx, room, onLeave }: { ctx: Ctx; room: any; on
           <button className="btn btn-gold" disabled={!bets.length} onClick={place}>
             Поставить {fmt(bets.reduce((a, b) => a + b.amount, 0))}
           </button>
-          <button className="btn btn-ghost" onClick={() => setBets([])}>Очистить</button>
+          <button className="btn btn-ghost" disabled={!bets.length}
+            onClick={() => setBets(prev => prev.slice(0, -1))}>Отменить</button>
+          <button className="btn btn-ghost" disabled={!bets.length} onClick={() => setBets([])}>Очистить</button>
         </div>
       </div>
       <ChatPanel ctx={ctx} scope="room" scopeId={String(room.id)} game="roulette" compact />

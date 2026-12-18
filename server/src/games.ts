@@ -89,6 +89,25 @@ export function roulettePayout(bets: RouletteBet[], spin: number): number {
   return payout;
 }
 
+/** Strict roulette bet validation shared by solo and online rooms (5.0).
+ *  Returns an error message, or null when every bet field is valid. */
+export function rouletteBetsError(bets: unknown): string | null {
+  if (!Array.isArray(bets) || bets.length === 0 || bets.length > 60) return 'Нужны ставки';
+  const types = ['straight','split','street','corner','sixline','red','black','even','odd','low','high','dozen','column'];
+  let total = 0;
+  for (const b of bets as RouletteBet[]) {
+    if (!b || typeof b !== 'object' || !types.includes(b.type)) return 'Некорректная ставка';
+    if (!Number.isSafeInteger(b.amount) || b.amount < 1) return 'Ставка должна быть целым числом от 1 фишки';
+    if (['straight','split','street','corner','sixline'].includes(b.type) && !rouletteBetNumbers(b))
+      return 'Некорректная комбинация чисел для ставки';
+    if ((b.type === 'dozen' || b.type === 'column') && ![1, 2, 3].includes(b.value ?? 0)) return 'Значение 1–3';
+    total += b.amount;
+    if (!Number.isSafeInteger(total)) return 'Слишком большая суммарная ставка';
+  }
+  return null;
+}
+export const rouletteBetsTotal = (bets: RouletteBet[]) => bets.reduce((a, b) => a + b.amount, 0);
+
 // ---------- Slots (5 reels, pays for 3+ of a kind anywhere, scatter = free spins) ----------
 export interface SlotMachine {
   id: string; name: string; theme: string; freeSpins: number;

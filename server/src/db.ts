@@ -262,6 +262,15 @@ function seed(db: DB) {
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
     summary TEXT NOT NULL, net INTEGER NOT NULL, created_at INTEGER NOT NULL);
   `);
+  // 5.0 migrations (additive): server-measured active time for the wheel.
+  // presence.active/last_active_at track the visible+focused heartbeat;
+  // activity.active_ms keeps sub-second remainder so rounding loses nothing.
+  const pcols = db.prepare(`PRAGMA table_info(presence)`).all() as any[];
+  if (!pcols.some(c => c.name === 'active')) db.exec('ALTER TABLE presence ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  if (!pcols.some(c => c.name === 'last_active_at')) db.exec('ALTER TABLE presence ADD COLUMN last_active_at INTEGER');
+  const acols = db.prepare(`PRAGMA table_info(activity)`).all() as any[];
+  if (!acols.some(c => c.name === 'active_ms')) db.exec('ALTER TABLE activity ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0');
+  db.exec('UPDATE activity SET active_ms=active_seconds*1000 WHERE active_ms<active_seconds*1000');
   // 4.0: crash removed — refund any unfinished crash rounds exactly once
   const crashActive = db.prepare(`SELECT id,user_id,bet FROM game_rounds WHERE game='crash' AND status='active'`).all() as any[];
   for (const r of crashActive) {

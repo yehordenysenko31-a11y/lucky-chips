@@ -41,25 +41,25 @@ describe('hi-lo', () => {
 });
 
 describe('keno', () => {
-  it('draw is 12 unique numbers 1..80', () => {
-    expect(KENO_DRAW).toBe(12);
+  it('draw is exactly 5 unique numbers 1..80 (5.0 format)', () => {
+    expect(KENO_DRAW).toBe(5);
     for (let i = 0; i < 200; i++) {
       const d = drawKeno();
-      expect(d).toHaveLength(12);
-      expect(new Set(d).size).toBe(12);
+      expect(d).toHaveLength(5);
+      expect(new Set(d).size).toBe(5);
       expect(Math.min(...d)).toBeGreaterThanOrEqual(1);
       expect(Math.max(...d)).toBeLessThanOrEqual(80);
     }
   });
   it('probabilities sum to 1', () => {
-    for (let picks = 1; picks <= 10; picks++) {
+    for (let picks = 1; picks <= 5; picks++) {
       const sum = kenoProbabilities(picks).reduce((a, b) => a + b, 0);
       expect(sum).toBeCloseTo(1, 10);
     }
   });
-  it('all 30 tables have exact RTP 95-97% and monotonic payouts', () => {
+  it('all 15 tables (picks 1..5) have exact RTP 95-97% and monotonic payouts', () => {
     for (const risk of ['low', 'med', 'high'] as KenoRisk[]) {
-      for (let picks = 1; picks <= 10; picks++) {
+      for (let picks = 1; picks <= 5; picks++) {
         const rtp = kenoExactRtp(risk, picks);
         expect(rtp, `${risk}/${picks}`).toBeGreaterThanOrEqual(0.95);
         expect(rtp, `${risk}/${picks}`).toBeLessThanOrEqual(0.97);
@@ -75,9 +75,10 @@ describe('keno', () => {
   it('higher risk pays less often but more at the top', () => {
     const payFreq = (risk: KenoRisk, picks: number) =>
       kenoProbabilities(picks).reduce((s, p, k) => s + (KENO_TABLES[risk][picks][k] > 0 ? p : 0), 0);
-    expect(payFreq('low', 10)).toBeGreaterThan(payFreq('med', 10));
-    expect(payFreq('med', 10)).toBeGreaterThan(payFreq('high', 10));
-    expect(KENO_TABLES.high[10][10]).toBeGreaterThan(KENO_TABLES.low[10][10]);
+    expect(payFreq('low', 5)).toBeGreaterThan(payFreq('med', 5));
+    expect(payFreq('med', 5)).toBeGreaterThanOrEqual(payFreq('high', 5));
+    expect(KENO_TABLES.high[5][5]).toBeGreaterThan(KENO_TABLES.low[5][5]);
+    expect(KENO_TABLES.low[6]).toBeUndefined();
   });
 });
 

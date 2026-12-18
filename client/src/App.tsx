@@ -22,7 +22,7 @@ const GAME_LIST = [
   { id: 'hilo', nameKey: 'game.hilo', desc: 'Выше или ниже', rtp: 97, cat: 'cards' },
   { id: 'roulette', nameKey: 'game.roulette', desc: 'Европейская · стол и онлайн', rtp: 97.3, cat: 'arcade' },
   { id: 'slots', nameKey: 'game.slots', desc: 'Gold Seven · рычаг и автоспин', rtp: 96.8, cat: 'slots' },
-  { id: 'keno', nameKey: 'game.keno', desc: '12 шаров из 80 · 3 риска', rtp: 96, cat: 'arcade' },
+  { id: 'keno', nameKey: 'game.keno', desc: '5 шаров из 80 · выбор 1–5 чисел · 3 риска', rtp: 96, cat: 'arcade' },
   { id: 'scratch', nameKey: 'game.scratch', desc: '6 билетов · стирайте пальцем', rtp: 95, cat: 'arcade' },
   { id: 'mines', nameKey: 'game.mines', desc: '5×5 · provably fair', rtp: 97, cat: 'arcade' },
   { id: 'plinko', nameKey: 'game.plinko', desc: 'Шарики ×1–×5 без ожидания', rtp: 96.5, cat: 'arcade' },
@@ -50,7 +50,8 @@ export default function App() {
   const [activityView, setActivityView] = useState<'quests' | 'path' | 'tournaments' | 'leaderboards' | 'wheel'>('quests');
   const [friendsView, setFriendsView] = useState<'friends' | 'feed' | 'chat'>('friends');
   const toastTimer = useRef<number>();
-  const lastActive = useRef(Date.now());
+  const gameRef = useRef<string | null>(null);
+  gameRef.current = game;
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
@@ -92,12 +93,43 @@ export default function App() {
     const startAudio = () => audio.start();
     window.addEventListener('pointerdown', startAudio, { once: true });
     const breakTimer = window.setInterval(() => setBreakReminder(true), 45 * 60 * 1000);
+    // 5.0: активное время (колесо фортуны) считается ТОЛЬКО когда окно
+    // видимо И в фокусе. Heartbeat каждые 5 с; при сворачивании/потере
+    // фокуса один раз шлём active:false, время отсутствия не засчитывается.
+    const isActiveNow = () => document.visibilityState === 'visible' && document.hasFocus();
+    let wasActive = isActiveNow();
+    const sendPresence = (active: boolean) => {
+      api.post('/api/presence', { status: 'online', game: gameRef.current, active }).catch(() => {});
+    };
+    if (wasActive) sendPresence(true);
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') { lastActive.current = Date.now(); return; }
-      const seconds = Math.min(30, Math.round((Date.now() - lastActive.current) / 1000));
-      lastActive.current = Date.now();
-      api.post('/api/presence', { status: 'online', activeSeconds: seconds }).catch(() => {});
-    }, 20000);
+      const nowActive = isActiveNow();
+      if (nowActive) sendPresence(true);
+      else if (wasActive) sendPresence(false);
+      wasActive = nowActive;
+    }, 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (wasActive) sendPresence(false);
+        wasActive = false;
+      } else if (isActiveNow()) {
+        wasActive = true;
+        sendPresence(true); // возврат: сервер продолжает с этого момента, пауза не в счёт
+      }
+    };
+    const onBlur = () => {
+      if (wasActive) sendPresence(false);
+      wasActive = false;
+    };
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        wasActive = true;
+        sendPresence(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     const bb = (tg as any)?.BackButton;
     const onBack = () => { setGame(null); setOnlineRoom(null); setShowRooms(null); };
     try { bb?.onClick?.(onBack); } catch { /* noop */ }
@@ -105,6 +137,9 @@ export default function App() {
       window.removeEventListener('pointerdown', startAudio);
       window.clearInterval(breakTimer);
       window.clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       try { bb?.offClick?.(onBack); } catch { /* noop */ }
     };
   }, [refresh]);
@@ -155,7 +190,10 @@ export default function App() {
     setGame(id); setOnlineRoom(null); setShowRooms(null);
     const nextRecent = [id, ...recent.filter(x => x !== id)].slice(0, 6);
     api.post('/api/settings', { recentGames: nextRecent }).then(() => refresh()).catch(() => {});
-    api.post('/api/presence', { status: 'table', game: id, activeSeconds: 0 }).catch(() => {});
+    api.post('/api/presence', {
+      status: 'online', game: id,
+      active: document.visibilityState === 'visible' && document.hasFocus(),
+    }).catch(() => {});
   };
   const toggleFav = (id: string) => {
     haptic('light');
@@ -191,7 +229,7 @@ export default function App() {
           onClick={() => { setTab('activities'); setActivityView('wheel'); setGame(null); }}>🎡</button>
         <button className="icon-btn" aria-label="Ежедневный бонус"
           onClick={() => { setTab('activities'); setActivityView('quests'); setGame(null); }}>
-          🎁{me.dailyBonus.canClaim && <span className="dot" />}
+          🎁<span className="dot" />
         </button>
         <button className="icon-btn" aria-label="Настройки" onClick={() => { setTab('character'); setGame(null); }}>⚙️</button>
       </div>
@@ -202,16 +240,13 @@ export default function App() {
           exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
           {tab === 'games' && !game && (
             <div>
-              {(me.dailyBonus.canClaim || me.rescue.available || rewardsReady > 0) && (
-                <button className="card" style={{ width: '100%', textAlign: 'left', marginTop: 10, borderColor: 'rgba(212,175,55,.55)' }}
-                  onClick={() => { setTab('activities'); setActivityView(rewardsReady > 0 && !me.dailyBonus.canClaim ? 'path' : 'quests'); }}>
-                  🎁 {me.dailyBonus.canClaim
-                    ? `Ежедневный бонус: +${fmt(me.dailyBonus.nextReward)} фишек — забрать ›`
-                    : rewardsReady > 0
-                      ? `Наград за уровни готово: ${rewardsReady} — забрать ›`
-                      : 'Доступна помощь казино — забрать ›'}
-                </button>
-              )}
+              {/* 5.0: ежедневный бонус доступен всегда, баннер не прячем */}
+              <button className="card" style={{ width: '100%', textAlign: 'left', marginTop: 10, borderColor: 'rgba(212,175,55,.55)' }}
+                onClick={() => { setTab('activities'); setActivityView('quests'); }}>
+                🎁 Ежедневный бонус: +{fmt(me.dailyBonus.nextReward)} фишек — забрать ›
+                {rewardsReady > 0 && <span className="muted"> · наград за уровни готово: {rewardsReady}</span>}
+                {me.rescue.available && <span className="muted"> · доступна помощь казино</span>}
+              </button>
               <HallsBar ctx={ctx} />
               {recent.length > 0 && cat === 'all' && (
                 <>

@@ -56,21 +56,18 @@ export function hiloStep(currentRank: number, nextRank: number, choice: HiloChoi
 }
 
 // ============================ KENO ============================
-// Format choice (field 80, picks 1..10), comparing draw sizes D:
-//   D=20 (old): P(>=1 match) at 5 picks = 77%, at 10 picks = 95% — wins feel
-//     constant and cheap, exactly the complaint about the old economy.
-//   D=10: P(>=1) at 5 picks = 50%, at 1 pick = 12.5% — too dry for small
-//     tickets, top tiers almost unreachable.
-//   D=12: P(>=1) = 57% (5 picks) / 82% (10 picks) / 15% (1 pick),
-//     E[matches] = picks*0.15. Frequent small hits stay possible in low risk,
-//     while high tiers remain genuinely rare. Balanced -> KENO_DRAW = 12.
+// 5.0 format (owner spec): field 80, player picks 1..5 numbers, server
+// draws exactly 5 balls. P(>=1 match): 6.25% (1 pick) / 28.2% (5 picks);
+// matching all 5 picks is 1 in C(80,5)=24,040,016 — top tiers stay rare
+// while low risk pays something on ~28% of 5-pick tickets.
 export const KENO_FIELD = 80;
-export const KENO_DRAW = 12;
+export const KENO_DRAW = 5;
+export const KENO_MAX_PICKS = 5;
 export type KenoRisk = 'low' | 'med' | 'high';
 
 /** Exact hypergeometric probabilities: index = matches (0..picks). */
 export function kenoProbabilities(picks: number): number[] {
-  if (!Number.isInteger(picks) || picks < 1 || picks > 10) throw new Error('picks must be 1..10');
+  if (!Number.isInteger(picks) || picks < 1 || picks > KENO_MAX_PICKS) throw new Error('picks must be 1..5');
   // log-free multiplicative form keeps full double precision for these sizes
   const choose = (n: number, k: number): number => {
     if (k < 0 || k > n) return 0;
@@ -119,7 +116,7 @@ export const KENO_TABLES: Record<KenoRisk, Record<number, number[]>> = {
   low: {}, med: {}, high: {},
 };
 for (const risk of ['low', 'med', 'high'] as KenoRisk[]) {
-  for (let picks = 1; picks <= 10; picks++) KENO_TABLES[risk][picks] = buildKenoTable(risk, picks);
+  for (let picks = 1; picks <= KENO_MAX_PICKS; picks++) KENO_TABLES[risk][picks] = buildKenoTable(risk, picks);
 }
 
 export function kenoExactRtp(risk: KenoRisk, picks: number): number {
@@ -181,12 +178,19 @@ function tiers(topMult: number, topProb: number, doubleTop = false): ScratchTier
 // high; the tables below use topProb/topMult pairs that land EV in 0.92-0.97
 // (verified by scratchExactRtp and the simulation test).
 
+// 5.0: one continuous coating over the whole ticket — no separate cells to
+// scratch. The player erases at least 70% of the coating by hand; there is
+// no "scratch all" button and no auto-reveal.
 const SCRATCH_RULES =
-  'Сотрите все 8 ячеек. Три одинаковых символа = приз: выплата = цена билета × множитель символа. ' +
-  'Жемчужины и опыт в ячейках начисляются дополнительно.';
+  'Билет покрыт единым слоем без отдельных квадратиков: зажмите и водите по всему полю, ' +
+  'чтобы стереть не менее 70% покрытия вручную. Автооткрытия нет. ' +
+  'Три одинаковых символа = приз: выплата = цена билета × множитель символа. ' +
+  'Жемчужины и опыт под слоем начисляются дополнительно.';
 const SCRATCH_RULES_BLACK =
-  'Сотрите все 8 ячеек. Три одинаковых символа = приз: выплата = цена билета × множитель символа. ' +
-  'В топ-призе ячейка ×2 удваивает выплату. Жемчужины и опыт в ячейках начисляются дополнительно.';
+  'Билет покрыт единым слоем без отдельных квадратиков: зажмите и водите по всему полю, ' +
+  'чтобы стереть не менее 70% покрытия вручную. Автооткрытия нет. ' +
+  'Три одинаковых символа = приз: выплата = цена билета × множитель символа. ' +
+  'В топ-призе символ ×2 удваивает выплату. Жемчужины и опыт под слоем начисляются дополнительно.';
 
 function makeTicket(id: string, name: string, price: number, topMult: number, topProb: number, doubleTop = false): ScratchTicket {
   const ts = tiers(topMult, topProb, doubleTop);

@@ -42,6 +42,49 @@ export function BetBox({ bet, setBet, disabled, maxBet = 5000 }: { bet: number; 
   );
 }
 
+/**
+ * 5.0: свободная фишка рулетки. Любая сумма от 1 — без максимума стола,
+ * зала или уровня; единственное ограничение при отправке — баланс.
+ * Пресеты остаются для скорости.
+ */
+export function FreeChipPicker({ chip, setChip, balance, disabled }: {
+  chip: number; setChip: (n: number) => void; balance?: number; disabled?: boolean;
+}) {
+  const presets = [10, 25, 50, 100, 250, 500, 1000];
+  return (
+    <div>
+      <div className="chip-select">
+        {presets.map(v => (
+          <button key={v} disabled={disabled} aria-label={`Фишка ${v}`} className={chip === v ? 'sel' : ''}
+            onClick={() => { audio.chip(); haptic('light'); setChip(v); }}>
+            <Chip value={v} size={48} />
+          </button>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', marginTop: 8 }}>
+        <button className="btn btn-ghost" style={{ width: 52, padding: 10 }} disabled={disabled}
+          onClick={() => { audio.click(); setChip(Math.max(1, Math.floor(chip / 2))); }}>½</button>
+        <input type="number" inputMode="numeric" min={1} disabled={disabled}
+          aria-label="Своя сумма фишки" placeholder="Своя сумма"
+          value={chip > 0 ? chip : ''}
+          style={{ flex: 1, minWidth: 0, textAlign: 'center', fontSize: 17, fontWeight: 800 }}
+          onChange={e => setChip(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+          onBlur={() => setChip(Math.max(1, chip || 1))} />
+        <button className="btn btn-ghost" style={{ width: 52, padding: 10 }} disabled={disabled}
+          onClick={() => { audio.click(); setChip(Math.max(1, chip) * 2); }}>×2</button>
+        {balance !== undefined && (
+          <button className="btn btn-ghost" style={{ width: 74, padding: 10 }} disabled={disabled || balance < 1}
+            onClick={() => { audio.chip(); setChip(Math.max(1, Math.floor(balance))); }}>ВСЁ</button>
+        )}
+      </div>
+      <div className="muted" style={{ textAlign: 'center', marginTop: 6, fontSize: 12.5 }}>
+        Ограничений стола нет: фишка от 1 фишки, максимум — только ваш баланс
+        {balance !== undefined ? ` (${fmt(balance)} фишек)` : ''}.
+      </div>
+    </div>
+  );
+}
+
 function Banner({ data }: { data: any }) {
   if (!data || data.net === undefined) return <div className="result-banner" />;
   const win = data.net > 0, push = data.net === 0;
@@ -249,6 +292,7 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
 
   const addBet = (b: Omit<RB, 'amount'>) => {
     if (busy || spinning) return;
+    if (chip < 1) { ctx.toast('Введите сумму фишки от 1'); return; }
     audio.chip(); haptic('light');
     setResult(null);
     setBets(prev => {
@@ -267,6 +311,10 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
 
   const spin = async () => {
     if (!bets.length) { ctx.toast('Сначала поставьте фишки на стол'); return; }
+    if (total > (ctx.me.wallet.chips ?? 0)) {
+      ctx.toast(`Ставка ${fmt(total)} больше баланса ${fmt(ctx.me.wallet.chips ?? 0)} — уменьшите фишки`);
+      return;
+    }
     setBusy(true); setResult(null); setView('wheel');
     try {
       const r = await api.post('/api/games/roulette', { bets });
@@ -404,14 +452,11 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       )}
-      <div className="chip-select">
-        {[10, 25, 50, 100, 250, 500, 1000].map(v => (
-          <button key={v} className={chip === v ? 'sel' : ''} onClick={() => { audio.chip(); setChip(v); }}>
-            <Chip value={v} size={48} />
-          </button>
-        ))}
+      <FreeChipPicker chip={chip} setChip={setChip} balance={ctx.me.wallet.chips} disabled={busy || spinning} />
+      <div style={{ textAlign: 'center', fontWeight: 800, marginTop: 8 }}>
+        Общая ставка: {fmt(total)} фишек
+        {total > (ctx.me.wallet.chips ?? 0) && <span style={{ color: '#ff8a8e' }}> · больше баланса</span>}
       </div>
-      <div style={{ textAlign: 'center', fontWeight: 800 }}>Общая ставка: {fmt(total)} фишек</div>
       <div className="quick-row">
         <button className="quick-btn" disabled={busy || !bets.length} onClick={() => setBets(b => b.slice(0, -1))}>Отменить</button>
         <button className="quick-btn" disabled={busy || !bets.length} onClick={() => setBets([])}>Очистить</button>
@@ -462,16 +507,45 @@ export function Mines({ ctx }: { ctx: Ctx }) {
         <div className="mines-grid">
           {Array.from({ length: 25 }, (_, i) => {
             const revealed = state?.revealed.includes(i);
-            const isMine = state?.finished && state.minePositions?.includes(i);
+            const finished = !!state?.finished;
+            const isMine = finished && state.minePositions?.includes(i);
             const exploded = state?.explodedCell === i;
+            // 5.0: после проигрыша и после cashout показываем ВСЁ поле —
+            // все мины бомбами, все безопасные клетки кристаллами
+            // (открытые ярко, неоткрытые приглушённо).
+            const hiddenGem = finished && !isMine && !revealed;
+            const cls = [
+              'mine-cell',
+              revealed && !isMine ? 'safe' : '',
+              exploded ? 'boom' : isMine ? 'mine-shown' : '',
+              hiddenGem ? 'gem-shown' : '',
+            ].join(' ');
             return (
-              <motion.button key={i} className={`mine-cell ${revealed ? 'safe' : ''} ${exploded ? 'boom' : isMine ? 'mine-shown' : ''}`}
-                whileTap={{ scale: 0.92 }} disabled={busy || !active || revealed} onClick={() => reveal(i)}>
-                {exploded || isMine ? <MineBomb size={34} /> : revealed ? <DiamondGem size={34} /> : <span style={{ opacity: 0.35, fontSize: 18 }}>✦</span>}
+              <motion.button key={i} className={cls}
+                initial={finished ? { scale: 0.7, opacity: 0.4 } : false}
+                animate={{ scale: exploded ? 1.12 : 1, opacity: 1 }}
+                transition={{ delay: finished ? i * 0.018 : 0, duration: 0.25 }}
+                whileTap={{ scale: 0.92 }} disabled={busy || !active || revealed} onClick={() => reveal(i)}
+                aria-label={exploded ? 'Взорвавшаяся мина' : isMine ? 'Мина' : hiddenGem ? 'Скрытый кристалл' : revealed ? 'Кристалл' : `Клетка ${i + 1}`}>
+                {exploded || isMine
+                  ? <span style={{ opacity: exploded ? 1 : 0.85, filter: exploded ? 'drop-shadow(0 0 10px rgba(229,72,77,.95))' : undefined, display: 'flex' }}>
+                      <MineBomb size={exploded ? 40 : 34} />
+                    </span>
+                  : revealed
+                    ? <DiamondGem size={34} />
+                    : hiddenGem
+                      ? <span style={{ opacity: 0.42, filter: 'saturate(.55)', display: 'flex' }}><DiamondGem size={30} /></span>
+                      : <span style={{ opacity: 0.35, fontSize: 18 }}>✦</span>}
               </motion.button>
             );
           })}
         </div>
+        {state?.finished && (
+          <div className="muted" style={{ textAlign: 'center', fontSize: 12.5 }}>
+            💣 — все мины{state.explodedCell !== undefined ? ' (взорвавшаяся выделена)' : ''} ·
+            💎 яркие — открытые вами, приглушённые — оставшиеся кристаллы
+          </div>
+        )}
         {state?.finished && (
           <div className="fair-box">
             Provably fair · hash: {state.serverSeedHash}<br />

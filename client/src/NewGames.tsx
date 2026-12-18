@@ -233,7 +233,7 @@ const KENO_RISKS: { id: KenoRisk; name: string }[] = [
 
 export function Keno({ ctx }: { ctx: Ctx }) {
   const kenoCfg = (ctx.config?.keno ?? {}) as { draw?: number; tables?: Record<string, Record<string, number[]>> };
-  const drawCount = Number(kenoCfg.draw) || 10;
+  const drawCount = 5; // 5.0: выпадает ровно 5 шаров (серверная таблица та же)
   const tables = kenoCfg.tables ?? {};
 
   const [bet, setBet] = useState(50);
@@ -259,14 +259,14 @@ export function Keno({ ctx }: { ctx: Ctx }) {
     setRevealed([]);
     setPicks(prev => {
       if (prev.includes(n)) return prev.filter(x => x !== n);
-      if (prev.length >= 10) { ctx.toast('Можно выбрать не больше 10 чисел'); return prev; }
+      if (prev.length >= 5) { ctx.toast('Можно выбрать не больше 5 чисел'); return prev; }
       return [...prev, n].sort((a, b) => a - b);
     });
   };
 
   const randomPicks = () => {
     if (busy) return;
-    const count = picks.length > 0 ? picks.length : 5;
+    const count = 5; // «Случайно» всегда ставит ровно 5 чисел
     const pool = Array.from({ length: 80 }, (_, i) => i + 1);
     const chosen: number[] = [];
     while (chosen.length < count) {
@@ -281,7 +281,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
 
   const play = async () => {
     if (busy) return;
-    if (picks.length === 0) { ctx.toast('Выберите от 1 до 10 чисел'); return; }
+    if (picks.length === 0) { ctx.toast('Выберите от 1 до 5 чисел'); return; }
     setBusy(true);
     setResult(null);
     setRevealed([]);
@@ -317,7 +317,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
         <div className="hand-label">
           {busy
             ? `Лототрон крутится… выпало ${revealed.length} из ${drawCount}`
-            : `Выберите 1–10 чисел · выпадает ${drawCount} шаров из 80`}
+            : `Выберите 1–5 чисел · выпадает ${drawCount} шаров из 80`}
         </div>
 
         {/* лототрон */}
@@ -365,7 +365,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
           <button className="quick-btn" disabled={busy || lastTicket.length === 0}
             onClick={() => { setPicks([...lastTicket]); setRevealed([]); setResult(null); }}>Повтор билета</button>
           <span className="quick-btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            Выбрано: {picks.length}/10
+            Выбрано: {picks.length}/5
           </span>
         </div>
 
@@ -403,15 +403,32 @@ export function Keno({ ctx }: { ctx: Ctx }) {
             : ''}
         </div>
 
-        <BetBox bet={bet} setBet={setBet} disabled={busy} />
+      </div>
+      {/* 5.0: липкая панель действий — кнопка «Играть» всегда видна
+          и на ПК, и на мобильном, не уезжает под навигацию */}
+      <div className="ng-keno-bar">
+        <div className="mech-plinko-row">
+          <button className="btn btn-ghost mech-plinko-half" disabled={busy}
+            onClick={() => setBet(Math.max(10, Math.floor(bet / 2)))}>½</button>
+          <input className="mech-plinko-bet" type="number" value={bet} min={10} inputMode="numeric"
+            aria-label="Ставка" disabled={busy}
+            onChange={e => setBet(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+            onBlur={() => setBet(Math.max(10, Math.min(25000, bet || 10)))} />
+          <button className="btn btn-ghost mech-plinko-half" disabled={busy}
+            onClick={() => setBet(Math.min(25000, bet * 2))}>×2</button>
+          <span className="quick-btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 12px' }}>
+            {picks.length}/5 чисел
+          </span>
+        </div>
         <button className="btn btn-gold" disabled={busy || picks.length === 0} onClick={play}
           style={{ width: '100%', padding: 15, fontSize: 16 }}>
-          {busy ? 'Шары выпадают…' : `Играть · ${fmt(bet)} фишек`}
+          {busy ? 'Шары выпадают…' : picks.length === 0 ? 'Выберите 1–5 чисел' : `Играть · ${fmt(bet)} фишек`}
         </button>
       </div>
       <p className="muted" style={{ marginTop: 10, lineHeight: 1.5 }}>
-        Из 80 чисел сервер разыгрывает {drawCount} уникальных шаров. Выплата зависит от числа выбранных
-        чисел, совпадений и уровня риска — таблица выше показывает множители до начала игры.
+        Выбирайте от 1 до 5 чисел из 80 — сервер разыгрывает ровно {drawCount} уникальных шаров.
+        Кнопка «Случайно» всегда ставит 5 чисел. Выплата зависит от числа выбранных чисел,
+        совпадений и уровня риска — таблица выше показывает множители до начала игры.
       </p>
     </GameShell>
   );
@@ -428,6 +445,7 @@ interface ScratchActive {
   payoutChips?: number;
   claimed?: boolean;
   scratched?: number[];
+  totalProgress?: number;
 }
 
 /** Дизайны шести билетов — по порядку каталога (от дешёвого к дорогому). */
@@ -445,10 +463,12 @@ const CELL_ICONS: Record<string, string> = {
   mult: '✖️', multiplier: '✖️', empty: '·', none: '·', symbol: '🍀', bonus: '🎁',
 };
 
-const SCRATCH_W = 300;
-const SCRATCH_H = 168;
-const BRUSH_R = 13; // кисть ~26 px во внутреннем разрешении canvas
-const VIEWED_AT = 0.55;
+// 5.0: ОДНО общее поле билета без отдельных квадратиков и рамок ячеек.
+// 8 результатов лежат под единым серебристым покрытием.
+const SCRATCH_W = 640;
+const SCRATCH_H = 420;
+const BRUSH_R = 36; // кисть во внутреннем разрешении canvas
+const CLAIM_AT = 0.7; // забрать можно после стирания 70% поля
 
 /** Детерминированный ГПСЧ, чтобы восстановленное покрытие выглядело одинаково. */
 function seededRand(seed: number) {
@@ -482,7 +502,7 @@ function paintCoating(c: CanvasRenderingContext2D) {
   c.restore();
   // зерно серебристой пыли
   const rand = seededRand(1234567);
-  for (let i = 0; i < 2600; i++) {
+  for (let i = 0; i < 5200; i++) {
     const x = rand() * SCRATCH_W, y = rand() * SCRATCH_H;
     c.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,.35)' : 'rgba(60,70,90,.28)';
     c.fillRect(x, y, 1.6, 1.6);
@@ -491,10 +511,12 @@ function paintCoating(c: CanvasRenderingContext2D) {
   c.lineWidth = 3;
   c.strokeRect(4, 4, SCRATCH_W - 8, SCRATCH_H - 8);
   c.fillStyle = 'rgba(55,65,85,.75)';
-  c.font = '900 30px sans-serif';
+  c.font = '900 54px sans-serif';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.fillText('★ ★ ★', SCRATCH_W / 2, SCRATCH_H / 2);
+  c.fillText('★  LUCKY  ★', SCRATCH_W / 2, SCRATCH_H / 2 - 30);
+  c.font = '800 30px sans-serif';
+  c.fillText('сотрите покрытие', SCRATCH_W / 2, SCRATCH_H / 2 + 34);
 }
 
 function eraseCircle(c: CanvasRenderingContext2D, x: number, y: number, r: number) {
@@ -517,12 +539,11 @@ function erasedFraction(canvas: HTMLCanvasElement): number {
   return total ? erased / total : 0;
 }
 
-function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
-  cell: ScratchCellData;
-  index: number;
+function ScratchField({ cells, seed, initialProgress, onProgress }: {
+  cells: ScratchCellData[];
   seed: number;
   initialProgress: number;
-  onProgress: (index: number, fraction: number) => void;
+  onProgress: (fraction: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const scratchingRef = useRef(false);
@@ -530,12 +551,11 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
   const baseRef = useRef({ stored: clamp01(initialProgress), measuredAtRestore: 0 });
   const lastMeasureRef = useRef(0);
   const lastSoundRef = useRef(0);
-  const [progress, setProgress] = useState(clamp01(initialProgress));
   const [dust, setDust] = useState<{ id: number; x: number; y: number; dx: number; dy: number }[]>([]);
   const dustIdRef = useRef(0);
-  const viewed = progress >= VIEWED_AT;
 
-  // покрытие + восстановление уже стёртой части (остатки покрытия НЕ исчезают сами)
+  // единое покрытие + приблизительное восстановление уже стёртой части
+  // (остатки покрытия сами НЕ исчезают)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -544,15 +564,14 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
     paintCoating(c);
     const stored = clamp01(initialProgress);
     if (stored > 0) {
-      const rand = seededRand(seed * 7919 + index * 104729 + 17);
-      const strokes = Math.round(stored * 130);
+      const rand = seededRand(seed * 7919 + 17);
+      const strokes = Math.round(stored * 340);
       for (let i = 0; i < strokes; i++) {
         eraseCircle(c, rand() * SCRATCH_W, rand() * SCRATCH_H, BRUSH_R * (0.8 + rand() * 0.5));
       }
     }
     baseRef.current = { stored, measuredAtRestore: erasedFraction(canvas) };
-    setProgress(stored);
-    // только при монтировании ячейки конкретного билета
+    // только при монтировании поля конкретного билета
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -564,12 +583,8 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
     if (!canvas) return;
     const f = erasedFraction(canvas);
     const current = clamp01(baseRef.current.stored + (f - baseRef.current.measuredAtRestore));
-    setProgress(prev => {
-      const next = Math.max(prev, current);
-      if (Math.abs(next - prev) > 0.004) onProgress(index, next);
-      return next;
-    });
-  }, [index, onProgress]);
+    onProgress(current);
+  }, [onProgress]);
 
   const pointFromEvent = (e: React.PointerEvent) => {
     const canvas = canvasRef.current!;
@@ -589,8 +604,9 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
     const p = pointFromEvent(e);
     const last = lastPointRef.current;
     if (last) {
+      // интерполяция линии: покрытие стирается непрерывно под курсором
       const dist = Math.hypot(p.x - last.x, p.y - last.y);
-      const steps = Math.max(1, Math.floor(dist / 6));
+      const steps = Math.max(1, Math.floor(dist / 8));
       for (let i = 1; i <= steps; i++) {
         eraseCircle(c, last.x + ((p.x - last.x) * i) / steps, last.y + ((p.y - last.y) * i) / steps, BRUSH_R);
       }
@@ -598,8 +614,7 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
       eraseCircle(c, p.x, p.y, BRUSH_R);
     }
     lastPointRef.current = { x: p.x, y: p.y };
-    // серебристая пыль
-    if (Math.random() < 0.55) {
+    if (Math.random() < 0.5) {
       const id = ++dustIdRef.current;
       const particle = { id, x: p.cssX, y: p.cssY, dx: (Math.random() - 0.5) * 34, dy: 12 + Math.random() * 26 };
       setDust(d => [...d.slice(-14), particle]);
@@ -613,16 +628,28 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
     measure();
   };
 
-  const icon = CELL_ICONS[String(cell.type ?? '').toLowerCase()] ?? '★';
-  const isEmpty = ['empty', 'none'].includes(String(cell.type ?? '').toLowerCase());
-
   return (
-    <div className={`ng-scratch-cell ${viewed ? 'viewed' : ''}`}>
-      <div className="ng-scratch-under">
-        <div style={{ fontSize: 26, lineHeight: 1 }}>{icon}</div>
-        <div style={{ fontWeight: 900, fontSize: 15, marginTop: 3 }}>
-          {cell.label ?? (isEmpty ? 'Пусто' : cell.value !== undefined ? fmt(Number(cell.value)) : 'Приз')}
-        </div>
+    <div className="ng-scratch-field">
+      {/* 8 результатов на одном билете: без сетки, рамок и бордеров */}
+      <div className="ng-scratch-results" aria-hidden>
+        {cells.slice(0, 8).map((cell, i) => {
+          const icon = CELL_ICONS[String(cell.type ?? '').toLowerCase()] ?? '★';
+          const isEmpty = ['empty', 'none'].includes(String(cell.type ?? '').toLowerCase());
+          return (
+            <div key={i} className="ng-scratch-result">
+              <div style={{ fontSize: 30, lineHeight: 1 }}>{icon}</div>
+              <div style={{ fontWeight: 900, fontSize: 15, marginTop: 4 }}>
+                {cell.label ?? (isEmpty ? 'Пусто'
+                  : cell.type === 'xp' ? `+${cell.value} XP`
+                  : cell.type === 'pearls' ? `+${cell.value} 💎`
+                  : cell.type === 'mult' ? `×${cell.value}`
+                  : cell.type === 'symbol' ? 'Символ'
+                  : cell.value !== undefined && Number.isFinite(Number(cell.value)) ? fmt(Number(cell.value))
+                  : 'Приз')}
+              </div>
+            </div>
+          );
+        })}
       </div>
       <canvas
         ref={canvasRef}
@@ -643,7 +670,6 @@ function ScratchCell({ cell, index, seed, initialProgress, onProgress }: {
       {dust.map(d => (
         <span key={d.id} className="ng-dust" style={{ left: d.x, top: d.y, ['--dx' as any]: `${d.dx}px`, ['--dy' as any]: `${d.dy}px` }} />
       ))}
-      <span className="ng-scratch-badge">{viewed ? '✓ просмотрена' : `${Math.round(progress * 100)}%`}</span>
     </div>
   );
 }
@@ -652,19 +678,23 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
   const [tickets, setTickets] = useState<ScratchTicketDef[]>([]);
   const [active, setActive] = useState<ScratchActive | null>(null);
   const [history, setHistory] = useState<ScratchActive[]>([]);
-  const [progress, setProgress] = useState<number[]>(Array(8).fill(0));
+  const [progress, setProgress] = useState(0); // общий прогресс поля 0..1
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [claimedResult, setClaimedResult] = useState<{ chips: number; pearls: number; xp: number } | null>(null);
   const saveTimerRef = useRef<number | null>(null);
-  const progressRef = useRef<number[]>(Array(8).fill(0));
+  const progressRef = useRef(0);
   const activeIdRef = useRef<string | number | null>(null);
 
   const openTicket = useCallback((t: ScratchActive | null) => {
     activeIdRef.current = t && !t.claimed ? t.id : null;
     setActive(t);
     setClaimedResult(null);
-    const p = Array.from({ length: 8 }, (_, i) => clamp01(Number(t?.scratched?.[i]) || 0));
+    // общий прогресс: totalProgress, иначе среднее legacy-массива scratched
+    const legacy = Array.isArray(t?.scratched) && t.scratched.length
+      ? t.scratched.reduce((a, v) => a + clamp01(Number(v) || 0), 0) / t.scratched.length
+      : 0;
+    const p = clamp01(Number(t?.totalProgress ?? legacy) || 0);
     progressRef.current = p;
     setProgress(p);
   }, []);
@@ -702,28 +732,40 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
     await ctx.refresh();
   };
 
-  const handleProgress = useCallback((index: number, fraction: number) => {
-    progressRef.current = progressRef.current.map((p, i) => (i === index ? Math.max(p, fraction) : p));
-    setProgress([...progressRef.current]);
+  const handleProgress = useCallback((fraction: number) => {
+    const next = Math.max(progressRef.current, clamp01(fraction));
+    if (next === progressRef.current) return;
+    progressRef.current = next;
+    setProgress(next);
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       const id = activeIdRef.current;
       if (id !== null) {
-        api.post('/api/scratch/progress', { id, scratched: progressRef.current })
-          .catch(() => { /* сохраним при следующем движении */ });
+        api.post('/api/scratch/progress', {
+          id,
+          scratched: Array(8).fill(progressRef.current), // legacy-совместимость
+          totalProgress: progressRef.current,
+        }).catch(() => { /* сохраним при следующем движении */ });
       }
     }, 800);
   }, []);
 
-  const viewedCount = progress.filter(p => p >= VIEWED_AT).length;
-  const allViewed = !!active && viewedCount >= 8;
+  const canClaim = !!active && progress >= CLAIM_AT;
 
   const claim = async () => {
-    if (!active || busy || !allViewed) return;
+    if (!active || busy || !canClaim) return;
     setBusy(true);
     // сначала фиксируем финальный прогресс, затем забираем выплату ровно один раз
-    await api.post('/api/scratch/progress', { id: active.id, scratched: progressRef.current }).catch(() => {});
-    const r = await call(ctx, () => api.post('/api/scratch/claim', { id: active.id }));
+    await api.post('/api/scratch/progress', {
+      id: active.id,
+      scratched: Array(8).fill(progressRef.current),
+      totalProgress: progressRef.current,
+    }).catch(() => {});
+    const r = await call(ctx, () => api.post('/api/scratch/claim', {
+      id: active.id,
+      scratched: Array(8).fill(progressRef.current),
+      totalProgress: progressRef.current,
+    }));
     setBusy(false);
     if (!r) return;
     const res = {
@@ -762,25 +804,28 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
           </div>
           {activeDef?.rulesRu && <p className="muted" style={{ margin: '6px 0 0', lineHeight: 1.45 }}>{activeDef.rulesRu}</p>}
           <div className="hand-label" style={{ color: activeTheme.accent }}>
-            Сотрите все 8 ячеек пальцем · просмотрено {viewedCount}/8
+            Зажмите и водите по всему билету — покрытие стирается под пальцем · стёрто {Math.round(progress * 100)}%
           </div>
-          <div className="ng-scratch-grid">
-            {(active.cells ?? []).slice(0, 8).map((cell, i) => (
-              <ScratchCell
-                key={`${active.id}:${i}`}
-                cell={cell}
-                index={i}
-                seed={Number(active.id) || 1}
-                initialProgress={clamp01(Number(active.scratched?.[i]) || 0)}
-                onProgress={handleProgress}
-              />
-            ))}
+          <ScratchField
+            key={String(active.id)}
+            cells={active.cells ?? []}
+            seed={Number(active.id) || 1}
+            initialProgress={progress}
+            onProgress={handleProgress}
+          />
+          <div className="ng-wheel-progress" aria-hidden>
+            <div className="ng-wheel-progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
+          </div>
+          <div className="muted" style={{ marginTop: 4, fontSize: 12.5 }}>
+            {progress >= CLAIM_AT
+              ? 'Покрытие стёрто достаточно — можно забирать выигрыш (остатки можно дотереть).'
+              : `Забрать выигрыш можно после стирания ${Math.round(CLAIM_AT * 100)}% поля.`}
           </div>
 
-          {allViewed && !active.claimed && (
+          {canClaim && !active.claimed && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
               <div className="result-banner win">
-                Все ячейки открыты{active.payoutChips !== undefined ? ` · выплата ${fmt(Number(active.payoutChips) || 0)} фишек` : ''}
+                Поле открыто{active.payoutChips !== undefined ? ` · выплата ${fmt(Number(active.payoutChips) || 0)} фишек` : ''}
               </div>
               <button className="btn btn-gold" disabled={busy} onClick={claim}
                 style={{ width: '100%', padding: 15, fontSize: 16 }}>
@@ -806,8 +851,8 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
       ) : (
         <>
           <p className="muted" style={{ marginTop: 10, lineHeight: 1.5 }}>
-            Билеты покупаются только за виртуальные фишки. Результат фиксируется сервером в момент покупки,
-            покрытие каждой из 8 ячеек стирается вручную — автооткрытия нет.
+            Билеты покупаются только за виртуальные фишки. Результат фиксируется сервером в момент покупки.
+            На билете одно общее поле: зажмите и водите по всему покрытию — автооткрытия и кнопки «стереть всё» нет.
           </p>
           <div className="ng-scratch-catalog">
             {tickets.map((def, i) => {
@@ -889,38 +934,89 @@ export function FortuneWheel({ ctx }: { ctx: Ctx }) {
   const pointerAngleRef = useRef(0);
   const spinningRef = useRef(false);
 
-  const load = useCallback(async () => {
-    const r = await call(ctx, () => api.get('/api/wheel'));
-    setLoading(false);
-    if (!r) return;
+  // 5.0: таймер колеса. Локальный отсчёт двигается ТОЛЬКО когда окно
+  // видимо и в фокусе; синхронизация с сервером не откатывает таймер вверх
+  // (сворачивание/разворачивание не сбрасывает и не добавляет время).
+  const secondsLeftRef = useRef<number | null>(null);
+  const activeSecondsRef = useRef(0);
+  const spinsRef = useRef(0);
+  const forceSyncRef = useRef(true); // первая загрузка и после спина — доверяем серверу полностью
+  const lastCheckRef = useRef(0);
+  const loadingRef = useRef(false);
+
+  const applyServer = useCallback((r: any) => {
     if (Array.isArray(r.segments)) setSegments(r.segments);
-    setSpinsAvailable(Number(r.spinsAvailable) || 0);
-    setActiveSeconds(Number(r.activeSecondsToday) || 0);
-    setSecondsLeft(r.nextSpinInSeconds === null || r.nextSpinInSeconds === undefined
-      ? null : Math.max(0, Number(r.nextSpinInSeconds) || 0));
     if (Array.isArray(r.history)) setHistory(r.history);
-  }, [ctx]);
+    const serverSpins = Number(r.spinsAvailable) || 0;
+    const serverActive = Number(r.activeSecondsToday) || 0;
+    const serverLeft = r.nextSpinInSeconds === null || r.nextSpinInSeconds === undefined
+      ? null : Math.max(0, Number(r.nextSpinInSeconds) || 0);
+    setSpinsAvailable(serverSpins);
+    spinsRef.current = serverSpins;
+    const newDay = serverActive < activeSecondsRef.current - 60; // сброс в 00:00
+    if (forceSyncRef.current || newDay || secondsLeftRef.current === null) {
+      activeSecondsRef.current = serverActive;
+      secondsLeftRef.current = serverLeft;
+    } else {
+      // накопленное активное время никогда не уменьшается
+      activeSecondsRef.current = Math.max(activeSecondsRef.current, serverActive);
+      if (serverLeft === null) {
+        secondsLeftRef.current = null;
+      } else if (secondsLeftRef.current !== null && secondsLeftRef.current <= 0 && serverSpins <= 0) {
+        secondsLeftRef.current = 0; // уже на нуле: ждём вращение, вверх не откатываем
+      } else if (secondsLeftRef.current !== null) {
+        secondsLeftRef.current = Math.min(secondsLeftRef.current, serverLeft);
+      } else {
+        secondsLeftRef.current = serverLeft;
+      }
+    }
+    forceSyncRef.current = false;
+    setActiveSeconds(activeSecondsRef.current);
+    setSecondsLeft(secondsLeftRef.current);
+  }, []);
+
+  const load = useCallback(async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    try {
+      const r = await call(ctx, () => api.get('/api/wheel'));
+      setLoading(false);
+      if (r) applyServer(r);
+    } finally {
+      loadingRef.current = false;
+    }
+  }, [ctx, applyServer]);
 
   useEffect(() => { void load(); }, [load]);
 
-  // локальный секундный счётчик: страница не перезагружается, кнопка оживает сама
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setSecondsLeft(prev => {
-        if (prev === null) return prev;
-        if (prev <= 1) {
-          window.setTimeout(() => { void load(); }, 0);
-          return 0;
-        }
-        return prev - 1;
-      });
-      setActiveSeconds(prev => prev + 1);
+    const isActiveNow = () => document.visibilityState === 'visible' && document.hasFocus();
+    // локальный секундный счётчик — только в активном окне
+    const tick = window.setInterval(() => {
+      if (!isActiveNow()) return; // свёрнуто/без фокуса: время не идёт и не сбрасывается
+      activeSecondsRef.current += 1;
+      setActiveSeconds(activeSecondsRef.current);
+      if (secondsLeftRef.current !== null && secondsLeftRef.current > 0) {
+        secondsLeftRef.current -= 1;
+        setSecondsLeft(secondsLeftRef.current);
+      }
+      // дошли до нуля, а вращения ещё нет — проверяем сервер, показываем 0
+      if (secondsLeftRef.current === 0 && spinsRef.current <= 0
+        && Date.now() - lastCheckRef.current >= 2000) {
+        lastCheckRef.current = Date.now();
+        void load();
+      }
     }, 1000);
-    const onVis = () => { if (!document.hidden) void load(); };
-    document.addEventListener('visibilitychange', onVis);
+    // периодическая синхронизация ~5 с (без визуального отката вверх)
+    const sync = window.setInterval(() => { if (isActiveNow()) void load(); }, 5000);
+    const onReturn = () => { if (isActiveNow()) void load(); };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
     return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(tick);
+      window.clearInterval(sync);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
   }, [load]);
@@ -1003,6 +1099,7 @@ export function FortuneWheel({ ctx }: { ctx: Ctx }) {
     haptic('success');
     spinningRef.current = false;
     setSpinning(false);
+    forceSyncRef.current = true; // после спина таймер следующего вращения задаёт сервер
     await ctx.refresh();
     await load();
   };
@@ -1028,16 +1125,19 @@ export function FortuneWheel({ ctx }: { ctx: Ctx }) {
             ? 'Загружаем колесо…'
             : spinsAvailable > 0
               ? `Доступно бесплатных вращений: ${spinsAvailable}`
-              : secondsLeft !== null
+              : secondsLeft !== null && secondsLeft > 0
                 ? `До следующего вращения — ${fmtCountdown(secondsLeft)}`
-                : 'Вращения на сегодня получены'}
+                : secondsLeft === 0
+                  ? 'Проверяем начисление вращения…'
+                  : 'Вращения на сегодня получены'}
         </div>
 
         <div className="ng-wheel-progress" aria-hidden>
           <div className="ng-wheel-progress-fill" style={{ width: `${progressPct}%` }} />
         </div>
         <div className="muted" style={{ marginTop: 4 }}>
-          Активная игра сегодня: {fmtCountdown(activeSeconds)} · вращения за 10 и 60 минут, сброс в 00:00
+          Активная игра сегодня: {fmtCountdown(activeSeconds)} · вращения за 10 и 60 минут, сброс в 00:00 ·
+          время считается только когда игра открыта и окно активно
         </div>
 
         <svg viewBox="0 0 360 360" className="ng-wheel" role="img" aria-label="Колесо фортуны">
@@ -1112,9 +1212,11 @@ export function FortuneWheel({ ctx }: { ctx: Ctx }) {
             ? 'Колесо крутится…'
             : spinsAvailable > 0
               ? `Крутить бесплатно · осталось ${spinsAvailable}`
-              : secondsLeft !== null
+              : secondsLeft !== null && secondsLeft > 0
                 ? `Следующее вращение через ${fmtCountdown(secondsLeft)}`
-                : 'Вращений пока нет'}
+                : secondsLeft === 0
+                  ? 'Проверяем начисление…'
+                  : 'Вращений пока нет'}
         </button>
         <p className="muted" style={{ marginTop: 8, lineHeight: 1.45 }}>
           Вращения нельзя купить — они выдаются только за активную игру и не пропадают при сбросе счётчика.

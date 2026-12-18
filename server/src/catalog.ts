@@ -80,6 +80,12 @@ export const ITEMS: ItemDef[] = [
   it2('cloth_coat_fur', 'Меховое манто', 'clothing', 'legendary', 120000, 0, 28, '🦊', 'coat_fur', 30, '#5a3a22', '#f5e6d3'),
   it2('cloth_suit_diamond', 'Костюм «Бриллиант»', 'clothing', 'mythic', 0, 180, 55, '💎', 'suit_diamond', 200, '#d9f2ff', '#ffffff'),
   it2('cloth_kimono', 'Киото-кимоно', 'clothing', 'rare', 18000, 0, 10, '👘', 'kimono', 350, '#7a1020', '#ffd700'),
+  // 5.0 tops (variant top_* is rendered by the character client)
+  it2('cloth_top_satin', 'Атласный топ', 'clothing', 'rare', 6000, 0, 3, '👚', 'top_satin', 330, '#7a1030', '#ffb3c8'),
+  it2('cloth_top_crop', 'Кроп-топ', 'clothing', 'uncommon', 3500, 0, 2, '🎽', 'top_crop', 200, '#123a5c', '#7cd4ff'),
+  it2('cloth_top_bustier', 'Топ-бюстье', 'clothing', 'rare', 9000, 0, 5, '🌹', 'top_bustier', 345, '#4a0e18', '#ff5ca8'),
+  it2('cloth_top_tank', 'Майка-топ', 'clothing', 'common', 2000, 0, 1, '🤍', 'top_tank', 0, '#e8e6df', '#8a8d91'),
+  it2('cloth_top_muscle', 'Мускул-топ', 'clothing', 'uncommon', 3000, 0, 2, '💪', 'top_muscle', 210, '#1a1a22', '#2ee6a8'),
   it2('glass_monocle', 'Монокль', 'glasses', 'uncommon', 6000, 0, 5, '🧐', 'monocle', 45, '#d4af37', '#101018'),
   it2('glass_steampunk', 'Стимпанк-очки', 'glasses', 'rare', 11000, 0, 9, '⚙️', 'steampunk', 35, '#8a5a2b', '#ffd700'),
   it2('glass_vr', 'VR-очки «Неон»', 'glasses', 'epic', 38000, 0, 18, '🥽', 'vr', 280, '#1a0b2e', '#ff5ca8'),
@@ -190,7 +196,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'level_5', name: 'VIP-статус', desc: 'Достичь 5 уровня', pearls: 10, metric: 'level', target: 5 },
   { id: 'level_10', name: 'Высшая лига', desc: 'Достичь 10 уровня', pearls: 30, metric: 'level', target: 10 },
   { id: 'collector_10', name: 'Коллекционер', desc: 'Владеть 10 предметами', pearls: 8, metric: 'items', target: 10 },
-  { id: 'streak_7', name: 'Неделя удачи', desc: 'Серия ежедневных бонусов 7 дней', pearls: 10, metric: 'streak', target: 7 },
+  { id: 'streak_7', name: 'Неделя удачи', desc: 'Получить бонус 7 раз', pearls: 10, metric: 'streak', target: 7 },
 ];
 
 export interface QuestDef { id: string; name: string; metric: string; target: number; rewardChips: number; rewardPearls: number }

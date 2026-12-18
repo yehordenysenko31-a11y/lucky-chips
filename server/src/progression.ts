@@ -71,8 +71,8 @@ export interface AchievementV2 {
 }
 
 const ICONS: Record<string, string> = {
-  first_round: '🎲', rounds_100: '🎰', rounds_1000: '🏛️', wins_50: '🍀',
-  mult_10: '🚀', mult_50: '💎', level_5: '⭐', level_10: '🏆',
+  first_round: '🎲', rounds_100: '🎰', rounds_1000: '🗿', wins_50: '🍀',
+  mult_10: '🚀', mult_50: '💠', level_5: '⭐', level_10: '🏆',
   collector_10: '🛍️', streak_7: '📅',
 };
 
@@ -98,13 +98,13 @@ const NEW_ACHIEVEMENTS: AchievementV2[] = [
   { id: 'mult_25', name: 'Взлёт', desc: 'Множитель ×25 в одном раунде', icon: '🛫', pearls: 10, metric: 'max_multiplier', target: 25 },
   { id: 'mult_100', name: 'Стократный', desc: 'Множитель ×100 в одном раунде', icon: '🌟', pearls: 20, chips: 20000, metric: 'max_multiplier', target: 100 },
   { id: 'level_25', name: 'Четверть века', desc: 'Достичь 25 уровня', icon: '🎖️', pearls: 12, metric: 'level', target: 25 },
-  { id: 'level_50', name: 'Половина пути', desc: 'Достичь 50 уровня', icon: '🏅', pearls: 30, chips: 20000, metric: 'level', target: 50 },
-  { id: 'level_100', name: 'Легенда казино', desc: 'Достичь 100 уровня', icon: '👑', pearls: 100, chips: 100000, metric: 'level', target: 100 },
+  { id: 'level_50', name: 'Половина пути', desc: 'Достичь 50 уровня', icon: '🎗️', pearls: 30, chips: 20000, metric: 'level', target: 50 },
+  { id: 'level_100', name: 'Легенда казино', desc: 'Достичь 100 уровня', icon: '🌌', pearls: 100, chips: 100000, metric: 'level', target: 100 },
   { id: 'collector_25', name: 'Гардероб', desc: 'Владеть 25 предметами', icon: '👔', pearls: 15, metric: 'items', target: 25 },
   { id: 'collector_50', name: 'Музей стиля', desc: 'Владеть 50 предметами', icon: '🏛️', pearls: 20, metric: 'items', target: 50 },
   { id: 'collector_100', name: 'Полная коллекция', desc: 'Владеть 100 предметами', icon: '💎', pearls: 50, chips: 30000, metric: 'items', target: 100 },
-  { id: 'streak_3', name: 'Три дня подряд', desc: 'Серия ежедневных бонусов 3 дня', icon: '📆', pearls: 3, metric: 'bonus_streak', target: 3 },
-  { id: 'streak_30', name: 'Месяц удачи', desc: 'Серия ежедневных бонусов 30 дней', icon: '🌙', pearls: 25, chips: 15000, metric: 'bonus_streak', target: 30 },
+  { id: 'streak_3', name: 'Три дня подряд', desc: 'Получить бонус 3 раза', icon: '📆', pearls: 3, metric: 'bonus_streak', target: 3 },
+  { id: 'streak_30', name: 'Месяц удачи', desc: 'Получить бонус 30 раз', icon: '🌙', pearls: 25, chips: 15000, metric: 'bonus_streak', target: 30 },
   { id: 'games_5', name: 'Исследователь', desc: 'Сыграть в 5 разных игр', icon: '🧭', pearls: 5, metric: 'distinct_games', target: 5 },
   { id: 'games_all', name: 'Все игры опробованы', desc: 'Сыграть во все игры', icon: '🎮', pearls: 15, metric: 'distinct_games', target: 9 },
   { id: 'big_win_10k', name: 'Крупный выигрыш', desc: 'Выиграть 10 000 фишек за раунд', icon: '💸', pearls: 10, metric: 'big_win', target: 10000 },
@@ -120,14 +120,14 @@ const NEW_ACHIEVEMENTS: AchievementV2[] = [
   { id: 'mines_100', name: 'Главный сапёр', desc: 'Забрать выигрыш в минах 100 раз', icon: '🧨', pearls: 12, metric: 'mines_cleared', target: 100 },
   { id: 'roulette_25', name: 'Колесо фортуны', desc: 'Выиграть в рулетку 25 раз', icon: '🎡', pearls: 8, metric: 'roulette_wins', target: 25 },
   { id: 'roulette_200', name: 'Хозяин колеса', desc: 'Выиграть в рулетку 200 раз', icon: '🎯', pearls: 15, metric: 'roulette_wins', target: 200 },
-  { id: 'slots_100', name: 'Любитель слотов', desc: 'Сделать 100 спинов', icon: '🎰', pearls: 8, metric: 'slots_spins', target: 100 },
+  { id: 'slots_100', name: 'Любитель слотов', desc: 'Сделать 100 спинов', icon: '🍒', pearls: 8, metric: 'slots_spins', target: 100 },
   { id: 'slots_1000', name: 'Барабанщик', desc: 'Сделать 1000 спинов', icon: '🥁', pearls: 17, metric: 'slots_spins', target: 1000 },
   { id: 'blackjack_25', name: 'Карточный игрок', desc: 'Выиграть в блэкджек 25 раз', icon: '🂡', pearls: 8, metric: 'blackjack_wins', target: 25 },
   { id: 'blackjack_200', name: 'Гроза дилеров', desc: 'Выиграть в блэкджек 200 раз', icon: '🂱', pearls: 15, metric: 'blackjack_wins', target: 200 },
-  { id: 'hilo_25', name: 'Интуиция', desc: 'Выиграть 25 раундов Hi-Lo', icon: '🃏', pearls: 8, metric: 'hilo_wins', target: 25 },
+  { id: 'hilo_25', name: 'Интуиция', desc: 'Выиграть 25 раундов Hi-Lo', icon: '↕️', pearls: 8, metric: 'hilo_wins', target: 25 },
   { id: 'keno_50', name: 'Лототрон', desc: 'Сыграть 50 билетов в Кено', icon: '🎱', pearls: 8, metric: 'keno_rounds', target: 50 },
   { id: 'scratch_25', name: 'Серебряный слой', desc: 'Стереть 25 скретч-билетов', icon: '🎟️', pearls: 8, metric: 'scratch_tickets', target: 25 },
-  { id: 'wheel_10', name: 'Любимец фортуны', desc: 'Крутить колесо фортуны 10 раз', icon: '🎡', pearls: 10, metric: 'wheel_spins', target: 10 },
+  { id: 'wheel_10', name: 'Любимец фортуны', desc: 'Крутить колесо фортуны 10 раз', icon: '🎠', pearls: 10, metric: 'wheel_spins', target: 10 },
   { id: 'friends_5', name: 'Компания', desc: 'Добавить 5 друзей', icon: '👥', pearls: 10, metric: 'friends_count', target: 5 },
 ];
 

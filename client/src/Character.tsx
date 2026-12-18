@@ -20,15 +20,34 @@ export interface Appearance {
   beard: 0 | 1 | 2 | 3;  // none / stubble / short / full
   mustache: boolean;
   body: 0 | 1 | 2;       // slim / normal / broad
-  tattoo: 0 | 1 | 2 | 3; // none / neck / arm / face
+  // none / neck / sleeve / face / chest / shoulder / forearm / collarbone / shoulder blade / both sleeves
+  tattoo: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   freckles?: boolean;
+  bust?: 0 | 1 | 2 | 3;       // women: neat / medium / expressive / very expressive (always clothed)
+  muscle?: 0 | 1 | 2 | 3;     // men: normal / sporty / athletic / bodybuilder; women: athleticism
+  makeup?: 0 | 1 | 2 | 3;     // none / light / expressive / evening
+  cheekbones?: 0 | 1 | 2;     // soft / defined / sculpted
+  jaw?: 0 | 1 | 2;            // soft / defined / strong
+  lashes?: 0 | 1 | 2;         // natural / long / very long
+  lipColor?: string;          // '' or undefined = natural
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
   gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#2b1c11',
   eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1,
   beard: 0, mustache: false, body: 1, tattoo: 0, freckles: false,
+  bust: 1, muscle: 1, makeup: 0, cheekbones: 1, jaw: 1, lashes: 0, lipColor: '',
 };
+
+export const LIP_COLORS = [
+  '#d98a94', '#c05a68', '#a83a4e', '#8e2f3f', '#b85c5c',
+  '#c97b6a', '#9e5a6e', '#7c3a54', '#d4a0a8', '#a66a5e',
+];
+
+export const TATTOO_NAMES = [
+  'Нет', 'На шее', 'Рукав', 'На лице', 'На груди (с топом)',
+  'На плече', 'Предплечье', 'Ключица (с топом)', 'Лопатка (с топом)', 'Оба рукава',
+];
 
 /** [highlight, base, shadow] per tone, light -> deep. */
 export const SKIN_TONES: [string, string, string][] = [
@@ -57,45 +76,73 @@ export const HAIR_STYLES = [
   'Пучок', 'Кудри', 'Ирокез', 'Каре', 'Зализанные', 'Лысина',
 ];
 
+const preset = (name: string, patch: Partial<Appearance>): { name: string; appearance: Appearance } =>
+  ({ name, appearance: { ...DEFAULT_APPEARANCE, ...patch } });
+
 export const PRESETS: { name: string; appearance: Appearance }[] = [
-  { name: 'Джентльмен', appearance: { ...DEFAULT_APPEARANCE } },
-  { name: 'Леди', appearance: { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 1, nose: 0, lips: 2, beard: 0, mustache: false, body: 0, tattoo: 0 } },
-  { name: 'Брутальный', appearance: { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 2, tattoo: 2 } },
-  { name: 'Рыжая', appearance: { gender: 'f', skin: 0, faceShape: 1, hairStyle: 9, hairColor: '#c65a2e', eyeColor: '#3f5a36', eyeShape: 1, brows: 1, nose: 0, lips: 1, beard: 0, mustache: false, body: 1, tattoo: 0, freckles: true } },
-  { name: 'Стильный', appearance: { gender: 'm', skin: 5, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 2, mustache: false, body: 1, tattoo: 1 } },
-  { name: 'Блондинка', appearance: { gender: 'f', skin: 1, faceShape: 0, hairStyle: 5, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 1, nose: 0, lips: 2, beard: 0, mustache: false, body: 0, tattoo: 0 } },
-  { name: 'Кудрявый', appearance: { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, mustache: false, body: 1, tattoo: 0 } },
-  { name: 'Панк', appearance: { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 0, mustache: false, body: 0, tattoo: 3 } },
-  { name: 'Седой магнат', appearance: { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 2, tattoo: 0 } },
-  { name: 'Восточная', appearance: { gender: 'f', skin: 3, faceShape: 0, hairStyle: 6, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 1, nose: 0, lips: 1, beard: 0, mustache: false, body: 0, tattoo: 0 } },
+  // --- women ---
+  preset('Леди', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 2, makeup: 2, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#c05a68' }),
+  preset('Блондинка', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 4, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 2, makeup: 2, cheekbones: 1, jaw: 0, lashes: 2, lipColor: '#d98a94' }),
+  preset('Брюнетка', { gender: 'f', skin: 2, faceShape: 0, hairStyle: 4, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 3, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#a83a4e' }),
+  preset('Шатенка', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 9, hairColor: '#6e4423', eyeColor: '#3f5a36', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 1, bust: 2, makeup: 1, cheekbones: 2, jaw: 0, lashes: 1, lipColor: '#c97b6a' }),
+  preset('Рыжая', { gender: 'f', skin: 0, faceShape: 1, hairStyle: 4, hairColor: '#c65a2e', eyeColor: '#3f5a36', eyeShape: 1, brows: 1, nose: 0, lips: 2, body: 1, bust: 1, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#b85c5c', freckles: true }),
+  preset('Восточная', { gender: 'f', skin: 3, faceShape: 0, hairStyle: 6, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 0, bust: 1, makeup: 2, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#9e5a6e' }),
+  preset('Модель', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#2b1c11', eyeColor: '#6e4a26', eyeShape: 2, brows: 1, nose: 0, lips: 2, body: 0, bust: 2, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#8e2f3f' }),
+  preset('Голливуд', { gender: 'f', skin: 1, faceShape: 0, hairStyle: 5, hairColor: '#96613a', eyeColor: '#2e6e5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 0, bust: 3, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' }),
+  preset('Смуглая', { gender: 'f', skin: 5, faceShape: 0, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, body: 1, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#9e5a6e' }),
+  preset('Кудрявая', { gender: 'f', skin: 4, faceShape: 1, hairStyle: 7, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 1, bust: 2, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#c05a68' }),
+  preset('Серебристая', { gender: 'f', skin: 0, faceShape: 0, hairStyle: 4, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 0, bust: 1, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 7 }),
+  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 0, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9 }),
+  // --- men ---
+  preset('Джентльмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 1, muscle: 1, cheekbones: 1, jaw: 2 }),
+  preset('Брутальный', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 2, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 }),
+  preset('Стильный', { gender: 'm', skin: 5, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 2, body: 1, muscle: 2, cheekbones: 2, jaw: 2, tattoo: 1 }),
+  preset('Атлет', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 0, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 2, muscle: 3, cheekbones: 1, jaw: 2 }),
+  preset('Спортсмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 2, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 0, body: 1, muscle: 2, cheekbones: 1, jaw: 1 }),
+  preset('Классик', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 1, muscle: 1, cheekbones: 2, jaw: 2 }),
+  preset('Блондин', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 0, lips: 1, beard: 1, body: 1, muscle: 2, cheekbones: 2, jaw: 1 }),
+  preset('Кудрявый', { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, body: 1, muscle: 2, cheekbones: 1, jaw: 1 }),
+  preset('Бородач', { gender: 'm', skin: 4, faceShape: 2, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 3, mustache: true, body: 2, muscle: 2, cheekbones: 1, jaw: 2, tattoo: 5 }),
+  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 0, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6 }),
+  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 2, muscle: 1, cheekbones: 1, jaw: 2 }),
+  preset('Южный красавец', { gender: 'm', skin: 4, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, beard: 1, body: 1, muscle: 2, cheekbones: 2, jaw: 2, lashes: 1 }),
 ];
 
-/** Deterministic appearance from a numeric/string seed (bots, defaults). */
-export function randomAppearance(seed?: number | string): Appearance {
+/** Deterministic appearance from a numeric/string seed (bots, defaults).
+ *  Pass `gender` to generate only that gender (editor random button). */
+export function randomAppearance(seed?: number | string, gender?: 'm' | 'f'): Appearance {
   let h = 2166136261;
   const s = String(seed ?? Math.random());
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   const rnd = () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return ((h >>> 0) % 10000) / 10000; };
   const pick = <T,>(arr: readonly T[]) => arr[Math.floor(rnd() * arr.length)];
   const int = (n: number) => Math.floor(rnd() * n);
-  const gender = rnd() < 0.5 ? 'm' : 'f';
-  const hairPool = gender === 'f' ? [1, 4, 5, 6, 7, 8, 9, 10] : [0, 1, 2, 3, 7, 8, 10, 11];
+  const g = gender ?? (rnd() < 0.5 ? 'm' : 'f');
+  const f = g === 'f';
+  const hairPool = f ? [1, 4, 4, 5, 6, 7, 8, 9, 9, 10] : [0, 1, 1, 2, 3, 4, 7, 8, 10, 10, 11];
   return {
-    gender,
+    gender: g,
     skin: int(8),
     faceShape: int(3) as 0 | 1 | 2,
     hairStyle: pick(hairPool),
     hairColor: pick(HAIR_COLORS.slice(0, 12)),
     eyeColor: pick(EYE_COLORS),
     eyeShape: int(3) as 0 | 1 | 2,
-    brows: int(3) as 0 | 1 | 2,
+    brows: (f ? pick([0, 1, 1, 1, 2]) : int(3)) as 0 | 1 | 2,
     nose: int(3) as 0 | 1 | 2,
-    lips: (gender === 'f' ? 1 + int(2) : int(2)) as 0 | 1 | 2,
-    beard: gender === 'm' ? (int(4) as 0 | 1 | 2 | 3) : 0,
-    mustache: gender === 'm' && rnd() < 0.3,
+    lips: (f ? 1 + int(2) : int(2)) as 0 | 1 | 2,
+    beard: f ? 0 : pick([0, 1, 1, 2, 2, 3] as const),
+    mustache: !f && rnd() < 0.3,
     body: int(3) as 0 | 1 | 2,
-    tattoo: rnd() < 0.25 ? ((1 + int(3)) as 1 | 2 | 3) : 0,
+    tattoo: rnd() < 0.35 ? ((1 + int(9)) as Appearance['tattoo']) : 0,
     freckles: rnd() < 0.15,
+    bust: f ? pick([0, 1, 1, 2, 2, 3] as const) : 1,
+    muscle: f ? pick([0, 0, 1, 1, 2] as const) : pick([0, 1, 1, 2, 2, 3] as const),
+    makeup: f ? pick([0, 1, 2, 2, 3] as const) : 0,
+    cheekbones: pick([0, 1, 1, 2, 2] as const),
+    jaw: f ? pick([0, 0, 1, 1, 2] as const) : pick([0, 1, 1, 2, 2] as const),
+    lashes: f ? pick([0, 1, 2, 2] as const) : pick([0, 0, 1] as const),
+    lipColor: f ? pick(LIP_COLORS) : '',
   };
 }
 
@@ -181,12 +228,26 @@ export default function Character(props: CharacterProps) {
   const bg1 = bg?.c1 ?? '#14141c', bg2 = bg?.c2 ?? '#d4af37';
 
   const f = a.gender === 'f';
-  const bw = [50, 58, 66][a.body] - (f ? 7 : 0);        // shoulder half-width
-  const waist = bw * (f ? 0.62 : 0.78);
-  const neckW = [10, 12, 14][a.body] - (f ? 2 : 0);
+  const raw = props.appearance ?? {};
+  const clamp3 = (v: number | undefined, dflt: number) => Math.max(0, Math.min(3, v ?? dflt));
+  const clamp2 = (v: number | undefined, dflt: number) => Math.max(0, Math.min(2, v ?? dflt));
+  const bust = f ? clamp3(raw.bust, 1) : 0;
+  const muscle = clamp3(raw.muscle, f ? 0 : a.body);
+  const makeup = clamp3(raw.makeup, f ? 1 : 0);
+  const cheek = clamp2(raw.cheekbones, 1);
+  const jaw = clamp2(raw.jaw, f ? 0 : 1);
+  const lashes = clamp2(raw.lashes, f ? 1 : 0);
+  const lipColor = raw.lipColor || (f ? '#c05a68' : shade(skinSh, 0.82));
+  const topKind = [clothing?.variant, clothing?.icon]
+    .find(v => typeof v === 'string' && v.toLowerCase().startsWith('top'))?.toLowerCase();
+  const isTop = !!topKind;
+  const muscleEff = f ? muscle * 0.5 : muscle;
+  const bw = [50, 58, 66][a.body] - (f ? 7 : 0) + muscleEff * 3.6 + bust * 0.7; // shoulder half-width
+  const waist = bw * (f ? 0.62 : 0.78) - muscleEff * 1.5;
+  const neckW = [10, 12, 14][a.body] - (f ? 2 : 0) + muscleEff * 1.6;
   // face geometry
-  const fw = [33, 37, 35][a.faceShape] - (f ? 2 : 0);   // face half-width at cheeks
-  const jawW = [21, 27, 29][a.faceShape] - (f ? 3 : 0);
+  const fw = [33, 37, 35][a.faceShape] - (f ? 2 : 0) + cheek * 1.1; // face half-width at cheeks
+  const jawW = [21, 27, 29][a.faceShape] - (f ? 3 : 0) + jaw * (f ? 1.2 : 2.6);
   const chinY = [120, 114, 118][a.faceShape];
   const eyeY = 76, eyeDX = 14.5;
   const mouthY = chinY - 17;
@@ -199,7 +260,7 @@ export default function Character(props: CharacterProps) {
     C ${120 - fw} 44 ${120 - fw * 0.92} 26 120 26 Z`;
 
   const longHair = a.hairStyle === 4 || a.hairStyle === 9;
-  const sleeveLong = !/tee|shirt_silk/.test(clothKind) || clothKind.includes('shirt_silk');
+  const sleeveLong = isTop ? false : !/tee|shirt_silk/.test(clothKind) || clothKind.includes('shirt_silk');
   const handFill = gloves ? gloves.c1 : skin;
 
   const vb = VB[variant];
@@ -278,26 +339,52 @@ export default function Character(props: CharacterProps) {
 
           {/* arms */}
           {([-1, 1] as const).map(side => {
-            const sx = 120 + side * bw, hx = 120 + side * (bw + 13);
+            const aw = 1 + muscleEff * 0.22; // arm thickness from muscle
+            const sx = 120 + side * bw, hx = 120 + side * (bw + 13 + muscleEff * 2);
             return (
               <g key={side}>
-                <path d={`M${sx - side * 4} 152 C ${sx + side * 14} 168 ${hx + side * 7} 214 ${hx + side * 5} 248
-                  L ${hx - side * 13} 250 C ${hx - side * 10} 208 ${sx - side * 12} 178 ${sx - side * 16} 160 Z`}
+                <path d={`M${sx - side * 4} 152 C ${sx + side * 14 * aw} 168 ${hx + side * 7 * aw} 214 ${hx + side * 5 * aw} 248
+                  L ${hx - side * 13 * aw} 250 C ${hx - side * 10 * aw} 208 ${sx - side * 12} 178 ${sx - side * 16} 160 Z`}
                   fill={sleeveLong ? `url(#cloth${uid})` : skin} />
-                {!sleeveLong && (
-                  <path d={`M${sx - side * 4} 152 C ${sx + side * 14} 168 ${hx + side * 9} 192 ${hx + side * 8} 206
-                    L ${hx - side * 14} 208 C ${sx - side * 8} 184 ${sx - side * 14} 166 ${sx - side * 16} 160 Z`}
+                {!sleeveLong && !isTop && (
+                  <path d={`M${sx - side * 4} 152 C ${sx + side * 14 * aw} 168 ${hx + side * 9 * aw} 192 ${hx + side * 8 * aw} 206
+                    L ${hx - side * 14 * aw} 208 C ${sx - side * 8} 184 ${sx - side * 14} 166 ${sx - side * 16} 160 Z`}
                     fill={`url(#cloth${uid})`} />
+                )}
+                {/* deltoid / biceps shading on bare arms */}
+                {!sleeveLong && muscleEff > 0.4 && (
+                  <g fill="none" stroke={skinSh} strokeLinecap="round">
+                    <path d={`M${sx + side * 2} 158 Q ${sx + side * (12 + muscleEff * 3)} 172 ${hx + side * 4} 196`}
+                      strokeWidth={2 + muscleEff} opacity={0.35 + muscleEff * 0.12} />
+                    <path d={`M${hx - side * 6} 214 Q ${hx + side * 5} 226 ${hx - side * 4} 240`}
+                      strokeWidth="2" opacity={0.3 + muscleEff * 0.1} />
+                  </g>
                 )}
                 {/* hand */}
                 <path d={`M${hx - 8} 248 Q ${hx} 242 ${hx + 8} 248 L ${hx + 7} 264 Q ${hx + 6} 274 ${hx} 274
                   Q ${hx - 7} 274 ${hx - 8} 263 Z`} fill={handFill} />
                 <path d={`M${hx - 3} 258 L${hx - 3} 268 M${hx + 2} 258 L${hx + 2} 269`} stroke={shade(handFill, 0.72)} strokeWidth="1.3" strokeLinecap="round" />
-                {a.tattoo === 2 && side === 1 && (
+                {!sleeveLong && (a.tattoo === 9 || (a.tattoo === 2 && side === 1)) && (
                   <g stroke="#23304a" strokeWidth="2.4" fill="none" opacity="0.85">
-                    <path d={`M${hx - 8} 196 q8 8 16 0 q-8 10 -16 2 q10 6 16 -2`} />
-                    <circle cx={hx} cy={222} r="6" />
-                    <path d={`M${hx - 8} 236 l16 6 M${hx + 8} 236 l-16 6`} />
+                    <path d={`M${hx - 8} 186 q8 8 16 0 q-8 10 -16 2 q10 6 16 -2`} />
+                    <circle cx={hx} cy={212} r="6" />
+                    <path d={`M${hx - 8} 226 l16 6 M${hx + 8} 226 l-16 6`} />
+                    <path d={`M${hx - 7} 242 q7 5 14 0`} strokeWidth="2" />
+                  </g>
+                )}
+                {!sleeveLong && a.tattoo === 5 && side === -1 && (
+                  <g stroke="#23304a" fill="none" opacity="0.9">
+                    <circle cx={sx - 6} cy="176" r="7" strokeWidth="2.2" />
+                    <path d={`M${sx - 6} 164 l2.6 7 l7.4 .6 l-5.6 4.8 l1.8 7.2 l-6.2 -4 l-6.2 4 l1.8 -7.2 l-5.6 -4.8 l7.4 -.6 Z`}
+                      fill="#23304a" stroke="none" opacity="0.85" />
+                    <path d={`M${sx - 14} 190 q8 6 16 0`} strokeWidth="2" />
+                  </g>
+                )}
+                {!sleeveLong && a.tattoo === 6 && side === -1 && (
+                  <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+                    <path d={`M${hx - 8} 222 q8 -5 16 0 M${hx - 7} 231 q7 -4 14 0`} strokeWidth="2" />
+                    <circle cx={hx} cy="242" r="3.4" fill="#23304a" stroke="none" opacity="0.85" />
+                    <path d={`M${hx} 234 l0 4 M${hx - 5} 238 l3 2 M${hx + 5} 238 l-3 2`} strokeWidth="1.7" />
                   </g>
                 )}
                 {watch && side === 1 && (
@@ -312,12 +399,62 @@ export default function Character(props: CharacterProps) {
             );
           })}
 
-          {/* torso */}
-          <path d={`M${120 - bw} 150 C ${120 - bw - 3} 196 ${120 - waist - 3} 224 ${120 - waist} 252
-            L ${120 + waist} 252 C ${120 + waist + 3} 224 ${120 + bw + 3} 196 ${120 + bw} 150
-            C ${120 + bw * 0.55} 136 ${120 - bw * 0.55} 136 ${120 - bw} 150 Z`}
-            fill={`url(#cloth${uid})`} />
-          <ClothingDetails kind={clothKind} cloth={cloth} accent={accent} bw={bw} waist={waist} f={f} full={variant === 'full'} />
+          {/* torso (skin base under tops so shoulders/arms/midriff read as body) */}
+          {(() => {
+            const chestW = bw * 0.94 + bust * 5.2 + muscleEff * 1.8;
+            const underW = waist + bust * 0.8;
+            return (
+              <path d={`M${120 - bw} 150
+                C ${120 - bw - 3} 166 ${120 - chestW} 174 ${120 - chestW} 188
+                C ${120 - chestW} 206 ${120 - underW - 2} 222 ${120 - waist} 252
+                L ${120 + waist} 252
+                C ${120 + underW + 2} 222 ${120 + chestW} 206 ${120 + chestW} 188
+                C ${120 + chestW} 174 ${120 + bw + 3} 166 ${120 + bw} 150
+                C ${120 + bw * 0.55} 136 ${120 - bw * 0.55} 136 ${120 - bw} 150 Z`}
+                fill={isTop ? `url(#skin${uid})` : `url(#cloth${uid})`} />
+            );
+          })()}
+          <ClothingDetails kind={isTop ? topKind! : clothKind} cloth={cloth} accent={accent} bw={bw} waist={waist} f={f} full={variant === 'full'} bust={bust} muscle={muscleEff} skinSh={skinSh} />
+          {/* bust / pecs shading over clothing */}
+          {f && bust > 0 && (
+            <g fill="none" strokeLinecap="round">
+              {([-1, 1] as const).map(side => (
+                <g key={side}>
+                  <ellipse cx={120 + side * bw * 0.36} cy={190} rx={12 + bust * 4} ry={9 + bust * 3}
+                    fill="#fff" stroke="none" opacity={0.07 + bust * 0.035} />
+                  <path d={`M${120 + side * (bw * 0.36 - 11 - bust * 3)} 198 Q ${120 + side * bw * 0.36} ${206 + bust * 3} ${120 + side * (bw * 0.36 + 11 + bust * 3)} 198`}
+                    stroke="#000" strokeWidth={2.6 + bust * 0.8} opacity={0.13 + bust * 0.06} />
+                </g>
+              ))}
+            </g>
+          )}
+          {!f && muscle > 0 && (
+            <g fill="none" stroke="#000" strokeLinecap="round" opacity={0.10 + muscle * 0.05}>
+              <path d={`M${120 - bw * 0.62} 184 Q ${120 - bw * 0.3} ${196 + muscle * 2} ${120 - 4} 192`} strokeWidth={2.6 + muscle * 0.6} />
+              <path d={`M${120 + bw * 0.62} 184 Q ${120 + bw * 0.3} ${196 + muscle * 2} ${120 + 4} 192`} strokeWidth={2.6 + muscle * 0.6} />
+            </g>
+          )}
+          {/* chest / collarbone / shoulder-blade tattoos: visible with tops */}
+          {isTop && a.tattoo === 4 && (
+            <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+              <path d="M104 156 Q116 166 112 180 Q124 172 132 182" strokeWidth="2.2" />
+              <circle cx="106" cy="158" r="4.4" fill="#23304a" stroke="none" opacity="0.85" />
+              <circle cx="130" cy="180" r="3.6" fill="#23304a" stroke="none" opacity="0.85" />
+              <path d="M112 168 q-7 -2 -9 -8 M120 174 q6 -5 12 -4" strokeWidth="1.8" />
+            </g>
+          )}
+          {isTop && a.tattoo === 7 && (
+            <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+              <path d="M92 150 q6 -4 10 0 q4 4 9 1 q5 -3 9 1" strokeWidth="2" />
+              <circle cx="124" cy="152" r="1.8" fill="#23304a" stroke="none" />
+            </g>
+          )}
+          {isTop && a.tattoo === 8 && (
+            <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+              <path d={`M${120 - bw * 0.72} 148 q13 -9 24 -4 q-10 3 -13 11 q-8 -5 -11 -7Z`} fill="#23304a" stroke="none" opacity="0.8" />
+              <path d={`M${120 - bw * 0.66} 154 q10 4 19 2`} strokeWidth="1.8" />
+            </g>
+          )}
 
           {/* neck */}
           <path d={`M${120 - neckW} 104 L${120 + neckW} 104 L${120 + neckW - 1} 142 Q120 150 ${120 - neckW + 1} 142 Z`} fill={skinSh} />
@@ -352,6 +489,33 @@ export default function Character(props: CharacterProps) {
             C ${120 + jawW + 8} ${chinY - 30} ${120 + fw - 7} 84 ${120 + fw - 5} 56 Z`} fill="#000" opacity="0.1" />
           <ellipse cx={120 - fw * 0.58} cy="94" rx="11" ry="7" fill={`url(#cheek${uid})`} />
           <ellipse cx={120 + fw * 0.58} cy="94" rx="11" ry="7" fill={`url(#cheek${uid})`} />
+          {cheek > 0 && (
+            <g>
+              {([-1, 1] as const).map(side => (
+                <g key={side}>
+                  <ellipse cx={120 + side * fw * 0.62} cy="88" rx="9" ry="5" fill="#fff" opacity={0.05 + cheek * 0.05} />
+                  <path d={`M${120 + side * fw * 0.86} 96 Q ${120 + side * fw * 0.55} ${104 + cheek * 2} ${120 + side * fw * 0.3} 104`}
+                    stroke="#000" strokeWidth={2 + cheek * 1.6} fill="none" strokeLinecap="round" opacity={0.04 + cheek * 0.045} />
+                </g>
+              ))}
+            </g>
+          )}
+          {makeup > 0 && (
+            <g fill="#e8836b">
+              <ellipse cx={120 - fw * 0.58} cy="95" rx="10" ry="6" opacity={makeup * 0.055} />
+              <ellipse cx={120 + fw * 0.58} cy="95" rx="10" ry="6" opacity={makeup * 0.055} />
+            </g>
+          )}
+          {/* eyeshadow */}
+          {makeup > 0 && ([-1, 1] as const).map(side => {
+            const ex = 120 + side * eyeDX;
+            return (
+              <path key={side}
+                d={`M${ex - 10} ${eyeY - 2} Q ${ex} ${eyeY - 13 - makeup * 1.6} ${ex + 10} ${eyeY - 2}
+                  Q ${ex} ${eyeY - 6.5} ${ex - 10} ${eyeY - 2} Z`}
+                fill={f ? '#8a5a6e' : '#6e5548'} opacity={makeup * 0.17} />
+            );
+          })}
           {a.freckles && (
             <g fill={shade(skinSh, 0.8)} opacity="0.75">
               {[[-16, 88], [-11, 91], [-6, 88], [6, 88], [11, 91], [16, 88], [-13, 85], [13, 85]].map(([dx, y], i) =>
@@ -372,7 +536,7 @@ export default function Character(props: CharacterProps) {
             const bx = 120 + side * eyeDX;
             const lift = moodBrow + (mood === 'sad' ? -side * 0 : 0);
             const inner = mood === 'sad' ? -3 : mood === 'happy' ? 1 : 0;
-            const w = a.brows === 2 ? 4.6 : 3.2;
+            const w = (a.brows === 2 ? 4.6 : 3.2) + (f ? makeup * 0.15 : 0);
             const arch = a.brows === 1 ? 4.5 : a.brows === 2 ? 1.5 : 2.2;
             return (
               <path key={side}
@@ -400,8 +564,21 @@ export default function Character(props: CharacterProps) {
                     {lid < 1 && <rect x={ex - ew} y={eyeY - eh * 1.8} width={ew * 2} height={eh * 1.8 * (1 - lid) + 1} fill={skin} />}
                   </g>
                   <path d={`M${ex - ew} ${eyeY} Q ${ex} ${eyeY - eh * 1.85} ${ex + ew} ${eyeY}`}
-                    stroke="#2a1c12" strokeWidth={f ? 2.4 : 1.9} fill="none" strokeLinecap="round" />
-                  {f && <path d={`M${ex + side * ew} ${eyeY - 0.5} l ${side * 3.4} -2.6`} stroke="#2a1c12" strokeWidth="2" strokeLinecap="round" />}
+                    stroke="#2a1c12" strokeWidth={(f ? 1.9 : 1.8) + makeup * 0.22 + lashes * 0.15} fill="none" strokeLinecap="round" />
+                  {(f || lashes > 0) && (
+                    <path d={`M${ex + side * ew} ${eyeY - 0.5} l ${side * (2.6 + lashes * 1.3)} ${-2 - lashes * 1.1}`}
+                      stroke="#2a1c12" strokeWidth={1.8 + lashes * 0.4} strokeLinecap="round" />
+                  )}
+                  {lashes > 0 && (
+                    <g stroke="#2a1c12" strokeWidth={1.05 + lashes * 0.25} strokeLinecap="round">
+                      {Array.from({ length: 2 + lashes }, (_, k) => {
+                        const frac = k / (1 + lashes);
+                        const lx = ex + side * ew * (0.3 + frac * 0.65);
+                        const ly = eyeY - eh * (1.45 - frac * 0.65);
+                        return <path key={k} d={`M${lx} ${ly} l ${side * (0.8 + lashes * 0.7)} ${-1.6 - lashes * 0.9}`} />;
+                      })}
+                    </g>
+                  )}
                   <path d={`M${ex - ew * 0.7} ${eyeY + eh * 1.15} Q ${ex} ${eyeY + eh * 1.7} ${ex + ew * 0.7} ${eyeY + eh * 1.15}`}
                     stroke={skinSh} strokeWidth="1.2" fill="none" opacity="0.8" />
                 </g>
@@ -436,7 +613,7 @@ export default function Character(props: CharacterProps) {
           )}
 
           {/* mouth by mood */}
-          <Mouth mood={mood} lips={a.lips} f={f} y={mouthY} skinSh={skinSh} />
+          <Mouth mood={mood} lips={a.lips} f={f} y={mouthY} skinSh={skinSh} lipColor={lipColor} gloss={makeup >= 2} />
 
           {a.tattoo === 3 && (
             <g stroke="#23304a" strokeWidth="1.7" fill="none" opacity="0.9">
@@ -462,9 +639,10 @@ export default function Character(props: CharacterProps) {
 
 /* ---------------- pieces ---------------- */
 
-function Mouth({ mood, lips, f, y, skinSh }: { mood: string; lips: number; f: boolean; y: number; skinSh: string }) {
+function Mouth({ mood, lips, f, y, skinSh, lipColor, gloss }:
+  { mood: string; lips: number; f: boolean; y: number; skinSh: string; lipColor?: string; gloss?: boolean }) {
   const w = [10.5, 12.5, 14][lips];
-  const lipC = f ? '#c05a68' : shade(skinSh, 0.82);
+  const lipC = lipColor || (f ? '#c05a68' : shade(skinSh, 0.82));
   if (mood === 'wow') return (
     <g>
       <ellipse cx="120" cy={y + 2} rx="6.4" ry="8" fill="#5e2430" />
@@ -494,6 +672,7 @@ function Mouth({ mood, lips, f, y, skinSh }: { mood: string; lips: number; f: bo
         Q${120 + w * 0.45} ${y + th * 1.25} 120 ${y + th * 1.3} Q${120 - w * 0.45} ${y + th * 1.25} ${120 - w} ${y} Z`}
         fill={lipC} opacity={f ? 0.95 : 0.75} />
       <path d={`M${120 - w} ${y} Q120 ${y + th * 0.55} ${120 + w} ${y}`} stroke={shade(lipC, 0.7)} strokeWidth="1.4" fill="none" />
+      {gloss && <ellipse cx="114" cy={y + th * 0.75} rx="4.6" ry="1.7" fill="#fff" opacity="0.4" />}
     </g>
   );
 }
@@ -546,6 +725,12 @@ function Hair({ style, uid, fw, hair, hairSh }: { style: number; uid: string; fw
         {cap(22, 66, `C ${120 + fw * 0.5} 42 120 38 120 52 C 120 38 ${120 - fw * 0.5} 42 ${120 - fw - 2} 66`)}
         <path d={`M${120 - fw - 4} 58 C ${120 - fw - 7} 110 ${120 - fw - 2} 168 ${120 - fw + 6} 196 L ${120 - fw + 13} 120 C ${120 - fw + 8} 88 ${120 - fw + 4} 70 ${120 - fw - 4} 58Z`} />
         <path d={`M${120 + fw + 4} 58 C ${120 + fw + 7} 110 ${120 + fw + 2} 168 ${120 + fw - 6} 196 L ${120 + fw - 13} 120 C ${120 + fw - 8} 88 ${120 + fw - 4} 70 ${120 + fw + 4} 58Z`} />
+        <g fill="none" strokeLinecap="round">
+          <path d={`M${120 - fw + 2} 76 q-6 22 1 40 q6 18 -1 36 q-6 18 2 34`} stroke={hairSh} strokeWidth="2.6" opacity="0.75" />
+          <path d={`M${120 + fw - 2} 76 q6 22 -1 40 q-6 18 1 36 q6 18 -2 34`} stroke={hairSh} strokeWidth="2.6" opacity="0.75" />
+          <path d={`M${120 - fw + 8} 70 q-5 24 2 44 q6 18 0 38`} stroke="#fff" strokeWidth="2" opacity="0.22" />
+          <path d={`M${120 + fw - 8} 70 q5 24 -2 44 q-6 18 0 38`} stroke="#fff" strokeWidth="2" opacity="0.22" />
+        </g>
       </g>
     );
     case 9: return (
@@ -578,9 +763,84 @@ function Hair({ style, uid, fw, hair, hairSh }: { style: number; uid: string; fw
   }
 }
 
-function ClothingDetails({ kind, cloth, accent, bw, waist, f, full }:
-  { kind: string; cloth: string; accent: string; bw: number; waist: number; f: boolean; full: boolean }) {
+function ClothingDetails({ kind, cloth, accent, bw, waist, f, full, bust = 1, muscle = 0, skinSh = '#b57e49' }:
+  { kind: string; cloth: string; accent: string; bw: number; waist: number; f: boolean; full: boolean;
+    bust?: number; muscle?: number; skinSh?: string }) {
   const dark = shade(cloth, 0.62), lite = shade(cloth, 1.3);
+  if (kind.startsWith('top')) {
+    // top_satin / top_crop / top_bustier / top_tank / top_muscle / any top_*:
+    // straps or strapless, bare arms, body silhouette readable, always decently covered.
+    const satin = kind.includes('satin'), crop = kind.includes('crop'),
+      bustier = kind.includes('bustier'), tank = kind.includes('tank'),
+      muscleTop = kind.includes('muscle');
+    const topY = tank || muscleTop ? 156 : crop ? 168 : bustier ? 164 : 162;
+    const botY = crop ? 216 : 252;
+    const sideW = bw * (tank || muscleTop ? 0.84 : 0.96) + bust * 3 + muscle * 1.2;
+    const botW = crop ? waist + 6 : waist + 2;
+    const scoop = bustier ? 6 : tank || muscleTop ? 30 : 16 + bust * 2;
+    const strapW = satin ? 5 : crop ? 10 : 0;
+    return (
+      <g>
+        {/* straps */}
+        {strapW > 0 && ([-1, 1] as const).map(side => (
+          <path key={side}
+            d={`M${120 + side * bw * 0.52} 138 L${120 + side * (sideW - 6)} ${topY + 8}`}
+            stroke={cloth} strokeWidth={strapW} strokeLinecap="round" />
+        ))}
+        {(tank || muscleTop) && ([-1, 1] as const).map(side => (
+          <path key={side}
+            d={`M${120 + side * bw * (muscleTop ? 0.6 : 0.66)} 137 L${120 + side * (sideW - 7)} ${topY + 9}`}
+            stroke={cloth} strokeWidth={muscleTop ? 13 : 16} strokeLinecap="round" />
+        ))}
+        {/* garment body */}
+        <path d={bustier
+          ? `M${120 - sideW} ${topY + 12}
+             Q ${120 - sideW * 0.45} ${topY - 8 - bust * 2} 120 ${topY + 8}
+             Q ${120 + sideW * 0.45} ${topY - 8 - bust * 2} ${120 + sideW} ${topY + 12}
+             C ${120 + sideW} 200 ${120 + botW + 2} 224 ${120 + botW} ${botY}
+             L ${120 - botW} ${botY}
+             C ${120 - botW - 2} 224 ${120 - sideW} 200 ${120 - sideW} ${topY + 12} Z`
+          : `M${120 - sideW} ${topY + 10}
+             Q 120 ${topY + scoop} ${120 + sideW} ${topY + 10}
+             C ${120 + sideW} 200 ${120 + botW + 2} 224 ${120 + botW} ${botY}
+             L ${120 - botW} ${botY}
+             C ${120 - botW - 2} 224 ${120 - sideW} 200 ${120 - sideW} ${topY + 10} Z`}
+          fill={cloth} />
+        <path d={`M${120 - sideW} ${topY + 10} C ${120 - sideW} 200 ${120 - botW - 2} 224 ${120 - botW} ${botY}
+          L ${120 - botW + 12} ${botY} C ${120 - sideW + 12} 210 ${120 - sideW + 10} 180 ${120 - sideW + 12} ${topY + 16} Z`}
+          fill="#fff" opacity={satin ? 0.20 : 0.08} />
+        <path d={`M${120 + sideW} ${topY + 10} C ${120 + sideW} 200 ${120 + botW + 2} 224 ${120 + botW} ${botY}
+          L ${120 + botW - 14} ${botY} C ${120 + sideW - 14} 210 ${120 + sideW - 12} 180 ${120 + sideW - 14} ${topY + 16} Z`}
+          fill="#000" opacity="0.16" />
+        {/* neckline trim */}
+        {bustier
+          ? <g fill={accent}>{[-0.8, -0.55, -0.3, 0, 0.3, 0.55, 0.8].map(t =>
+              <circle key={t} cx={120 + sideW * t} cy={topY + 4 - (1 - Math.abs(t)) * 6} r="3.2" />)}</g>
+          : <path d={`M${120 - sideW + 3} ${topY + 11} Q 120 ${topY + scoop + 2} ${120 + sideW - 3} ${topY + 11}`}
+              stroke={accent} strokeWidth="3.4" fill="none" />}
+        {satin && <path d={`M${120 - sideW * 0.5} ${topY + 26} L${120 + sideW * 0.3} ${botY - 14}`}
+          stroke="#fff" strokeWidth="10" opacity="0.16" strokeLinecap="round" />}
+        {tank && <g stroke={dark} strokeWidth="1.8" opacity="0.55">
+          {[-0.55, -0.28, 0, 0.28, 0.55].map(t =>
+            <path key={t} d={`M${120 + sideW * t} ${topY + 30} L${120 + botW * t} ${botY - 6}`} />)}
+        </g>}
+        {muscleTop && <g>
+          <path d={`M${120 - sideW * 0.6} 208 L${120 + sideW * 0.6} 208`} stroke={accent} strokeWidth="5" />
+          <circle cx="120" cy="192" r="10" fill="none" stroke={accent} strokeWidth="3" />
+          <path d="M114 192 l4.5 4.5 L127 187" stroke={accent} strokeWidth="3" fill="none" strokeLinecap="round" />
+        </g>}
+        {crop && <g>
+          <path d={`M${120 - botW} ${botY - 8} L${120 + botW} ${botY - 8} L${120 + botW} ${botY} L${120 - botW} ${botY} Z`} fill={accent} />
+          {/* midriff: navel + abs when athletic */}
+          <ellipse cx="120" cy="234" rx="2.6" ry="3.6" fill={skinSh} opacity="0.8" />
+          {muscle >= 1.5 && <g stroke={skinSh} strokeWidth="2" fill="none" opacity="0.65" strokeLinecap="round">
+            <path d="M120 222 L120 246 M106 228 L134 228 M108 240 L132 240" />
+          </g>}
+        </g>}
+        {!crop && <path d={`M${120 - botW} ${botY - 6} L${120 + botW} ${botY - 6}`} stroke={dark} strokeWidth="5" opacity="0.7" />}
+      </g>
+    );
+  }
   if (kind.includes('dress')) return (
     <g>
       <path d={`M${120 - bw * 0.62} 140 Q120 168 ${120 + bw * 0.62} 140 L${120 + waist * 0.8} 210 L${120 - waist * 0.8} 210 Z`} fill={dark} opacity="0.55" />

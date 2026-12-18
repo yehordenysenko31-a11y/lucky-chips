@@ -210,11 +210,28 @@ describe('economy & shop', () => {
     expect(LEVEL_REWARDS).toHaveLength(99);
     expect(new Set(ITEMS.map(i => i.id)).size).toBe(ITEMS.length);
   });
-  it('daily bonus once per day', async () => {
+  it('daily bonus always claimable, cycles 1000→5000, 7th pays pearls, idempotent per request', async () => {
     const h = await readyUser();
-    const a = await post('/api/daily-bonus/claim', {}, h);
-    expect(a.body.reward).toBe(1000);
-    expect((await post('/api/daily-bonus/claim', {}, h)).status).toBe(409);
+    const rewards: number[] = [];
+    let seventh: any;
+    for (let i = 0; i < 8; i++) {
+      const r = await post('/api/daily-bonus/claim', {}, h);
+      expect(r.status).toBe(200);
+      expect(r.body.canClaim).toBe(true);
+      rewards.push(r.body.reward);
+      if (i === 6) seventh = r.body;
+    }
+    expect(rewards).toEqual([1000, 1500, 2000, 2500, 3000, 4000, 5000, 1000]);
+    expect(seventh.pearls).toBe(5);
+    const me = await get('/api/me', h);
+    expect(me.body.dailyBonus.canClaim).toBe(true);
+    expect(me.body.dailyBonus.nextReward).toBe(1500);
+    // same idempotency key = same single claim, no double credit
+    const a = await post('/api/daily-bonus/claim', {}, h, 'bonus-key-1');
+    const b = await post('/api/daily-bonus/claim', {}, h, 'bonus-key-1');
+    expect(b.body).toEqual(a.body);
+    const me2 = await get('/api/me', h);
+    expect(me2.body.wallet.chips).toBe(me.body.wallet.chips + a.body.reward);
   });
   it('buy and equip item; cannot buy twice or above level', async () => {
     const h = await readyUser();

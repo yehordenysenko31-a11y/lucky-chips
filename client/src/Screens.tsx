@@ -272,7 +272,8 @@ export function Quests({ ctx }: { ctx: Ctx }) {
         <div style={{ fontSize: 34 }}>🎁</div>
         <h2 style={{ margin: '4px 0' }}>Ежедневный бонус</h2>
         <div className="muted">
-          Серия: {me.dailyBonus.streak} дн. · завтра больше: 1 000 → 5 000 фишек за 7 дней, в 7-й день ещё +5 💎.
+          Бонус доступен всегда — забирайте в любой момент, без ожидания. Серия: {me.dailyBonus.streak} дн. ·
+          награда растёт по циклу 1 000 → 5 000 фишек за 7 дней, в 7-й день ещё +5 💎, затем цикл начинается заново.
         </div>
         <div style={{ display: 'flex', gap: 5, margin: '10px 0' }}>
           {ctx.config.dailyBonus.map((v: number, i: number) => (
@@ -283,8 +284,8 @@ export function Quests({ ctx }: { ctx: Ctx }) {
             }}>{fmt(v)}</div>
           ))}
         </div>
-        <button className="btn btn-gold" disabled={busy || !me.dailyBonus.canClaim} onClick={claimBonus}>
-          {me.dailyBonus.canClaim ? `Забрать +${fmt(me.dailyBonus.nextReward)} фишек` : 'Сегодня уже получен — приходите завтра'}
+        <button className="btn btn-gold" disabled={busy} onClick={claimBonus}>
+          {busy ? 'Начисляем…' : `Забрать +${fmt(me.dailyBonus.nextReward)} фишек`}
         </button>
         {me.rescue.available && (
           <button className="btn btn-emerald" style={{ marginTop: 10 }} disabled={busy} onClick={async () => {
@@ -562,10 +563,20 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
       <div className="section-title">Достижения · {unlockedCount} из {me.achievements.length}</div>
       <div className="muted" style={{ marginBottom: 8 }}>Нажмите на достижение, чтобы закрепить его в профиле (до 5).</div>
       <div className="ach-grid">
-        {sortedAch.map((a: any) => (
-          <button key={a.id} className={`ach ${a.unlocked ? 'unlocked' : ''}`} style={{ textAlign: 'left' }}
-            onClick={() => togglePin(a.id)}>
-            <div style={{ fontSize: 24 }}>{a.icon} {(s.pinnedAchievements ?? []).includes(a.id) ? '📌' : ''}</div>
+        {sortedAch.map((a: any) => {
+          const pinned = (s.pinnedAchievements ?? []).includes(a.id);
+          // оттенок медальона — детерминированно по id, чтобы карточки не сливались
+          const hue = [...String(a.id)].reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 360, 7);
+          return (
+          <button key={a.id} className={`ach ${a.unlocked ? 'unlocked' : ''} ${pinned ? 'ach-pinned' : ''}`}
+            style={{ textAlign: 'left', position: 'relative' }}
+            onClick={() => togglePin(a.id)} aria-pressed={pinned}>
+            {pinned && <span className="ach-pin-badge" aria-label="Закреплено">📌</span>}
+            <div className="ach-icon" style={{
+              background: `radial-gradient(circle at 35% 30%, hsl(${hue} 70% 42% / .85), hsl(${hue} 65% 20% / .9))`,
+              borderColor: `hsl(${hue} 80% 62% / .65)`,
+              filter: a.unlocked ? undefined : 'grayscale(.75)',
+            }}>{a.icon ?? '🏅'}</div>
             <div style={{ fontWeight: 800, fontSize: 13.5 }}>{a.name}</div>
             <div className="muted" style={{ fontSize: 12 }}>{a.desc}</div>
             <div className="progress" style={{ margin: '7px 0 4px' }}>
@@ -575,7 +586,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
               {fmt(Math.floor(a.progress ?? 0))}/{fmt(a.target)} · награда 💎 {a.pearls}{a.chips ? ` + 🪙 ${fmt(a.chips)}` : ''}
             </div>
           </button>
-        ))}
+          );
+        })}
       </div>
 
       {leaderboard && (

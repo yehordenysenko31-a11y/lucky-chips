@@ -14,12 +14,12 @@ import { ACHIEVEMENTS_V2, LEVEL_REWARDS, WEEKLY_QUESTS, rewardForLevel } from '.
 import {
   newShoe, handValue, isBlackjack, roulettePayout, SLOT_MACHINES, spinSlotsOnce,
   minesMultiplier, COIN_MULTIPLIER, PLINKO_TABLES, PLINKO_ROW_OPTIONS, rouletteBetNumbers, ROULETTE_MULTIPLIERS, ROULETTE_ORDER,
-  dropPlinko, randInt, type Card, type RouletteBet,
+  dropPlinko, randInt, rouletteBetsError, rouletteBetsTotal, type Card, type RouletteBet,
 } from './games.js';
 import { newServerSeed, hashSeed, minePositionsFromSeed } from './rng.js';
 import { createTable, startHand, applyAction, botDecide, publicView, type PokerTable, type PokerAction } from './poker.js';
 import { registerApp3 } from './app3.js';
-import { KENO_TABLES, KENO_DRAW } from './games2.js';
+import { KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MAX_PICKS } from './games2.js';
 import { HALLS } from './config.js';
 
 export interface AppOptions { dbPath?: string; botToken?: string; allowDevAuth?: boolean; requireInitData?: boolean; clientDist?: string; logger?: boolean }
@@ -99,7 +99,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || fresh.language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze' },
       equipped: Object.fromEntries(equippedRows.map(r => [r.slot, r.item_id])),
       inventory,
-      dailyBonus: { canClaim: bonus.last_claim_day !== today(), streak: bonus.streak, nextReward: CONFIG.dailyBonus[Math.min(bonus.last_claim_day === dayOffset(-1) ? bonus.streak : 0, 6)] },
+      // 5.0: bonus is always claimable (owner requirement, virtual chips);
+      // reward cycles 1000→5000 by claim count, 7th claim also pays pearls.
+      dailyBonus: { canClaim: true, streak: bonus.streak, cycleDay: (bonus.streak % 7) + 1, nextReward: CONFIG.dailyBonus[bonus.streak % 7] },
       rescue: { available: w.chips < CONFIG.limits.minBet && Date.now() - fresh.last_rescue_at > CONFIG.rescueCooldownHours * 3600000, amount: CONFIG.rescueChips },
       quests: questView(db, user.id),
       achievements: ACHIEVEMENTS_V2.map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(achievementMetrics(db, user.id)[a.metric] ?? 0, a.target) })),
@@ -125,6 +127,22 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     return bet as number;
   }
 
+  /** 5.0 roulette: NO table/hall/level limits — any positive integer total
+   *  from 1 chip up to the balance. Age gate, balance and the player's own
+   *  daily loss limit still apply. */
+  function guardRouletteBet(user: UserRow, bet: unknown): number {
+    const s = settings(user.id);
+    if (!s.age_confirmed) throw new ApiError(403, 'Сначала подтвердите, что вам есть 18 лет');
+    if (!Number.isSafeInteger(bet) || (bet as number) < 1)
+      throw new ApiError(400, 'Ставка должна быть целым числом от 1 фишки');
+    if ((bet as number) > wallet(db, user.id).chips) throw new ApiError(400, 'Недостаточно фишек');
+    if (s.daily_loss_limit > 0) {
+      const r = db.prepare(`SELECT COALESCE(SUM(bet-payout),0) net FROM game_rounds WHERE user_id=? AND status='finished' AND date(created_at/1000,'unixepoch')=?`).get(user.id, today()) as any;
+      if (r.net >= s.daily_loss_limit) throw new ApiError(403, 'Достигнут ваш дневной лимит проигрыша');
+    }
+    return bet as number;
+  }
+
   /** Instant game helper: debit, create round, settle — all in caller's idempotent tx. */
   function instantRound(user: UserRow, game: string, bet: number, outcome: { payout: number; state: any }) {
     applyTx(db, user.id, 'chips', -bet, 'bet', game);
@@ -137,23 +155,32 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.get('/api/config', async () => ({
     games: CONFIG.games, limits: CONFIG.limits, dailyBonus: CONFIG.dailyBonus,
     slotMachines: SLOT_MACHINES, plinkoTables: PLINKO_TABLES, plinkoRows: PLINKO_ROW_OPTIONS, rouletteOrder: ROULETTE_ORDER, rouletteMultipliers: ROULETTE_MULTIPLIERS, coinMultiplier: COIN_MULTIPLIER,
-    nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass, keno: { draw: KENO_DRAW, tables: KENO_TABLES }, halls: HALLS,
+    nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass, keno: { field: KENO_FIELD, draw: KENO_DRAW, maxPicks: KENO_MAX_PICKS, tables: KENO_TABLES }, halls: HALLS,
   }));
   app.get('/api/me', async (req) => mePayload(req.user!));
 
   // ---------- Economy ----------
+  // 5.0: the bonus is available at any moment, with no waiting period or
+  // reservation — explicit owner requirement. Chips/pearls are virtual only
+  // (no purchase, cash-out or transfer), so an always-available bonus cannot
+  // create real-money value. Reward cycles by claim count: 1000→5000,
+  // every 7th claim also pays pearls, then the cycle restarts.
+  // Idempotency of a single request is preserved by idempotent().
   app.post('/api/daily-bonus/claim', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const bonus = db.prepare('SELECT * FROM daily_bonus WHERE user_id=?').get(user.id) as any;
-    if (bonus.last_claim_day === today()) throw new ApiError(409, 'Бонус на сегодня уже получен');
-    const streak = bonus.last_claim_day === dayOffset(-1) ? bonus.streak + 1 : 1;
-    const reward = CONFIG.dailyBonus[Math.min(streak - 1, 6)];
+    const cycleDay = (bonus.streak % 7) + 1; // 1..7 position in the reward cycle
+    const reward = CONFIG.dailyBonus[cycleDay - 1];
+    const streak = bonus.streak + 1; // total claims; drives the cycle + achievements
     db.prepare('UPDATE daily_bonus SET last_claim_day=?, streak=? WHERE user_id=?').run(today(), streak, user.id);
-    applyTx(db, user.id, 'chips', reward, 'daily_bonus', `day:${streak}`);
+    applyTx(db, user.id, 'chips', reward, 'daily_bonus', `claim:${streak}`);
     let pearls = 0;
-    if (streak % 7 === 0) { pearls = CONFIG.dailyBonusDay7Pearls; applyTx(db, user.id, 'pearls', pearls, 'daily_bonus', 'day7'); }
+    if (cycleDay === 7) { pearls = CONFIG.dailyBonusDay7Pearls; applyTx(db, user.id, 'pearls', pearls, 'daily_bonus', 'cycle7'); }
     checkAchievements(db, user.id);
-    return { reward, pearls, streak, wallet: wallet(db, user.id) };
+    return {
+      reward, pearls, streak, cycleDay, canClaim: true,
+      nextReward: CONFIG.dailyBonus[streak % 7], wallet: wallet(db, user.id),
+    };
   }));
 
   app.post('/api/rescue', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
@@ -411,16 +438,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.post('/api/games/roulette', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const bets = body(req).bets as RouletteBet[];
-    if (!Array.isArray(bets) || bets.length === 0 || bets.length > 60) throw new ApiError(400, 'Нужны ставки');
-    const types = ['straight','split','street','corner','sixline','red','black','even','odd','low','high','dozen','column'];
-    let total = 0;
-    for (const b of bets) {
-      if (!types.includes(b.type) || !Number.isInteger(b.amount) || b.amount <= 0) throw new ApiError(400, 'Некорректная ставка');
-      if (['straight','split','street','corner','sixline'].includes(b.type) && !rouletteBetNumbers(b)) throw new ApiError(400, 'Некорректная комбинация чисел для ставки');
-      if ((b.type === 'dozen' || b.type === 'column') && ![1,2,3].includes(b.value ?? 0)) throw new ApiError(400, 'Значение 1–3');
-      total += b.amount;
-    }
-    guardBet(user, total);
+    const err = rouletteBetsError(bets);
+    if (err) throw new ApiError(400, err);
+    const total = guardRouletteBet(user, rouletteBetsTotal(bets)); // 5.0: 1..balance, no table limits
     const spin = randInt(37);
     const payout = roulettePayout(bets, spin);
     const history = (db.prepare(`SELECT state FROM game_rounds WHERE user_id=? AND game='roulette' AND status='finished' ORDER BY id DESC LIMIT 29`).all(user.id) as any[])
@@ -682,7 +702,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     return { session: pokerView(row.id, sess) };
   });
 
-  registerApp3(app, db, { body, idemKey, settings, guardBet, instantRound, mePayload });
+  registerApp3(app, db, { body, idemKey, settings, guardBet, guardRouletteBet, instantRound, mePayload });
 
   // ---------- Static client (production) ----------
   const dist = opts.clientDist ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'client', 'dist');

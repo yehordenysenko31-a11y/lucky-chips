@@ -310,6 +310,8 @@ interface MBall {
   id: number; x: number; y: number; vx: number; vy: number; rot: number;
   path: number[]; row: number; bin: number; bet: number;
   done: boolean; doneAt: number; result: any; hue: number;
+  /** 5.0: шар уже падает, а серверный результат ещё не пришёл */
+  pending: boolean;
 }
 const PLINKO_MAX_BALLS = 25;
 
@@ -324,7 +326,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const ballsRef = useRef<MBall[]>([]);
-  const pendingRef = useRef(0); // зарезервированные места под летящие запросы
+  const tempIdRef = useRef(-1); // временные id оптимистичных шариков
   const pegGlowRef = useRef<Map<string, number>>(new Map());
   const landedRef = useRef<{ bin: number; until: number } | null>(null);
   const refreshTimer = useRef(0);
@@ -406,7 +408,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
           ball.y += ball.vy * dt;
           ball.rot += ball.vx * dt * 0.06;
           const targetRowY = pegY(ball.row);
-          if (ball.y >= targetRowY - 6 && ball.row < rows) {
+          if (!ball.pending && ball.path.length && ball.y >= targetRowY - 6 && ball.row < rows) {
             const rights = ball.path.slice(0, ball.row + 1).reduce((a, b) => a + b, 0);
             const nextX = w / 2 + (rights - (ball.row + 1) / 2) * spacingX
               + (ball.path[ball.row] === 1 ? spacingX / 2 : -spacingX / 2) * 0.4;
@@ -427,7 +429,9 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
                 if (dot < 0) {
                   ball.vx = (ball.vx - 2 * dot * nx) * 0.52;
                   ball.vy = (ball.vy - 2 * dot * ny) * 0.52;
-                  ball.vx += (ball.path[r] === 1 ? 1 : -1) * 26;
+                  // пока результат не пришёл — временная траектория по знаку vx
+                  const dir = ball.path[r] !== undefined ? (ball.path[r] === 1 ? 1 : -1) : (ball.vx >= 0 ? 1 : -1);
+                  ball.vx += dir * 26;
                   pegGlowRef.current.set(`${r}:${i}`, now);
                   if (now - lastPegSound.current > 45) { // не перегружаем звук при 25 шариках
                     lastPegSound.current = now;
@@ -440,7 +444,21 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
           }
           if (ball.x < 12) { ball.x = 12; ball.vx = Math.abs(ball.vx) * 0.6; }
           if (ball.x > w - 12) { ball.x = w - 12; ball.vx = -Math.abs(ball.vx) * 0.6; }
-          if (ball.y >= binY - 4) {
+          if (ball.pending) {
+            // результат ещё не пришёл: шар не приземляется в случайную корзину,
+            // а мягко зависает над корзинами до ответа сервера
+            if (ball.y >= binY - 18) {
+              ball.y = binY - 18 + Math.sin(now / 150 + ball.id) * 3;
+              ball.vy = 0;
+              ball.vx *= 0.88;
+            }
+          } else if (ball.y > binY - 110) {
+            // результат известен: мягко доводим шар к настоящей корзине
+            const binX = w / 2 + (ball.bin - rows / 2) * spacingX;
+            ball.vx += (binX - ball.x) * 2.6 * dt * 6;
+            ball.vx *= 0.94;
+          }
+          if (!ball.pending && ball.result && ball.y >= binY - 4) {
             ball.done = true;
             ball.doneAt = now;
             ball.y = binY - 4;
@@ -458,7 +476,7 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
         ballsRef.current = ballsRef.current.filter(b => !b.done || now - b.doneAt < 900);
         for (const ball of ballsRef.current) {
           const fade = ball.done ? Math.max(0, 1 - (now - ball.doneAt) / 900) : 1;
-          c.globalAlpha = fade;
+          c.globalAlpha = fade * (ball.pending ? 0.88 : 1);
           const grad = c.createRadialGradient(ball.x - 3, ball.y - 4, 2, ball.x, ball.y, 10);
           grad.addColorStop(0, '#ffffff');
           grad.addColorStop(0.45, `hsl(${ball.hue} 90% 65%)`);
@@ -480,35 +498,43 @@ export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
   }, []);
 
   const launch = () => {
-    const inFlight = ballsRef.current.filter(b => !b.done).length + pendingRef.current;
+    const inFlight = ballsRef.current.filter(b => !b.done).length;
     const allowed = PLINKO_MAX_BALLS - inFlight;
     if (allowed <= 0) { ctx.toast(`Уже ${PLINKO_MAX_BALLS} шариков в игре — подождите секунду`); return; }
     const n = Math.min(count, allowed);
     if (n < count) ctx.toast(`Лимит ${PLINKO_MAX_BALLS} шариков: запущено ${n} из ${count}`);
-    pendingRef.current += n; // резервируем места до запросов, кнопка не блокируется
     audio.click(); haptic('light');
-    void (async () => {
-      let toasted = false;
-      for (let i = 0; i < n; i++) {
-        try {
-          const r = await api.post('/api/games/plinko', { bet, risk, rows });
-          const w = wrapRef.current?.clientWidth ?? 340;
-          ballsRef.current.push({
-            id: r.roundId, x: w / 2 + (Math.random() - 0.5) * 10, y: 8,
-            vx: (Math.random() - 0.5) * 24, vy: 30, rot: 0, path: r.result.path, row: 0,
-            bin: r.result.bin, bet, done: false, doneAt: 0, result: r,
-            hue: [42, 150, 200, 265, 330][Math.floor(Math.random() * 5)] + Math.random() * 24,
-          });
-          setActive(a => a + 1);
+    // 5.0: оптимистичный запуск — все шарики появляются и падают СРАЗУ,
+    // без ожидания сервера и без разноса группы. Ответ сервера подставляет
+    // настоящий path/bin/result, выплата только серверная.
+    const w = wrapRef.current?.clientWidth ?? 340;
+    let toasted = false;
+    for (let i = 0; i < n; i++) {
+      const ball: MBall = {
+        id: tempIdRef.current--,
+        x: w / 2 + (i - (n - 1) / 2) * 14 + (Math.random() - 0.5) * 6, y: 8,
+        vx: (Math.random() - 0.5) * 30, vy: 40, rot: 0, path: [], row: 0,
+        bin: Math.floor(rows / 2), bet, done: false, doneAt: 0, result: null,
+        hue: [42, 150, 200, 265, 330][Math.floor(Math.random() * 5)] + Math.random() * 24,
+        pending: true,
+      };
+      ballsRef.current.push(ball);
+      setActive(a => a + 1);
+      api.post('/api/games/plinko', { bet, risk, rows })
+        .then((r: any) => {
+          ball.path = r.result.path;
+          ball.bin = r.result.bin;
+          ball.result = r;
+          ball.pending = false;
           setSession(s => ({ ...s, launched: s.launched + 1, wagered: s.wagered + bet }));
-        } catch (e: any) {
-          if (!toasted) { ctx.toast(e.message); toasted = true; }
-        } finally {
-          pendingRef.current = Math.max(0, pendingRef.current - 1);
-        }
-        if (i < n - 1) await wait(80); // лёгкий разнос шариков группы
-      }
-    })();
+        })
+        .catch((e: any) => {
+          // запрос упал: шар убираем без результата, выплату не выдумываем
+          ballsRef.current = ballsRef.current.filter(b => b !== ball);
+          setActive(a => Math.max(0, a - 1));
+          if (!toasted) { toasted = true; ctx.toast(e.message || 'Не удалось запустить шарик'); haptic('error'); }
+        });
+    }
   };
 
   const locked = active > 0;

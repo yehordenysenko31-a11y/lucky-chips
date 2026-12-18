@@ -6,13 +6,13 @@ import {
 } from './db.js';
 import { CONFIG, HALLS, levelFromXp } from './config.js';
 import { ITEMS } from './catalog.js';
-import { roulettePayout, randInt, type RouletteBet } from './games.js';
+import { roulettePayout, rouletteBetsError, randInt, type RouletteBet } from './games.js';
 import {
   hiloProbabilities, hiloStep, KENO_TABLES, KENO_DRAW, kenoPayout, drawKeno,
   SCRATCH_TICKETS, generateScratch, WHEEL_SEGMENTS, spinWheel, type KenoRisk,
 } from './games2.js';
 import { createTable, startHand, applyAction, botDecide, viewerView, type PokerTable, type PokerAction } from './poker.js';
-import { seedBots, botById, randomBots, botPublic, botReply, botEventLine, type BotProfile } from './bots.js';
+import { seedBots, botById, randomBots, botPublic, botReply, botEventLine, type BotProfile, type BotChatContext, type BotStatsContext } from './bots.js';
 import { randFloat } from './rng.js';
 
 export interface App3Ctx {
@@ -20,6 +20,7 @@ export interface App3Ctx {
   idemKey: (req: FastifyRequest) => string | undefined;
   settings: (userId: number) => any;
   guardBet: (user: UserRow, bet: unknown) => number;
+  guardRouletteBet: (user: UserRow, bet: unknown) => number;
   instantRound: (user: UserRow, game: string, bet: number, outcome: { payout: number; state: any }) => any;
   mePayload: (user: UserRow) => any;
 }
@@ -30,14 +31,16 @@ export const flagOf = (cc: string) => cc && cc.length === 2
 
 export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   seedBots(db);
-  const { body, idemKey, settings, guardBet, instantRound } = ctx;
+  const { body, idemKey, settings, guardBet, guardRouletteBet, instantRound } = ctx;
   const fresh = (id: number) => db.prepare('SELECT * FROM users WHERE id=?').get(id) as UserRow;
   const level = (id: number) => levelFromXp(fresh(id).xp);
 
   function publicUser(u: UserRow) {
     const s = settings(u.id);
     const pres = db.prepare('SELECT * FROM presence WHERE user_id=?').get(u.id) as any;
-    const online = pres && Date.now() - pres.last_seen < 45000;
+    const recent = pres && Date.now() - pres.last_seen < 45000;
+    const away = recent && (pres.status === 'away' || pres.active === 0);
+    const online = recent && !away;
     const equippedRows = db.prepare('SELECT slot,item_id FROM equipped WHERE user_id=?').all(u.id) as any[];
     return {
       id: u.id, gameId: u.game_id, nickname: u.nickname, country: u.country, flag: flagOf(u.country),
@@ -45,7 +48,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       equipped: Object.fromEntries(equippedRows.map(r => [r.slot, r.item_id])),
       title: s?.title || '', favoriteGame: u.favorite_game, createdAt: u.created_at,
       maxMultiplier: u.max_multiplier,
-      status: s?.hide_status ? 'offline' : (!online ? 'offline' : (pres.status || 'online')),
+      status: s?.hide_status ? 'offline' : (!recent ? 'offline' : away ? 'away' : (pres.status || 'online')),
       isBot: false,
     };
   }
@@ -55,9 +58,32 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     db.prepare('INSERT INTO feed_events(user_id,type,text,created_at) VALUES (?,?,?,?)').run(userId, type, text, Date.now());
   }
   function touchPresence(userId: number, status = 'online', roomId: number | null = null, game: string | null = null) {
-    db.prepare(`INSERT INTO presence(user_id,last_seen,status,room_id,game) VALUES (?,?,?,?,?)
+    // A user-initiated action implies the window is active right now.
+    // Credit the gap since the last active ping first so no seconds are lost.
+    const now = Date.now();
+    const prev = db.prepare('SELECT * FROM presence WHERE user_id=?').get(userId) as any;
+    if (prev?.active === 1 && prev.last_active_at) {
+      const gap = now - prev.last_active_at;
+      if (gap > 0 && gap <= 12000) creditActivity(userId, gap);
+    }
+    db.prepare(`INSERT INTO presence(user_id,last_seen,status,room_id,game,active,last_active_at) VALUES (?,?,?,?,?,1,?)
       ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen, status=excluded.status,
-      room_id=excluded.room_id, game=excluded.game`).run(userId, Date.now(), status, roomId, game);
+      room_id=excluded.room_id, game=excluded.game, active=1, last_active_at=excluded.last_active_at`)
+      .run(userId, now, status, roomId, game, now);
+  }
+  /** Credit server-measured active milliseconds to today; earns wheel spins
+   *  at 600s and 3600s. Earned spins never expire (summed over all days). */
+  function creditActivity(userId: number, ms: number) {
+    if (ms <= 0) return;
+    const day = today();
+    db.prepare(`INSERT INTO activity(user_id,day,active_ms,active_seconds) VALUES (?,?,?,?)
+      ON CONFLICT(user_id,day) DO UPDATE SET active_ms=active_ms+excluded.active_ms`)
+      .run(userId, day, ms, Math.floor(ms / 1000));
+    const act = db.prepare('SELECT * FROM activity WHERE user_id=? AND day=?').get(userId, day) as any;
+    const seconds = Math.floor(act.active_ms / 1000);
+    const earned = (seconds >= 600 ? 1 : 0) + (seconds >= 3600 ? 1 : 0);
+    db.prepare('UPDATE activity SET active_seconds=?, spins_earned=MAX(spins_earned,?) WHERE user_id=? AND day=?')
+      .run(seconds, earned, userId, day);
   }
 
   // ---------- Registration / profile ----------
@@ -111,29 +137,50 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   app.get('/api/countries', async () => ({ countries: COUNTRIES.map(cc => ({ code: cc, flag: flagOf(cc) })) }));
 
   // ---------- Presence / online ----------
+  // 5.0 contract: client pings every 5s ONLY while visible+focused with
+  // {status, game, active:true}; on hide/blur it sends one {active:false}.
+  // Active time is measured by the SERVER between active pings — the
+  // client's activeSeconds is ignored. First ping after a pause/away adds
+  // nothing; a gap >12s (missed pings / sleep) is not credited; a normal
+  // gap is credited in full (ms precision, no rounding loss). Minimizing
+  // never resets the accumulated total.
+  const ACTIVE_GAP_MAX_MS = 12000;
+  const ONLINE_WINDOW_MS = 45000;
   app.post('/api/presence', async (req) => {
     const user = req.user!; const b = body(req);
-    const status = ['online','table','tournament','dnd'].includes(b.status) ? b.status : 'online';
-    touchPresence(user.id, status, b.roomId ? Number(b.roomId) : null, b.game ?? null);
-    // activity tracking for wheel (server-side, capped per heartbeat)
-    const seconds = Math.min(30, Math.max(0, Number(b.activeSeconds) || 0));
-    if (seconds > 0) {
-      const day = today();
-      db.prepare(`INSERT INTO activity(user_id,day,active_seconds) VALUES (?,?,?)
-        ON CONFLICT(user_id,day) DO UPDATE SET active_seconds=active_seconds+excluded.active_seconds`)
-        .run(user.id, day, Math.floor(seconds));
-      const act = db.prepare('SELECT * FROM activity WHERE user_id=? AND day=?').get(user.id, day) as any;
-      const earned = (act.active_seconds >= 600 ? 1 : 0) + (act.active_seconds >= 3600 ? 1 : 0);
-      if (earned > act.spins_earned)
-        db.prepare('UPDATE activity SET spins_earned=? WHERE user_id=? AND day=?').run(earned, user.id, day);
+    const now = Date.now();
+    const prev = db.prepare('SELECT * FROM presence WHERE user_id=?').get(user.id) as any;
+    const isActive = b.active !== false; // legacy clients without the flag count as active pings
+    if (isActive) {
+      const status = ['online','table','tournament','dnd'].includes(b.status) ? b.status : 'online';
+      if (prev?.active === 1 && prev.last_active_at) {
+        const gap = now - prev.last_active_at;
+        if (gap > 0 && gap <= ACTIVE_GAP_MAX_MS) creditActivity(user.id, gap);
+      }
+      db.prepare(`INSERT INTO presence(user_id,last_seen,status,room_id,game,active,last_active_at) VALUES (?,?,?,?,?,1,?)
+        ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen, status=excluded.status,
+        room_id=excluded.room_id, game=excluded.game, active=1, last_active_at=excluded.last_active_at`)
+        .run(user.id, now, status, b.roomId ? Number(b.roomId) : (prev?.room_id ?? null), b.game ?? prev?.game ?? null, now);
+    } else {
+      // Away: not online, no time credited; accumulated activity is kept.
+      db.prepare(`INSERT INTO presence(user_id,last_seen,status,room_id,game,active,last_active_at) VALUES (?,?, 'away',?,?,0,NULL)
+        ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen, status='away', active=0, last_active_at=NULL`)
+        .run(user.id, now, b.roomId ? Number(b.roomId) : (prev?.room_id ?? null), b.game ?? prev?.game ?? null);
     }
-    const online = db.prepare('SELECT COUNT(*) c FROM presence WHERE last_seen>?').get(Date.now() - 45000) as any;
-    return { online: online.c };
+    const online = db.prepare("SELECT COUNT(*) c FROM presence WHERE last_seen>? AND status<>'away' AND active=1")
+      .get(now - ONLINE_WINDOW_MS) as any;
+    const wheel = wheelState(user.id);
+    return {
+      online: online.c, active: isActive,
+      activeSecondsToday: wheel.activeSecondsToday,
+      nextSpinInSeconds: wheel.nextSpinInSeconds, spinsAvailable: wheel.spinsAvailable,
+    };
   });
   app.get('/api/online', async () => {
-    const rows = db.prepare(`SELECT game, COUNT(*) c FROM presence WHERE last_seen>? AND game IS NOT NULL GROUP BY game`)
-      .all(Date.now() - 45000) as any[];
-    const total = db.prepare('SELECT COUNT(*) c FROM presence WHERE last_seen>?').get(Date.now() - 45000) as any;
+    const since = Date.now() - ONLINE_WINDOW_MS;
+    const rows = db.prepare(`SELECT game, COUNT(*) c FROM presence
+      WHERE last_seen>? AND status<>'away' AND active=1 AND game IS NOT NULL GROUP BY game`).all(since) as any[];
+    const total = db.prepare("SELECT COUNT(*) c FROM presence WHERE last_seen>? AND status<>'away' AND active=1").get(since) as any;
     const rooms = db.prepare(`SELECT COUNT(*) c FROM rooms WHERE status='open'`).get() as any;
     return { online: total.c, byGame: Object.fromEntries(rows.map(r => [r.game, r.c])), openRooms: rooms.c };
   });
@@ -229,6 +276,113 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     }
     return { messages: chatList(scope, scopeId, Number(q.after) || 0), reactions: REACTIONS };
   });
+  // 5.0 bot AI context: real server data only — never hole cards of others
+  // or future results. Aggregates come from game_rounds; table facts from
+  // the room/solo poker state the player is actually in.
+  function roundStats(userId: number, label: string, where: string, args: any[]): BotStatsContext {
+    const r = db.prepare(`SELECT COUNT(*) rounds, COALESCE(SUM(bet),0) wagered,
+      COALESCE(SUM(payout),0) returned FROM game_rounds
+      WHERE user_id=? AND status='finished' ${where}`).get(userId, ...args) as any;
+    return { label, net: r.returned - r.wagered, rounds: r.rounds, wagered: r.wagered, returned: r.returned };
+  }
+  function buildBotContext(user: UserRow, bot: BotProfile, scope: string, scopeId: string, b: any,
+                           history: { author: string; text: string }[]): BotChatContext {
+    const w = wallet(db, user.id);
+    const ctx: BotChatContext = {
+      playerName: fresh(user.id).nickname, history, now: Date.now(),
+      player: { balance: w.chips, pearls: w.pearls, level: level(user.id) },
+      today: roundStats(user.id, 'за сегодня во всех играх',
+        "AND date(created_at/1000,'unixepoch')=?", [today()]),
+    };
+    let game: string | undefined = typeof b.game === 'string' ? b.game : undefined;
+    const rawScopeId = String(b.scopeId ?? scopeId ?? '');
+    // Solo poker: scopeId poker-solo-<sessionId>
+    const soloMatch = rawScopeId.match(/^poker-solo-(\d+)$/);
+    if (soloMatch) {
+      game = 'poker';
+      const row = db.prepare('SELECT * FROM poker_sessions WHERE id=? AND user_id=?')
+        .get(Number(soloMatch[1]), user.id) as any;
+      if (row) {
+        const sess = JSON.parse(row.state);
+        const table = sess.table as PokerTable;
+        const me = table.players[0];
+        const botPlayer = table.players.find((pl: any) => pl.isBot && String(pl.name).startsWith(bot.name));
+        ctx.table = {
+          roundNumber: table.handNumber, roundLabel: 'раздача', street: table.street,
+          pot: table.pot, yourStack: me.stack, botStack: botPlayer?.stack, buyIn: sess.buyIn,
+        };
+        // Net at this table = stack vs total buy-in (chips already in the
+        // pot are not counted until the hand settles — label says so).
+        const inPot = me.totalBet ?? 0;
+        ctx.session = {
+          label: inPot > 0
+            ? `за этим покерным столом (стек минус бай-ин ${sess.buyIn}, без фишек в банке)`
+            : `за этим покерным столом (стек минус бай-ин ${sess.buyIn})`,
+          net: me.stack - sess.buyIn, rounds: table.handNumber,
+          wagered: sess.buyIn, returned: me.stack,
+        };
+      }
+    }
+    // Room scope: online poker / roulette table facts
+    if (scope === 'room') {
+      const room = db.prepare('SELECT * FROM rooms WHERE id=?').get(Number(scopeId)) as any;
+      if (room) {
+        game = room.game;
+        const state = JSON.parse(room.state);
+        if (room.game === 'poker' && state.table) {
+          const table = state.table as PokerTable;
+          const seats = (state.seats ?? []) as any[];
+          const myIdx = seats.findIndex(x => x.userId === user.id);
+          const botIdx = seats.findIndex(x => x.botId === bot.id);
+          ctx.table = {
+            roundNumber: table.handNumber, roundLabel: 'раздача', street: table.street,
+            pot: table.pot, buyIn: state.buyIn,
+            yourStack: myIdx >= 0 ? table.players[myIdx]?.stack : undefined,
+            botStack: botIdx >= 0 ? table.players[botIdx]?.stack : undefined,
+          };
+          if (myIdx >= 0 && state.buyIn) {
+            const stack = table.players[myIdx]?.stack ?? 0;
+            ctx.session = {
+              label: `за этим онлайн-столом (стек минус бай-ин ${state.buyIn})`,
+              net: stack - state.buyIn, rounds: table.handNumber,
+              wagered: state.buyIn, returned: stack,
+            };
+          }
+        } else if (room.game === 'roulette') {
+          const r = state.roulette ?? { phase: 'betting', bets: {}, history: [] };
+          const yourBets = (r.bets?.[user.id] ?? []) as RouletteBet[];
+          ctx.table = {
+            roundNumber: (r.history?.length ?? 0) + (r.phase === 'betting' ? 1 : 0),
+            roundLabel: 'спин', phase: r.phase,
+            yourBetsTotal: yourBets.reduce((a, x) => a + x.amount, 0),
+            lastResult: r.history?.[0],
+          };
+          ctx.session = roundStats(user.id, 'за этим столом рулетки',
+            "AND game='roulette' AND (state LIKE ? OR state LIKE ?)",
+            [`%"room":${room.id},%`, `%"room":${room.id}}%`]);
+        }
+      }
+    }
+    if (game) {
+      ctx.game = game;
+      ctx.gameToday = roundStats(user.id, `сегодня в игре «${CONFIG.games[game]?.name ?? game}»`,
+        "AND game=? AND date(created_at/1000,'unixepoch')=?", [game, today()]);
+      if (!ctx.session) {
+        // No live table: "this session" = last hour in this game, honestly labelled.
+        const hour = roundStats(user.id, `за последний час в игре «${CONFIG.games[game]?.name ?? game}»`,
+          'AND game=? AND created_at>?', [game, Date.now() - 3600000]);
+        ctx.session = hour.rounds > 0 ? hour : ctx.gameToday;
+      }
+      if (!ctx.table && ctx.session) {
+        const last = db.prepare(`SELECT state FROM game_rounds WHERE user_id=? AND game=? AND status='finished'
+          ORDER BY id DESC LIMIT 1`).get(user.id, game) as any;
+        let lastResult: number | undefined;
+        try { const st = JSON.parse(last?.state ?? '{}'); if (typeof st.spin === 'number') lastResult = st.spin; } catch { /* ignore */ }
+        ctx.table = { roundNumber: ctx.session.rounds + 1, roundLabel: game === 'roulette' ? 'спин' : 'раунд', lastResult };
+      }
+    }
+    return ctx;
+  }
   app.post('/api/chat', async (req) => {
     const user = req.user!; const b = body(req);
     const s = settings(user.id);
@@ -266,14 +420,19 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       } else if (b.botId) {
         const bot = botById(db, Number(b.botId));
         if (bot) candidates = [bot];
+      } else if (scope === 'global' && scopeId === 'main' &&
+        /[?？]|какая|какой|который|сколько|когда|привет|здравствуй|hello|what|how much/i.test(text)) {
+        // 5.0: in the global chat a question gets an answer from one of the
+        // bots (always marked BOT) so the bot AI is reachable everywhere.
+        candidates = randomBots(db, 1);
       }
       // addressed by name wins
       const addressed = candidates.find(c => text.toLowerCase().includes(c.name.toLowerCase()));
       const bot = addressed ?? (candidates.length && (scope === 'room' || candidates.length > 1 ? Math.random() < 0.85 : true)
         ? candidates[Math.floor(Math.random() * candidates.length)] : null);
       if (bot) {
-        const history = chatList(scope, scopeId).slice(-12).map(m => ({ author: m.authorName, text: m.text }));
-        const reply = botReply(bot, text, { playerName: fresh(user.id).nickname, game: b.game, history });
+        const history = chatList(scope, scopeId).slice(-16).map(m => ({ author: m.authorName, text: m.text }));
+        const reply = botReply(bot, text, buildBotContext(user, bot, scope, scopeId, b, history));
         const bid = postChat(scope, scopeId, -bot.id, `${bot.name} · BOT`, reply);
         botMessage = { id: bid, authorId: -bot.id, authorName: `${bot.name} · BOT`, text: reply, kind: 'text', at: Date.now(), bot: botPublic(bot) };
       }
@@ -334,8 +493,13 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   }));
   app.post('/api/games/keno', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!; const bet = guardBet(user, body(req).bet);
-    const picks = [...new Set((body(req).picks as number[]).map(Number))].filter(n => n >= 1 && n <= 80);
-    if (picks.length < 1 || picks.length > 10) throw new ApiError(400, 'Выберите от 1 до 10 чисел');
+    // 5.0: pick 1..5 numbers of 80; server draws exactly 5 balls.
+    const rawPicks = body(req).picks;
+    if (!Array.isArray(rawPicks)) throw new ApiError(400, 'Выберите от 1 до 5 чисел');
+    const picks = [...new Set(rawPicks.map(Number))];
+    if (picks.length !== rawPicks.length || picks.length < 1 || picks.length > 5 ||
+        picks.some(n => !Number.isInteger(n) || n < 1 || n > 80))
+      throw new ApiError(400, 'Выберите от 1 до 5 разных чисел от 1 до 80');
     const risk: KenoRisk = ['low', 'med', 'high'].includes(body(req).risk) ? body(req).risk : 'med';
     const drawn = drawKeno();
     const matches = picks.filter(n => drawn.includes(n)).length;
@@ -345,13 +509,31 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   }));
 
   // ---------- Scratch cards ----------
+  // 5.0: one continuous coating. Progress is stored in the existing
+  // `scratched` JSON column as {cells:[8 legacy fractions], totalProgress}.
+  // Legacy rows hold a bare array of 8 cell fractions and stay readable.
+  function parseScratchProgress(raw: string): { cells: number[]; totalProgress: number } {
+    try {
+      const v = JSON.parse(raw);
+      if (Array.isArray(v)) {
+        const cells = Array.from({ length: 8 }, (_, i) => Math.min(1, Math.max(0, Number(v[i]) || 0)));
+        return { cells, totalProgress: cells.reduce((a, x) => a + x, 0) / 8 };
+      }
+      const cells = Array.from({ length: 8 }, (_, i) => Math.min(1, Math.max(0, Number(v?.cells?.[i]) || 0)));
+      return { cells, totalProgress: Math.min(1, Math.max(0, Number(v?.totalProgress) || 0)) };
+    } catch { return { cells: [0,0,0,0,0,0,0,0], totalProgress: 0 }; }
+  }
   app.get('/api/scratch/tickets', async (req) => {
     const active = (db.prepare('SELECT * FROM scratch_tickets WHERE user_id=? ORDER BY id DESC LIMIT 20').all(req.user!.id) as any[])
-      .map(r => ({
-        id: r.id, ticketId: r.ticket_id, cells: JSON.parse(r.cells),
-        payoutChips: r.payout_chips, payoutPearls: r.payout_pearls, payoutXp: r.payout_xp,
-        scratched: JSON.parse(r.scratched), claimed: !!r.claimed, createdAt: r.created_at,
-      }));
+      .map(r => {
+        const prog = parseScratchProgress(r.scratched);
+        return {
+          id: r.id, ticketId: r.ticket_id, cells: JSON.parse(r.cells),
+          payoutChips: r.payout_chips, payoutPearls: r.payout_pearls, payoutXp: r.payout_xp,
+          scratched: prog.cells, totalProgress: prog.totalProgress,
+          claimed: !!r.claimed, createdAt: r.created_at,
+        };
+      });
     return { tickets: SCRATCH_TICKETS.map(t => ({ id: t.id, name: t.name, price: t.price, rulesRu: t.rulesRu, prizes: t.prizes })), active };
   });
   app.post('/api/scratch/buy', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
@@ -364,10 +546,10 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const gen = generateScratch(ticket.id);
     const info = db.prepare(`INSERT INTO scratch_tickets(user_id,ticket_id,cells,payout_chips,payout_pearls,payout_xp,scratched,created_at)
       VALUES (?,?,?,?,?,?,?,?)`).run(user.id, ticket.id, JSON.stringify(gen.cells), gen.payoutChips, gen.payoutPearls, gen.payoutXp,
-      JSON.stringify([0, 0, 0, 0, 0, 0, 0, 0]), Date.now());
+      JSON.stringify({ cells: [0, 0, 0, 0, 0, 0, 0, 0], totalProgress: 0 }), Date.now());
     recordExternalRound(db, user.id, 'scratch', ticket.price, gen.payoutChips, { ticketId: ticket.id });
     return {
-      ticket: { id: Number(info.lastInsertRowid), ticketId: ticket.id, cells: gen.cells, scratched: [0,0,0,0,0,0,0,0], claimed: false },
+      ticket: { id: Number(info.lastInsertRowid), ticketId: ticket.id, cells: gen.cells, scratched: [0,0,0,0,0,0,0,0], totalProgress: 0, claimed: false },
       wallet: wallet(db, user.id),
     };
   }));
@@ -375,19 +557,27 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const user = req.user!; const b = body(req);
     const row = db.prepare('SELECT * FROM scratch_tickets WHERE id=? AND user_id=?').get(b.id, user.id) as any;
     if (!row) throw new ApiError(404, 'Билет не найден');
-    const prev: number[] = JSON.parse(row.scratched);
-    const next = (b.scratched as number[]).slice(0, 8).map((v, i) => Math.max(prev[i] ?? 0, Math.min(1, Number(v) || 0)));
-    db.prepare('UPDATE scratch_tickets SET scratched=? WHERE id=?').run(JSON.stringify(next), row.id);
-    return { scratched: next };
+    const prev = parseScratchProgress(row.scratched);
+    // Client sends {id, scratched:[...], totalProgress:0..1} for the single
+    // coating; progress only ever grows (monotonic), clamped to 0..1.
+    const incomingCells = Array.isArray(b.scratched) ? b.scratched : [];
+    const cells = prev.cells.map((v, i) => Math.max(v, Math.min(1, Number(incomingCells[i]) || 0)));
+    const totalProgress = Math.max(prev.totalProgress, Math.min(1, Math.max(0, Number(b.totalProgress) || 0)));
+    db.prepare('UPDATE scratch_tickets SET scratched=? WHERE id=?')
+      .run(JSON.stringify({ cells, totalProgress }), row.id);
+    return { scratched: cells, totalProgress };
   });
   app.post('/api/scratch/claim', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const row = db.prepare('SELECT * FROM scratch_tickets WHERE id=? AND user_id=?').get(body(req).id, user.id) as any;
     if (!row) throw new ApiError(404, 'Билет не найден');
     if (row.claimed) throw new ApiError(409, 'Выплата уже начислена');
-    const scratched: number[] = JSON.parse(row.scratched);
-    if (scratched.filter(v => v >= 0.55).length < 8)
-      throw new ApiError(409, 'Сначала сотрите все восемь ячеек вручную');
+    const prog = parseScratchProgress(row.scratched);
+    // 5.0 gate: >=70% of the single coating erased by hand. Legacy tickets
+    // scratched cell-by-cell (all 8 cells >=55%) remain claimable.
+    const legacyDone = prog.cells.filter(v => v >= 0.55).length >= 8;
+    if (prog.totalProgress < 0.70 && !legacyDone)
+      throw new ApiError(409, 'Сначала сотрите вручную не менее 70% покрытия билета');
     db.prepare('UPDATE scratch_tickets SET claimed=1 WHERE id=?').run(row.id);
     if (row.payout_chips > 0) applyTx(db, user.id, 'chips', row.payout_chips, 'scratch_payout', row.ticket_id);
     if (row.payout_pearls > 0) applyTx(db, user.id, 'pearls', row.payout_pearls, 'scratch_payout', row.ticket_id);
@@ -478,7 +668,9 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const user = req.user!; const b = body(req);
     const game = ['poker', 'roulette', 'blackjack', 'slots', 'plinko', 'mines', 'keno', 'hilo'].includes(b.game) ? b.game : 'poker';
     const hall = HALLS.find(h => h.id === b.hall) ?? HALLS[0];
-    if (level(user.id) < hall.level) throw new ApiError(403, `Зал ${hall.name} открывается на уровне ${hall.level}`);
+    // 5.0: roulette rooms have no hall level gate and no min/max bet range.
+    if (game !== 'roulette' && level(user.id) < hall.level)
+      throw new ApiError(403, `Зал ${hall.name} открывается на уровне ${hall.level}`);
     const maxPlayers = Math.min(7, Math.max(2, Number(b.maxPlayers) || 6));
     const allowBots = b.allowBots !== false;
     const botCount = allowBots ? Math.min(maxPlayers - 1, Math.max(0, Number(b.botCount) || 0)) : 0;
@@ -487,8 +679,10 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const info = db.prepare(`INSERT INTO rooms(code,name,game,host_id,is_private,password,max_players,min_bet,max_bet,hall,allow_bots,state,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(roomCode(), String(b.name || 'Стол').slice(0, 40), game, user.id,
       b.isPrivate ? 1 : 0, b.password ? createHash('sha256').update(String(b.password)).digest('hex') : null,
-      maxPlayers, Math.max(hall.minBet, Number(b.minBet) || hall.minBet),
-      Math.min(hall.maxBet, Number(b.maxBet) || hall.maxBet), hall.id, allowBots ? 1 : 0,
+      maxPlayers,
+      game === 'roulette' ? 1 : Math.max(hall.minBet, Number(b.minBet) || hall.minBet),
+      game === 'roulette' ? Number.MAX_SAFE_INTEGER : Math.min(hall.maxBet, Number(b.maxBet) || hall.maxBet),
+      hall.id, allowBots ? 1 : 0,
       JSON.stringify(state), Date.now(), Date.now());
     const roomId = Number(info.lastInsertRowid);
     db.prepare('INSERT INTO room_members VALUES (?,?,?,?,?)').run(roomId, user.id, 0, 0, Date.now());
@@ -509,7 +703,8 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     if (room.password && createHash('sha256').update(String(b.password ?? '')).digest('hex') !== room.password)
       throw new ApiError(403, 'Неверный пароль комнаты');
     const hall = HALLS.find(h => h.id === room.hall)!;
-    if (level(user.id) < hall.level) throw new ApiError(403, `Нужен уровень ${hall.level} для зала ${hall.name}`);
+    if (room.game !== 'roulette' && level(user.id) < hall.level)
+      throw new ApiError(403, `Нужен уровень ${hall.level} для зала ${hall.name}`);
     const members = db.prepare('SELECT COUNT(*) c FROM room_members WHERE room_id=?').get(room.id) as any;
     const state = JSON.parse(room.state);
     const taken = members.c + (state.botIds?.length ?? 0);
@@ -729,9 +924,10 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     settleRouletteRoom(room, state);
     if (state.roulette.phase !== 'betting') throw new ApiError(409, 'Колесо уже крутится');
     const bets = b.bets as RouletteBet[];
-    if (!Array.isArray(bets) || !bets.length) throw new ApiError(400, 'Нужны ставки');
-    const total = bets.reduce((a, x) => a + x.amount, 0);
-    guardBet(user, total);
+    const err = rouletteBetsError(bets); // same strict field validation as solo
+    if (err) throw new ApiError(400, err);
+    // 5.0: any total from 1 chip to balance — no room/hall/level limits.
+    const total = guardRouletteBet(user, bets.reduce((a, x) => a + x.amount, 0));
     applyTx(db, user.id, 'chips', -total, 'bet', `roulette_room:${room.id}`);
     state.roulette.bets[user.id] = [...(state.roulette.bets[user.id] ?? []), ...bets];
     if (!state.roulette.spinAt) state.roulette.spinAt = Date.now() + 30000;

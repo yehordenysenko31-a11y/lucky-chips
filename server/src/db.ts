@@ -1,43 +1,142 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { createRequire } from 'node:module';
 import { CONFIG, levelFromXp } from './config.js';
 import { ITEMS, ACHIEVEMENTS, QUEST_POOL } from './catalog.js';
 import { ACHIEVEMENTS_V2, WEEKLY_QUESTS } from './progression.js';
 import { newServerSeed } from './rng.js';
 
-// Thin wrapper over Node's built-in SQLite (node:sqlite, Node >= 22.5) with
-// the small better-sqlite3-style surface the app uses. No native dependency,
-// so it also runs in serverless environments (Vercel).
+// Thin wrapper with the small better-sqlite3-style surface the app uses.
+// Two backends, same synchronous API:
+//  - default: Node's built-in SQLite (node:sqlite, Node >= 22.5), local file
+//    or :memory: — dev and tests, no native dependency, no network.
+//  - Turso: when TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are set, the `libsql`
+//    package opens an embedded replica at the same local path: writes go to
+//    the Turso primary, reads hit the local replica, sync() pulls frames
+//    written by other instances. This is what makes the DB survive Vercel
+//    cold starts (local file in /tmp is just a cache of the primary).
+export interface TursoConfig { syncUrl: string; authToken: string }
+
+/** Turso mode needs BOTH env vars. Exactly one set = misconfiguration:
+ *  log loudly and stay local rather than silently pretending to be remote. */
+export function tursoConfigFromEnv(env: Record<string, string | undefined> = process.env): TursoConfig | null {
+  const syncUrl = env.TURSO_DATABASE_URL?.trim();
+  const authToken = env.TURSO_AUTH_TOKEN?.trim();
+  if (syncUrl && authToken) return { syncUrl, authToken };
+  if (syncUrl || authToken) {
+    console.error('[db] TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must BOTH be set for Turso mode; ' +
+      `only ${syncUrl ? 'TURSO_DATABASE_URL' : 'TURSO_AUTH_TOKEN'} is set — falling back to the LOCAL database file.`);
+  }
+  return null;
+}
+
+interface RawStatement {
+  run(...params: never[]): { lastInsertRowid: number | bigint; changes: number | bigint };
+  get(...params: never[]): unknown;
+  all(...params: never[]): unknown[];
+}
+interface RawDb {
+  prepare(sql: string): RawStatement;
+  exec(sql: string): void;
+  close(): void;
+  sync?: () => unknown;
+}
+
+// libsql ships types, but its Options type lacks authToken/syncPeriod, so we
+// load it lazily (only in Turso mode) through a minimal local declaration.
+// Lazy loading also keeps the native module out of the local/test path.
+type LibsqlConstructor = new (path: string, opts: {
+  syncUrl: string; authToken: string; syncPeriod?: number; readYourWrites?: boolean;
+}) => RawDb;
+
+function openLibsqlReplica(path: string, turso: TursoConfig): RawDb {
+  const require = createRequire(import.meta.url);
+  const Database = require('libsql') as LibsqlConstructor;
+  // syncPeriod (seconds) is a background safety net; manual syncs below are
+  // the primary mechanism (before/after transactions, after migrations).
+  return new Database(path, { syncUrl: turso.syncUrl, authToken: turso.authToken, syncPeriod: 5, readYourWrites: true });
+}
+
+// libsql get() decorates rows with `_metadata: {duration}` — strip it so API
+// responses never leak it (all() rows are clean, stripped defensively too).
+function stripMeta(row: unknown): unknown {
+  if (row && typeof row === 'object' && '_metadata' in row) {
+    const { _metadata, ...rest } = row as Record<string, unknown>;
+    return rest;
+  }
+  return row;
+}
+
+const SYNC_THROTTLE_MS = 2000;
+
 export class DB {
-  private raw: DatabaseSync;
+  private raw: RawDb;
+  private replica: boolean;
+  private lastSyncAt = 0;
   inTransaction = false;
-  constructor(path: string) { this.raw = new DatabaseSync(path); }
+  /** 'turso' when running as an embedded replica, 'local' otherwise. */
+  readonly mode: 'local' | 'turso';
+  constructor(path: string, turso: TursoConfig | null = null) {
+    this.replica = !!turso;
+    this.mode = turso ? 'turso' : 'local';
+    this.raw = turso ? openLibsqlReplica(path, turso) : new DatabaseSync(path) as unknown as RawDb;
+  }
+  /** Pull latest frames from the Turso primary. No-op locally. Errors are
+   *  logged, not thrown: a failed pull must not fail a request whose write
+   *  already reached the primary; the next sync retries. */
+  syncNow(force = false): boolean {
+    if (!this.replica || !this.raw.sync) return true;
+    const now = Date.now();
+    if (!force && now - this.lastSyncAt < SYNC_THROTTLE_MS) return true;
+    try {
+      this.raw.sync();
+      this.lastSyncAt = now;
+      return true;
+    } catch (err) {
+      console.error('[db] Turso sync failed (continuing with local replica):', err instanceof Error ? err.message : err);
+      return false;
+    }
+  }
   prepare(sql: string) {
     const stmt = this.raw.prepare(sql);
-    const norm = (params: unknown[]) => params.map(v => v === undefined ? null : v) as never[];
+    const norm = (params: unknown[]) => params.map(v => v === undefined ? null : v);
+    // libsql treats a single object argument as named parameters (a lone
+    // null would crash it), so in replica mode always pass one array.
+    const call = <T>(fn: (...params: never[]) => T, params: unknown[]): T =>
+      this.replica ? fn(norm(params) as never) : fn(...(norm(params) as never[]));
     return {
       run: (...params: unknown[]) => {
-        const r = stmt.run(...norm(params));
+        const r = call(stmt.run.bind(stmt), params);
         return { lastInsertRowid: Number(r.lastInsertRowid), changes: Number(r.changes) };
       },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      get: (...params: unknown[]): any => stmt.get(...norm(params)),
+      get: (...params: unknown[]): any => stripMeta(call(stmt.get.bind(stmt), params)),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      all: (...params: unknown[]): any[] => stmt.all(...norm(params)),
+      all: (...params: unknown[]): any[] => call(stmt.all.bind(stmt), params).map(stripMeta),
     };
   }
-  exec(sql: string) { this.raw.exec(sql); }
+  exec(sql: string) {
+    this.raw.exec(sql);
+    // DDL/data execs outside a transaction (migrations, seed) should reach
+    // other instances promptly; throttled so seed's many execs stay cheap.
+    if (!this.inTransaction) this.syncNow();
+  }
   close() { this.raw.close(); }
   pragma(sql: string) { this.raw.exec(`PRAGMA ${sql}`); }
   transaction<T extends (...args: never[]) => unknown>(fn: T): T {
     return ((...args: never[]) => {
       if (this.inTransaction) return fn(...args);
+      // See other instances' writes before reading balances inside the tx.
+      this.syncNow();
       this.raw.exec('BEGIN');
       this.inTransaction = true;
       try {
         const result = fn(...args);
         this.raw.exec('COMMIT');
+        this.inTransaction = false;
+        // Own write already went to the primary; pull anything concurrent.
+        this.syncNow();
         return result;
       } catch (err) {
         this.raw.exec('ROLLBACK');
@@ -50,13 +149,43 @@ export class DB {
 }
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
-export function openDb(path: string): DB {
+export interface OpenDbOptions {
+  /** Explicit Turso config; `null` forces local. Default: read from env. */
+  turso?: TursoConfig | null;
+  env?: Record<string, string | undefined>;
+}
+
+export function openDb(path: string, opts: OpenDbOptions = {}): DB {
+  // An embedded replica needs a real file; :memory: (tests) is always local.
+  const turso = path === ':memory:' ? null
+    : opts.turso !== undefined ? opts.turso : tursoConfigFromEnv(opts.env);
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DB(path);
+  const hadLocalFile = path !== ':memory:' && existsSync(path);
+  let db: DB;
+  try {
+    db = new DB(path, turso);
+  } catch (err) {
+    // libsql may already fail here (it contacts the primary on open).
+    if (!turso) throw err;
+    // No replica handle at all: falling back to the local file would fork
+    // the data (writes never reach the primary), and a fresh replica would
+    // start EMPTY. Fail fast and visibly instead of silently losing accounts.
+    throw new Error(`[db] Turso initial sync failed — refusing to start ${hadLocalFile ? 'unsynced' : 'with an empty database'}. Check TURSO_DATABASE_URL/TURSO_AUTH_TOKEN. Cause: ${err instanceof Error ? err.message : err}`);
+  }
+  if (turso) {
+    const ok = db.syncNow(true);
+    if (!ok && !hadLocalFile) {
+      try { db.close(); } catch { /* ignore */ }
+      throw new Error('[db] Turso initial sync failed and no local replica exists — refusing to start with an empty database. Check TURSO_DATABASE_URL/TURSO_AUTH_TOKEN.');
+    }
+    if (!ok) console.error('[db] Turso initial sync failed; continuing with the existing local replica, will retry on next sync.');
+    else console.log('[db] Turso embedded replica ready:', path);
+  }
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   migrate(db);
   seed(db);
+  db.syncNow(true);
   return db;
 }
 

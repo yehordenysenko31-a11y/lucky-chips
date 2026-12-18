@@ -149,6 +149,10 @@ export class DB {
 }
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
+// Bump when migrate()/seed() gain new DDL or catalog changes that existing
+// databases must pick up; cold starts skip migrate/seed when it matches.
+const SCHEMA_VERSION = '6.1-turso-1';
+
 export interface OpenDbOptions {
   /** Explicit Turso config; `null` forces local. Default: read from env. */
   turso?: TursoConfig | null;
@@ -181,11 +185,33 @@ export function openDb(path: string, opts: OpenDbOptions = {}): DB {
     if (!ok) console.error('[db] Turso initial sync failed; continuing with the existing local replica, will retry on next sync.');
     else console.log('[db] Turso embedded replica ready:', path);
   }
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
-  seed(db);
+  const t0 = Date.now();
+  if (!turso) {
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+  }
+  // Fast path: schema already migrated on the primary (marker row synced
+  // into the replica). Cold starts then skip ~40 DDL execs and the catalog
+  // reseed, each of which is a remote round trip in replica mode.
+  const marker = (() => {
+    try {
+      return db.prepare("SELECT value FROM schema_meta WHERE key='version'").get() as { value: string } | undefined;
+    } catch { return undefined; }
+  })();
+  if (marker?.value === SCHEMA_VERSION) {
+    console.log(`[db] schema ${SCHEMA_VERSION} present, skipping migrate/seed (${Date.now() - t0}ms)`);
+    return db;
+  }
+  // One transaction: forwarded to the primary as a unit, and exec() inside
+  // a transaction does not trigger per-statement syncs.
+  db.transaction(() => {
+    migrate(db);
+    seed(db);
+    db.exec('CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('version',?)").run(SCHEMA_VERSION);
+  })();
   db.syncNow(true);
+  console.log(`[db] migrate/seed done in ${Date.now() - t0}ms`);
   return db;
 }
 
@@ -442,12 +468,16 @@ function seed(db: DB) {
     db.prepare(`UPDATE game_rounds SET status='finished', payout=?, finished_at=? WHERE id=?`).run(r.bet, Date.now(), r.id);
     applyTx(db, r.user_id, 'chips', r.bet, 'crash_removed_refund', `round:${r.id}`);
   }
-  const insItem = db.prepare(`INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?)`);
-  const insAch = db.prepare(`INSERT OR REPLACE INTO achievements VALUES (?,?,?,?,?,?)`);
-  db.transaction(() => {
-    for (const i of ITEMS) insItem.run(i.id, i.name, i.category, i.rarity, i.priceChips, i.pricePearls, i.levelReq, JSON.stringify(i.visual));
-    for (const a of ACHIEVEMENTS_V2) insAch.run(a.id, a.name, a.desc, a.pearls, a.metric, a.target);
-  })();
+  const itemCount = (db.prepare('SELECT COUNT(*) c FROM items').get() as { c: number }).c;
+  const achCount = (db.prepare('SELECT COUNT(*) c FROM achievements').get() as { c: number }).c;
+  if (itemCount !== ITEMS.length || achCount !== ACHIEVEMENTS_V2.length) {
+    const insItem = db.prepare(`INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?)`);
+    const insAch = db.prepare(`INSERT OR REPLACE INTO achievements VALUES (?,?,?,?,?,?)`);
+    db.transaction(() => {
+      for (const i of ITEMS) insItem.run(i.id, i.name, i.category, i.rarity, i.priceChips, i.pricePearls, i.levelReq, JSON.stringify(i.visual));
+      for (const a of ACHIEVEMENTS_V2) insAch.run(a.id, a.name, a.desc, a.pearls, a.metric, a.target);
+    })();
+  }
 }
 
 export interface UserRow { id: number; telegram_id: string; nickname: string; xp: number; client_seed: string; nonce: number; max_multiplier: number; last_rescue_at: number; created_at: number; game_id: number; country: string; language: string; appearance: string; registered: number; status: string; favorite_game: string }

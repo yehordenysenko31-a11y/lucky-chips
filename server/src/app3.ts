@@ -35,22 +35,39 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   const fresh = (id: number) => db.prepare('SELECT * FROM users WHERE id=?').get(id) as UserRow;
   const level = (id: number) => levelFromXp(fresh(id).xp);
 
+  // Batched public profiles: 3 queries for ANY number of users (was 3 per
+  // user — leaderboards/friends/rooms did 30-90 round trips on Turso).
+  function publicUsers(users: UserRow[]) {
+    if (!users.length) return new Map<number, any>();
+    const ids = users.map(u => u.id);
+    const ph = ids.map(() => '?').join(',');
+    const settingsBy = new Map((db.prepare(`SELECT user_id, title, hide_status FROM settings WHERE user_id IN (${ph})`).all(...ids) as any[]).map(r => [r.user_id, r]));
+    const presBy = new Map((db.prepare(`SELECT * FROM presence WHERE user_id IN (${ph})`).all(...ids) as any[]).map(r => [r.user_id, r]));
+    const equippedBy = new Map<number, Record<string, string>>();
+    for (const r of db.prepare(`SELECT user_id, slot, item_id FROM equipped WHERE user_id IN (${ph})`).all(...ids) as any[]) {
+      if (!equippedBy.has(r.user_id)) equippedBy.set(r.user_id, {});
+      equippedBy.get(r.user_id)![r.slot] = r.item_id;
+    }
+    const out = new Map<number, any>();
+    for (const u of users) {
+      const st = settingsBy.get(u.id);
+      const pres = presBy.get(u.id);
+      const recent = pres && Date.now() - pres.last_seen < 45000;
+      const away = recent && (pres.status === 'away' || pres.active === 0);
+      out.set(u.id, {
+        id: u.id, gameId: u.game_id, nickname: u.nickname, country: u.country, flag: flagOf(u.country),
+        level: levelFromXp(u.xp), xp: u.xp, appearance: JSON.parse(u.appearance || '{}'),
+        equipped: equippedBy.get(u.id) ?? {},
+        title: st?.title || '', favoriteGame: u.favorite_game, createdAt: u.created_at,
+        maxMultiplier: u.max_multiplier,
+        status: st?.hide_status ? 'offline' : (!recent ? 'offline' : away ? 'away' : (pres.status || 'online')),
+        isBot: false,
+      });
+    }
+    return out;
+  }
   function publicUser(u: UserRow) {
-    const s = settings(u.id);
-    const pres = db.prepare('SELECT * FROM presence WHERE user_id=?').get(u.id) as any;
-    const recent = pres && Date.now() - pres.last_seen < 45000;
-    const away = recent && (pres.status === 'away' || pres.active === 0);
-    const online = recent && !away;
-    const equippedRows = db.prepare('SELECT slot,item_id FROM equipped WHERE user_id=?').all(u.id) as any[];
-    return {
-      id: u.id, gameId: u.game_id, nickname: u.nickname, country: u.country, flag: flagOf(u.country),
-      level: levelFromXp(u.xp), xp: u.xp, appearance: JSON.parse(u.appearance || '{}'),
-      equipped: Object.fromEntries(equippedRows.map(r => [r.slot, r.item_id])),
-      title: s?.title || '', favoriteGame: u.favorite_game, createdAt: u.created_at,
-      maxMultiplier: u.max_multiplier,
-      status: s?.hide_status ? 'offline' : (!recent ? 'offline' : away ? 'away' : (pres.status || 'online')),
-      isBot: false,
-    };
+    return publicUsers([u]).get(u.id);
   }
   function feed(userId: number, type: string, text: string) {
     const s = settings(userId);
@@ -75,15 +92,15 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
    *  at 600s and 3600s. Earned spins never expire (summed over all days). */
   function creditActivity(userId: number, ms: number) {
     if (ms <= 0) return;
-    const day = today();
-    db.prepare(`INSERT INTO activity(user_id,day,active_ms,active_seconds) VALUES (?,?,?,?)
-      ON CONFLICT(user_id,day) DO UPDATE SET active_ms=active_ms+excluded.active_ms`)
-      .run(userId, day, ms, Math.floor(ms / 1000));
-    const act = db.prepare('SELECT * FROM activity WHERE user_id=? AND day=?').get(userId, day) as any;
-    const seconds = Math.floor(act.active_ms / 1000);
-    const earned = (seconds >= 600 ? 1 : 0) + (seconds >= 3600 ? 1 : 0);
-    db.prepare('UPDATE activity SET active_seconds=?, spins_earned=MAX(spins_earned,?) WHERE user_id=? AND day=?')
-      .run(seconds, earned, userId, day);
+    // One upsert (was insert+select+update = 3 round trips per presence ping).
+    db.prepare(`INSERT INTO activity(user_id,day,active_ms,active_seconds,spins_earned) VALUES (?,?,?,?,?)
+      ON CONFLICT(user_id,day) DO UPDATE SET
+        active_ms=active_ms+excluded.active_ms,
+        active_seconds=(active_ms+excluded.active_ms)/1000,
+        spins_earned=MAX(spins_earned, CASE
+          WHEN active_ms+excluded.active_ms>=3600000 THEN 2
+          WHEN active_ms+excluded.active_ms>=600000 THEN 1 ELSE 0 END)`)
+      .run(userId, today(), ms, Math.floor(ms / 1000), ms >= 3600000 ? 2 : ms >= 600000 ? 1 : 0);
   }
 
   // ---------- Registration / profile ----------
@@ -125,10 +142,11 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const gid = Number((req.params as any).gameId);
     const u = db.prepare('SELECT * FROM users WHERE game_id=?').get(gid) as UserRow | undefined;
     if (u) {
-      const stats = db.prepare(`SELECT COUNT(*) rounds, SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) wins
-        FROM game_rounds WHERE user_id=? AND status='finished'`).get(u.id) as any;
-      const ach = db.prepare('SELECT COUNT(*) c FROM user_achievements WHERE user_id=?').get(u.id) as any;
-      return { profile: { ...publicUser(u), rounds: stats.rounds, wins: stats.wins ?? 0, achievements: ach.c } };
+      const stats = db.prepare(`SELECT
+        (SELECT COUNT(*) FROM game_rounds WHERE user_id=? AND status='finished') rounds,
+        (SELECT SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) FROM game_rounds WHERE user_id=? AND status='finished') wins,
+        (SELECT COUNT(*) FROM user_achievements WHERE user_id=?) ach`).get(u.id, u.id, u.id) as any;
+      return { profile: { ...publicUser(u), rounds: stats.rounds, wins: stats.wins ?? 0, achievements: stats.ach } };
     }
     const botRow = db.prepare('SELECT id FROM bot_profiles WHERE game_id=?').get(gid) as any;
     if (botRow) return { profile: botPublic(botById(db, botRow.id)!) };
@@ -167,22 +185,33 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
         ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen, status='away', active=0, last_active_at=NULL`)
         .run(user.id, now, b.roomId ? Number(b.roomId) : (prev?.room_id ?? null), b.game ?? prev?.game ?? null);
     }
-    const online = db.prepare("SELECT COUNT(*) c FROM presence WHERE last_seen>? AND status<>'away' AND active=1")
-      .get(now - ONLINE_WINDOW_MS) as any;
-    const wheel = wheelState(user.id);
+    // One combined SELECT for online count + wheel state (presence is the
+    // most frequent request in the app — every 5s per player).
+    const agg = db.prepare(`SELECT
+      (SELECT COUNT(*) FROM presence WHERE last_seen>? AND status<>'away' AND active=1) online,
+      (SELECT active_seconds FROM activity WHERE user_id=? AND day=?) active_seconds,
+      (SELECT COALESCE(SUM(spins_earned),0)-COALESCE(SUM(spins_used),0) FROM activity WHERE user_id=?) spins`)
+      .get(now - ONLINE_WINDOW_MS, user.id, today(), user.id) as any;
+    const activeSecondsToday = agg.active_seconds ?? 0;
     return {
-      online: online.c, active: isActive,
-      activeSecondsToday: wheel.activeSecondsToday,
-      nextSpinInSeconds: wheel.nextSpinInSeconds, spinsAvailable: wheel.spinsAvailable,
+      online: agg.online, active: isActive,
+      activeSecondsToday,
+      nextSpinInSeconds: activeSecondsToday < 600 ? 600 - activeSecondsToday
+        : activeSecondsToday < 3600 ? 3600 - activeSecondsToday : null,
+      spinsAvailable: Math.max(0, agg.spins ?? 0),
     };
   });
   app.get('/api/online', async () => {
     const since = Date.now() - ONLINE_WINDOW_MS;
-    const rows = db.prepare(`SELECT game, COUNT(*) c FROM presence
-      WHERE last_seen>? AND status<>'away' AND active=1 AND game IS NOT NULL GROUP BY game`).all(since) as any[];
-    const total = db.prepare("SELECT COUNT(*) c FROM presence WHERE last_seen>? AND status<>'away' AND active=1").get(since) as any;
-    const rooms = db.prepare(`SELECT COUNT(*) c FROM rooms WHERE status='open'`).get() as any;
-    return { online: total.c, byGame: Object.fromEntries(rows.map(r => [r.game, r.c])), openRooms: rooms.c };
+    const rows = db.prepare(`SELECT 'game' kind, game, COUNT(*) c FROM presence
+        WHERE last_seen>? AND status<>'away' AND active=1 AND game IS NOT NULL GROUP BY game
+      UNION ALL SELECT 'total', NULL, COUNT(*) FROM presence WHERE last_seen>? AND status<>'away' AND active=1
+      UNION ALL SELECT 'rooms', NULL, COUNT(*) FROM rooms WHERE status='open'`).all(since, since) as any[];
+    return {
+      online: rows.find(r => r.kind === 'total')?.c ?? 0,
+      byGame: Object.fromEntries(rows.filter(r => r.kind === 'game').map(r => [r.game, r.c])),
+      openRooms: rows.find(r => r.kind === 'rooms')?.c ?? 0,
+    };
   });
 
   // ---------- Friends ----------
@@ -197,17 +226,32 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   app.get('/api/friends', async (req) => {
     const me = req.user!.id;
     const rows = db.prepare(`SELECT * FROM friends WHERE (user_id=? OR friend_id=?)`).all(me, me) as any[];
+    const blockedIds = (db.prepare('SELECT blocked_id FROM blocks WHERE user_id=?').all(me) as any[]).map(r => r.blocked_id);
+    const otherIds = [...new Set([...rows.map(r => r.user_id === me ? r.friend_id : r.user_id), ...blockedIds])];
+    // One users query + batched publicUsers (3) regardless of friend count;
+    // relation derived from the rows already loaded (was 2 queries per friend).
+    const users = otherIds.length
+      ? db.prepare(`SELECT * FROM users WHERE id IN (${otherIds.map(() => '?').join(',')})`).all(...otherIds) as UserRow[]
+      : [];
+    const pub = publicUsers(users);
+    const relationOf = (otherId: number) => {
+      const out = rows.find(r => r.user_id === me && r.friend_id === otherId);
+      const inc = rows.find(r => r.user_id === otherId && r.friend_id === me);
+      if (out?.status === 'accepted' || inc?.status === 'accepted') return 'friends';
+      if (out?.status === 'pending') return 'outgoing';
+      if (inc?.status === 'pending') return 'incoming';
+      return 'none';
+    };
     const friends: any[] = []; const incoming: any[] = []; const outgoing: any[] = [];
     for (const r of rows) {
       const otherId = r.user_id === me ? r.friend_id : r.user_id;
-      const u = fresh(otherId); if (!u) continue;
-      const entry = { ...publicUser(u), relation: friendState(me, otherId) };
+      const entry0 = pub.get(otherId); if (!entry0) continue;
+      const entry = { ...entry0, relation: relationOf(otherId) };
       if (r.status === 'accepted') { if (!friends.some(f => f.id === otherId)) friends.push(entry); }
       else if (r.friend_id === me) incoming.push(entry);
       else outgoing.push(entry);
     }
-    const blocked = (db.prepare('SELECT blocked_id FROM blocks WHERE user_id=?').all(me) as any[])
-      .map(r => { const u = fresh(r.blocked_id); return u ? publicUser(u) : null; }).filter(Boolean);
+    const blocked = blockedIds.map(id => pub.get(id)).filter(Boolean);
     return { friends, incoming, outgoing, blocked };
   });
   app.get('/api/users/search', async (req) => {
@@ -216,7 +260,20 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     let rows: UserRow[] = [];
     if (/^\d+$/.test(q)) rows = db.prepare('SELECT * FROM users WHERE game_id=?').all(Number(q)) as UserRow[];
     else rows = db.prepare('SELECT * FROM users WHERE lower(nickname) LIKE lower(?) LIMIT 20').all(`%${q}%`) as UserRow[];
-    return { users: rows.filter(u => u.id !== req.user!.id).map(u => ({ ...publicUser(u), relation: friendState(req.user!.id, u.id) })) };
+    const found = rows.filter(u => u.id !== req.user!.id);
+    const pub = publicUsers(found);
+    const relRows = found.length ? db.prepare(`SELECT * FROM friends WHERE (user_id=? AND friend_id IN (${found.map(() => '?').join(',')}))
+      OR (friend_id=? AND user_id IN (${found.map(() => '?').join(',')}))`)
+      .all(req.user!.id, ...found.map(u => u.id), req.user!.id, ...found.map(u => u.id)) as any[] : [];
+    const relationOf = (otherId: number) => {
+      const out = relRows.find(r => r.user_id === req.user!.id && r.friend_id === otherId);
+      const inc = relRows.find(r => r.user_id === otherId && r.friend_id === req.user!.id);
+      if (out?.status === 'accepted' || inc?.status === 'accepted') return 'friends';
+      if (out?.status === 'pending') return 'outgoing';
+      if (inc?.status === 'pending') return 'incoming';
+      return 'none';
+    };
+    return { users: found.map(u => ({ ...pub.get(u.id), relation: relationOf(u.id) })) };
   });
   app.post('/api/friends/request', async (req) => {
     const me = req.user!.id; const other = Number(body(req).userId);
@@ -597,19 +654,21 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   // ---------- Wheel of fortune ----------
   function wheelState(userId: number) {
     const day = today();
-    const act = db.prepare('SELECT * FROM activity WHERE user_id=? AND day=?').get(userId, day) as any
-      ?? { active_seconds: 0, spins_earned: 0, spins_used: 0 };
-    // earned spins never disappear on day reset: sum all days earned-used
-    const totals = db.prepare('SELECT COALESCE(SUM(spins_earned),0) e, COALESCE(SUM(spins_used),0) u FROM activity WHERE user_id=?')
-      .get(userId) as any;
-    const available = Math.max(0, totals.e - totals.u);
+    // One query for today + all-time spin totals (was 2), plus history.
+    const agg = db.prepare(`SELECT
+      (SELECT active_seconds FROM activity WHERE user_id=? AND day=?) active_seconds,
+      (SELECT COALESCE(SUM(spins_earned),0) FROM activity WHERE user_id=?) earned,
+      (SELECT COALESCE(SUM(spins_used),0) FROM activity WHERE user_id=?) used`)
+      .get(userId, day, userId, userId) as any;
+    const activeSeconds = agg.active_seconds ?? 0;
+    const available = Math.max(0, agg.earned - agg.used);
     let nextSpinInSeconds: number | null = null;
-    if (act.active_seconds < 600) nextSpinInSeconds = 600 - act.active_seconds;
-    else if (act.active_seconds < 3600) nextSpinInSeconds = 3600 - act.active_seconds;
+    if (activeSeconds < 600) nextSpinInSeconds = 600 - activeSeconds;
+    else if (activeSeconds < 3600) nextSpinInSeconds = 3600 - activeSeconds;
     const history = (db.prepare('SELECT label, reward, created_at FROM wheel_history WHERE user_id=? ORDER BY id DESC LIMIT 10')
       .all(userId) as any[]).map(h => ({ labelRu: h.label, reward: JSON.parse(h.reward), at: h.created_at }));
     return {
-      spinsAvailable: available, activeSecondsToday: act.active_seconds, nextSpinInSeconds,
+      spinsAvailable: available, activeSecondsToday: activeSeconds, nextSpinInSeconds,
       segments: WHEEL_SEGMENTS, history,
     };
   }
@@ -651,9 +710,17 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
 
   // ---------- Rooms / online multiplayer ----------
   const roomCode = () => randomBytes(4).toString('hex').toUpperCase();
-  function roomView(room: any, viewerId: number) {
-    const members = (db.prepare('SELECT * FROM room_members WHERE room_id=? ORDER BY seat').all(room.id) as any[])
-      .map(m => ({ ...publicUser(fresh(m.user_id)), seat: m.seat, stack: m.stack }));
+  function roomView(room: any, viewerId: number, pre?: { members: any[] }) {
+    let members: any[];
+    if (pre) members = pre.members;
+    else {
+      const rows = db.prepare('SELECT * FROM room_members WHERE room_id=? ORDER BY seat').all(room.id) as any[];
+      const users = rows.length
+        ? db.prepare(`SELECT * FROM users WHERE id IN (${rows.map(() => '?').join(',')})`).all(...rows.map(m => m.user_id)) as UserRow[]
+        : [];
+      const pub = publicUsers(users);
+      members = rows.map(m => ({ ...pub.get(m.user_id), seat: m.seat, stack: m.stack }));
+    }
     const state = JSON.parse(room.state);
     const bots = (state.botIds ?? []).map((id: number) => botById(db, id)).filter(Boolean).map((b: BotProfile) => botPublic(b));
     return {
@@ -670,7 +737,22 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const rows = (game
       ? db.prepare("SELECT * FROM rooms WHERE status='open' AND is_private=0 AND game=? ORDER BY id DESC LIMIT 30").all(game)
       : db.prepare("SELECT * FROM rooms WHERE status='open' AND is_private=0 ORDER BY id DESC LIMIT 30").all()) as any[];
-    return { rooms: rows.map(r => roomView(r, req.user!.id)) };
+    if (!rows.length) return { rooms: [] };
+    // Members for ALL rooms + their public profiles in 5 queries total
+    // (was 1 + 4-per-member per room).
+    const memberRows = db.prepare(`SELECT * FROM room_members WHERE room_id IN (${rows.map(() => '?').join(',')}) ORDER BY seat`)
+      .all(...rows.map(r => r.id)) as any[];
+    const memberIds = [...new Set(memberRows.map(m => m.user_id))];
+    const users = memberIds.length
+      ? db.prepare(`SELECT * FROM users WHERE id IN (${memberIds.map(() => '?').join(',')})`).all(...memberIds) as UserRow[]
+      : [];
+    const pub = publicUsers(users);
+    const byRoom = new Map<number, any[]>();
+    for (const m of memberRows) {
+      if (!byRoom.has(m.room_id)) byRoom.set(m.room_id, []);
+      byRoom.get(m.room_id)!.push({ ...pub.get(m.user_id), seat: m.seat, stack: m.stack });
+    }
+    return { rooms: rows.map(r => roomView(r, req.user!.id, { members: byRoom.get(r.id) ?? [] })) };
   });
   app.post('/api/rooms', async (req) => {
     const user = req.user!; const b = body(req);
@@ -975,32 +1057,33 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   // ---------- Tournaments ----------
   function ensureTournaments() {
     const now = Date.now();
-    const open = db.prepare("SELECT COUNT(*) c FROM tournaments WHERE status='open' AND ends_at>?").get(now) as any;
-    if (open.c >= 3) return;
     const kinds = [
       { kind: 'poker', game: 'poker', entry: 500 },
       { kind: 'blackjack', game: 'blackjack', entry: 300 },
       { kind: 'roulette', game: 'roulette', entry: 300 },
       { kind: 'mixed', game: 'mixed', entry: 1000 },
     ];
-    for (const k of kinds) {
-      const exists = db.prepare("SELECT 1 FROM tournaments WHERE kind=? AND status='open' AND ends_at>?").get(k.kind, now);
-      if (!exists)
-        db.prepare('INSERT INTO tournaments(kind,game,entry,starts_at,ends_at,created_at) VALUES (?,?,?,?,?,?)')
-          .run(k.kind, k.game, k.entry, now, now + 15 * 60000, now);
-    }
+    const open = db.prepare("SELECT kind FROM tournaments WHERE status='open' AND ends_at>?").all(now) as any[];
+    if (open.length >= 3) return;
+    const have = new Set(open.map(r => r.kind));
+    const missing = kinds.filter(k => !have.has(k.kind));
+    if (missing.length)
+      db.prepare(`INSERT INTO tournaments(kind,game,entry,starts_at,ends_at,created_at) VALUES ${missing.map(() => '(?,?,?,?,?,?)').join(',')}`)
+        .run(...missing.flatMap(k => [k.kind, k.game, k.entry, now, now + 15 * 60000, now]));
   }
   function tournamentView(t: any, viewerId: number) {
-    const entries = db.prepare('SELECT * FROM tournament_entries WHERE tournament_id=? ORDER BY chips DESC').all(t.id) as any[];
+    const entries = db.prepare(`SELECT e.*, u.nickname FROM tournament_entries e LEFT JOIN users u ON u.id=e.user_id WHERE e.tournament_id=? ORDER BY e.chips DESC`).all(t.id) as any[];
     // 6.0 audit: deterministic bot table per tournament (place must not
     // change between view and claim because of random bot selection)
-    const botIds = (db.prepare('SELECT id FROM bot_profiles ORDER BY id LIMIT 9 OFFSET ?')
-      .all((t.id * 7) % 50) as any[]).map(r => r.id);
+    // Seeded bot ids are contiguous 1..60; deterministic slice from cache
+    // (was a SELECT per tournament view).
+    const botOffset = (t.id * 7) % 50;
+    const botIds = Array.from({ length: 9 }, (_, i) => botOffset + 1 + i).filter(id => botById(db, id));
     const bots = botIds.map((id: number) => botById(db, id)!).filter(Boolean).map((b, i) => ({
       name: `${b.name} · BOT`, chips: 10000 + Math.round(Math.sin(t.id * 10 + i) * 4000 + i * 137 % 3000), isBot: true, bot: botPublic(b),
     }));
     const table = [
-      ...entries.map(e => ({ name: fresh(e.user_id).nickname, userId: e.user_id, chips: e.chips, isBot: false })),
+      ...entries.map(e => ({ name: e.nickname, userId: e.user_id, chips: e.chips, isBot: false })),
       ...bots,
     ].sort((a, b) => b.chips - a.chips);
     const mine = entries.find(e => e.user_id === viewerId);
@@ -1082,48 +1165,61 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       : period === 'month' ? Date.now() - 30 * 86400000 : 0;
     const category = q.category ?? 'level';
     let rows: any[] = [];
+    const withPublic = (us: any[], value: (u: any) => any, extra?: (u: any) => any) => {
+      const pub = publicUsers(us as UserRow[]);
+      return us.map(u => ({ ...pub.get(u.id), value: value(u), ...(extra ? extra(u) : {}) }));
+    };
     if (category === 'level' || category === 'xp')
-      rows = (db.prepare('SELECT * FROM users ORDER BY xp DESC LIMIT 30').all() as UserRow[]).map(u => ({ ...publicUser(u), value: u.xp }));
+      rows = withPublic(db.prepare('SELECT * FROM users ORDER BY xp DESC LIMIT 30').all() as UserRow[], u => u.xp);
     else if (category === 'multiplier')
-      rows = (db.prepare('SELECT * FROM users WHERE max_multiplier>0 ORDER BY max_multiplier DESC LIMIT 30').all() as UserRow[])
-        .map(u => ({ ...publicUser(u), value: Math.round(u.max_multiplier * 100) / 100 }));
+      rows = withPublic(db.prepare('SELECT * FROM users WHERE max_multiplier>0 ORDER BY max_multiplier DESC LIMIT 30').all() as UserRow[],
+        u => Math.round(u.max_multiplier * 100) / 100);
     else if (category === 'achievements')
-      rows = (db.prepare(`SELECT u.*, COUNT(a.achievement_id) c FROM users u LEFT JOIN user_achievements a ON a.user_id=u.id
-        GROUP BY u.id ORDER BY c DESC LIMIT 30`).all() as any[]).map(u => ({ ...publicUser(u), value: u.c }));
+      rows = withPublic(db.prepare(`SELECT u.*, COUNT(a.achievement_id) c FROM users u LEFT JOIN user_achievements a ON a.user_id=u.id
+        GROUP BY u.id ORDER BY c DESC LIMIT 30`).all() as any[], u => u.c);
     else if (category === 'friends') {
       const me = req.user!.id;
       const ids = [me, ...(db.prepare(`SELECT CASE WHEN user_id=? THEN friend_id ELSE user_id END id FROM friends
         WHERE (user_id=? OR friend_id=?) AND status='accepted'`).all(me, me, me) as any[]).map(r => r.id)];
-      rows = ids.map(id => fresh(id)).filter(Boolean).sort((a, b) => b.xp - a.xp).map(u => ({ ...publicUser(u), value: u.xp }));
+      const us = (db.prepare(`SELECT * FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as UserRow[])
+        .sort((a, b) => b.xp - a.xp);
+      rows = withPublic(us, u => u.xp);
     } else if (category === 'country') {
       const me = fresh(req.user!.id);
-      rows = (db.prepare('SELECT * FROM users WHERE country=? ORDER BY xp DESC LIMIT 30').all(me.country) as UserRow[])
-        .map(u => ({ ...publicUser(u), value: u.xp }));
+      rows = withPublic(db.prepare('SELECT * FROM users WHERE country=? ORDER BY xp DESC LIMIT 30').all(me.country) as UserRow[], u => u.xp);
     } else if (String(category).startsWith('game:')) {
       const game = String(category).slice(5);
-      rows = (db.prepare(`SELECT u.*, COUNT(r.id) c, SUM(CASE WHEN r.payout>r.bet THEN 1 ELSE 0 END) wins
+      rows = withPublic(db.prepare(`SELECT u.*, COUNT(r.id) c, SUM(CASE WHEN r.payout>r.bet THEN 1 ELSE 0 END) wins
         FROM users u JOIN game_rounds r ON r.user_id=u.id AND r.game=? AND r.status='finished' AND r.created_at>=?
-        GROUP BY u.id ORDER BY wins DESC LIMIT 30`).all(game, since) as any[])
-        .map(u => ({ ...publicUser(u), value: u.wins ?? 0, rounds: u.c }));
+        GROUP BY u.id ORDER BY wins DESC LIMIT 30`).all(game, since) as any[], u => u.wins ?? 0, u => ({ rounds: u.c }));
     } else if (category === 'tournaments') {
-      rows = (db.prepare(`SELECT u.*, COUNT(e.tournament_id) c FROM users u JOIN tournament_entries e ON e.user_id=u.id AND e.claimed=1
-        GROUP BY u.id ORDER BY c DESC LIMIT 30`).all() as any[]).map(u => ({ ...publicUser(u), value: u.c }));
+      rows = withPublic(db.prepare(`SELECT u.*, COUNT(e.tournament_id) c FROM users u JOIN tournament_entries e ON e.user_id=u.id AND e.claimed=1
+        GROUP BY u.id ORDER BY c DESC LIMIT 30`).all() as any[], u => u.c);
     }
     return { category, period, rows, podium: rows.slice(0, 3) };
   });
   app.get('/api/feed', async (req) => {
     const me = req.user!.id;
-    const friendIds = (db.prepare(`SELECT CASE WHEN user_id=? THEN friend_id ELSE user_id END id FROM friends
-      WHERE (user_id=? OR friend_id=?) AND status='accepted'`).all(me, me, me) as any[]).map(r => r.id);
-    const ids = [me, ...friendIds];
-    const rows = db.prepare(`SELECT * FROM feed_events WHERE user_id IN (${ids.map(() => '?').join(',')})
-      ORDER BY id DESC LIMIT 40`).all(...ids) as any[];
+    const rows = db.prepare(`SELECT * FROM feed_events
+      WHERE user_id=? OR user_id IN (
+        SELECT CASE WHEN user_id=? THEN friend_id ELSE user_id END FROM friends
+        WHERE (user_id=? OR friend_id=?) AND status='accepted')
+      ORDER BY id DESC LIMIT 40`).all(me, me, me, me) as any[];
+    if (!rows.length) return { events: [] };
+    const authorIds = [...new Set(rows.map(e => e.user_id))];
+    const authors = db.prepare(`SELECT * FROM users WHERE id IN (${authorIds.map(() => '?').join(',')})`).all(...authorIds) as UserRow[];
+    const pub = publicUsers(authors);
+    const reactionsBy = new Map<number, { reaction: string; count: number }[]>();
+    for (const r of db.prepare(`SELECT event_id, reaction, COUNT(*) c FROM feed_reactions
+      WHERE event_id IN (${rows.map(() => '?').join(',')}) GROUP BY event_id, reaction`).all(...rows.map(e => e.id)) as any[]) {
+      if (!reactionsBy.has(r.event_id)) reactionsBy.set(r.event_id, []);
+      reactionsBy.get(r.event_id)!.push({ reaction: r.reaction, count: r.c });
+    }
     return {
       events: rows.map(e => ({
         id: e.id, type: e.type, text: e.text, at: e.created_at,
-        author: publicUser(fresh(e.user_id)),
-        reactions: (db.prepare('SELECT reaction, COUNT(*) c FROM feed_reactions WHERE event_id=? GROUP BY reaction').all(e.id) as any[])
-          .map(r => ({ reaction: r.reaction, count: r.c })),
+        author: pub.get(e.user_id),
+        reactions: reactionsBy.get(e.id) ?? [],
       })),
     };
   });

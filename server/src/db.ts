@@ -80,6 +80,10 @@ export class DB {
   private replica: boolean;
   private lastSyncAt = 0;
   inTransaction = false;
+  /** Executed statement count (run/get/all/exec). On Turso remote each one
+   *  is a network round trip, so hot endpoints must keep this low; tests
+   *  assert budgets per endpoint. */
+  queryCount = 0;
   /** 'turso' when running as an embedded replica, 'local' otherwise. */
   readonly mode: 'local' | 'turso';
   constructor(path: string, turso: TursoConfig | null = null) {
@@ -113,16 +117,18 @@ export class DB {
       this.replica ? fn(norm(params) as never) : fn(...(norm(params) as never[]));
     return {
       run: (...params: unknown[]) => {
+        this.queryCount++;
         const r = call(stmt.run.bind(stmt), params);
         return { lastInsertRowid: Number(r.lastInsertRowid), changes: Number(r.changes) };
       },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      get: (...params: unknown[]): any => stripMeta(call(stmt.get.bind(stmt), params)),
+      get: (...params: unknown[]): any => { this.queryCount++; return stripMeta(call(stmt.get.bind(stmt), params)); },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      all: (...params: unknown[]): any[] => call(stmt.all.bind(stmt), params).map(stripMeta),
+      all: (...params: unknown[]): any[] => { this.queryCount++; return call(stmt.all.bind(stmt), params).map(stripMeta); },
     };
   }
   exec(sql: string) {
+    this.queryCount++;
     this.raw.exec(sql);
     // DDL/data execs outside a transaction (migrations, seed) should reach
     // other instances promptly; throttled so seed's many execs stay cheap.
@@ -552,8 +558,8 @@ export const dayOffset = (days: number) => new Date(Date.now() + days * 86400000
  *  `cycleDay`/`nextCycleDay` is the cycle position of the NEXT claim
  *  (tomorrow's, when today is already claimed), `claimedCycleDay` is
  *  today's position or null. After cycle day 7 the cycle restarts at 1. */
-export function dailyBonusState(db: DB, userId: number, now = new Date()) {
-  const row = (db.prepare('SELECT * FROM daily_bonus WHERE user_id=?').get(userId) as any)
+export function dailyBonusState(db: DB, userId: number, now = new Date(), preloaded?: any) {
+  const row = preloaded ?? (db.prepare('SELECT * FROM daily_bonus WHERE user_id=?').get(userId) as any)
     ?? { last_claim_day: null, streak: 0 };
   const todayStr = now.toISOString().slice(0, 10);
   const yesterdayStr = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
@@ -589,8 +595,8 @@ export function ensureDailyQuests(db: DB, userId: number) {
   const pool = [...QUEST_POOL];
   const picked = [];
   for (let i = 0; i < 3; i++) { h = (h * 1103515245 + 12345) >>> 0; picked.push(pool.splice(h % pool.length, 1)[0]); }
-  const ins = db.prepare('INSERT OR IGNORE INTO quests(user_id,quest_id,day,target) VALUES (?,?,?,?)');
-  for (const q of picked) ins.run(userId, q.id, day, q.target);
+  db.prepare(`INSERT OR IGNORE INTO quests(user_id,quest_id,day,target) VALUES ${picked.map(() => '(?,?,?,?)').join(',')}`)
+    .run(...picked.flatMap(q => [userId, q.id, day, q.target]));
 }
 
 export function weekKey(d = new Date()): string {
@@ -610,25 +616,50 @@ export function ensureWeeklyQuests(db: DB, userId: number) {
   let h = 0; const str = `${userId}:${wk}`;
   for (const ch of str) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const pool = [...WEEKLY_QUESTS];
-  const ins = db.prepare("INSERT OR IGNORE INTO quests(user_id,quest_id,day,target,period) VALUES (?,?,?,?,'weekly')");
-  for (let i = 0; i < 3; i++) { h = (h * 1103515245 + 12345) >>> 0; const q = pool.splice(h % pool.length, 1)[0]; ins.run(userId, q.id, wk, q.target); }
+  const pickedW = [];
+  for (let i = 0; i < 3; i++) { h = (h * 1103515245 + 12345) >>> 0; pickedW.push(pool.splice(h % pool.length, 1)[0]); }
+  db.prepare(`INSERT OR IGNORE INTO quests(user_id,quest_id,day,target,period) VALUES ${pickedW.map(() => "(?,?,?,?,'weekly')").join(',')}`)
+    .run(...pickedW.flatMap(q => [userId, q.id, wk, q.target]));
 }
 export function questView(db: DB, userId: number) {
-  ensureDailyQuests(db, userId);
-  ensureWeeklyQuests(db, userId);
-  const rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?)').all(userId, today(), weekKey()) as any[];
+  // Hot path (every /api/me): one SELECT when today's+this week's quests
+  // already exist; ensure* (count+insert each) only on first view of a period.
+  let rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?)').all(userId, today(), weekKey()) as any[];
+  if (rows.length < 6) {
+    ensureDailyQuests(db, userId);
+    ensureWeeklyQuests(db, userId);
+    rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?)').all(userId, today(), weekKey()) as any[];
+  }
+  const defs = new Map([...QUEST_POOL, ...WEEKLY_QUESTS].map(q => [q.id, q]));
   return rows.map(r => {
-    const def = [...QUEST_POOL, ...WEEKLY_QUESTS].find(q => q.id === r.quest_id)!;
+    const def = defs.get(r.quest_id)!;
     return { id: r.id, questId: r.quest_id, period: r.period ?? 'daily', name: def.name, progress: Math.min(r.progress, r.target), target: r.target, rewardChips: def.rewardChips, rewardPearls: def.rewardPearls, claimed: !!r.claimed, done: r.progress >= r.target };
   });
 }
 
 function bumpQuests(db: DB, userId: number, game: string, bet: number, payout: number, multiplier: number) {
-  ensureDailyQuests(db, userId);
-  ensureWeeklyQuests(db, userId);
-  const rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?) AND claimed=0').all(userId, today(), weekKey()) as any[];
+  let rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?)').all(userId, today(), weekKey()) as any[];
+  if (rows.length < 6) {
+    ensureDailyQuests(db, userId);
+    ensureWeeklyQuests(db, userId);
+    rows = db.prepare('SELECT * FROM quests WHERE user_id=? AND day IN (?,?)').all(userId, today(), weekKey()) as any[];
+  }
+  rows = rows.filter(r => !r.claimed);
+  if (!rows.length) return;
+  const defs = new Map([...QUEST_POOL, ...WEEKLY_QUESTS].map(q => [q.id, q]));
+  // distinct_games progress is an absolute count, computed for both periods
+  // in ONE query (only when such a quest is actually active).
+  let distinct: { today: number; week: number } | null = null;
+  if (rows.some(r => defs.get(r.quest_id)?.metric === 'distinct_games')) {
+    const c = db.prepare(`SELECT
+      COUNT(DISTINCT CASE WHEN date(created_at/1000,'unixepoch')=? THEN game END) d,
+      COUNT(DISTINCT CASE WHEN created_at>=? THEN game END) w
+      FROM game_rounds WHERE user_id=?`).get(today(), Date.now() - 7 * 86400000, userId) as any;
+    distinct = { today: c.d, week: c.w };
+  }
+  const updates: { id: number; progress: number }[] = [];
   for (const r of rows) {
-    const def = [...QUEST_POOL, ...WEEKLY_QUESTS].find(q => q.id === r.quest_id)!;
+    const def = defs.get(r.quest_id)!;
     let inc = 0;
     if (def.metric === 'rounds') inc = 1;
     else if (def.metric === 'wins') inc = payout > bet ? 1 : 0;
@@ -637,41 +668,63 @@ function bumpQuests(db: DB, userId: number, game: string, bet: number, payout: n
     else if (def.metric === 'mult3') inc = multiplier >= 3 ? 1 : 0;
     else if (def.metric === 'mult5') inc = multiplier >= 5 ? 1 : 0;
     else if (def.metric === 'distinct_games') {
-      const since = r.period === 'weekly' ? Date.now() - 7 * 86400000 : null;
-      const c = since
-        ? db.prepare(`SELECT COUNT(DISTINCT game) c FROM game_rounds WHERE user_id=? AND created_at>=?`).get(userId, since) as { c: number }
-        : db.prepare(`SELECT COUNT(DISTINCT game) c FROM game_rounds WHERE user_id=? AND date(created_at/1000,'unixepoch')=?`).get(userId, today()) as { c: number };
-      db.prepare('UPDATE quests SET progress=? WHERE id=?').run(c.c, r.id);
+      updates.push({ id: r.id, progress: r.period === 'weekly' ? distinct!.week : distinct!.today });
       continue;
     }
-    if (inc) db.prepare('UPDATE quests SET progress=progress+? WHERE id=?').run(inc, r.id);
+    if (inc) updates.push({ id: r.id, progress: r.progress + inc });
+  }
+  if (updates.length) {
+    // One UPDATE for all quest rows instead of one round trip per quest.
+    const cases = updates.map(() => 'WHEN ? THEN ?').join(' ');
+    const ids = updates.map(() => '?').join(',');
+    db.prepare(`UPDATE quests SET progress=CASE id ${cases} END WHERE id IN (${ids})`)
+      .run(...updates.flatMap(u => [u.id, u.progress]), ...updates.map(u => u.id));
   }
 }
 
-export function userStats(db: DB, userId: number) {
-  const s = db.prepare(`SELECT COUNT(*) rounds, COALESCE(SUM(bet),0) wagered, COALESCE(SUM(payout),0) returned,
-    SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) wins, COALESCE(MAX(payout-bet),0) biggest_win
-    FROM game_rounds WHERE user_id=? AND status='finished'`).get(userId) as any;
-  const items = db.prepare('SELECT COUNT(*) c FROM inventory WHERE user_id=?').get(userId) as { c: number };
-  const bonus = db.prepare('SELECT streak FROM daily_bonus WHERE user_id=?').get(userId) as { streak: number };
-  const user = db.prepare('SELECT xp, max_multiplier FROM users WHERE id=?').get(userId) as any;
+export function userStats(db: DB, userId: number, pre?: { items?: number; streak?: number; xp?: number; maxMultiplier?: number }) {
+  // 2 queries total (was 5): per-game aggregate + one combined scalar row.
+  // Callers that already loaded user/inventory/bonus (mePayload) pass them
+  // in and the scalar query is skipped entirely.
   const perGameRows = db.prepare(`SELECT game, COUNT(*) rounds, SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) wins,
-    COALESCE(SUM(bet),0) wagered, COALESCE(SUM(payout),0) returned
+    COALESCE(SUM(bet),0) wagered, COALESCE(SUM(payout),0) returned, COALESCE(MAX(payout-bet),0) biggest
     FROM game_rounds WHERE user_id=? AND status='finished' GROUP BY game`).all(userId) as any[];
   const perGame: Record<string, any> = {};
-  for (const r of perGameRows) perGame[r.game] = { rounds: r.rounds, wins: r.wins ?? 0, wagered: r.wagered, returned: r.returned };
+  let rounds = 0, wagered = 0, returned = 0, wins = 0, biggestWin = 0;
+  for (const r of perGameRows) {
+    perGame[r.game] = { rounds: r.rounds, wins: r.wins ?? 0, wagered: r.wagered, returned: r.returned };
+    rounds += r.rounds; wagered += r.wagered; returned += r.returned; wins += r.wins ?? 0;
+    biggestWin = Math.max(biggestWin, r.biggest ?? 0);
+  }
+  let { items, streak, xp, maxMultiplier } = pre ?? {};
+  if (items === undefined || streak === undefined || xp === undefined || maxMultiplier === undefined) {
+    const row = db.prepare(`SELECT
+      (SELECT COUNT(*) FROM inventory WHERE user_id=?) items,
+      (SELECT streak FROM daily_bonus WHERE user_id=?) streak,
+      (SELECT xp FROM users WHERE id=?) xp,
+      (SELECT max_multiplier FROM users WHERE id=?) max_multiplier`).get(userId, userId, userId, userId) as any;
+    items ??= row.items; streak ??= row.streak ?? 0; xp ??= row.xp; maxMultiplier ??= row.max_multiplier;
+  }
   return {
-    rounds: s.rounds, wagered: s.wagered, returned: s.returned, wins: s.wins ?? 0,
-    losses: Math.max(0, s.rounds - (s.wins ?? 0)),
-    winRate: s.rounds > 0 ? Math.round(((s.wins ?? 0) / s.rounds) * 1000) / 10 : 0,
-    biggestWin: s.biggest_win, items: items.c, streak: bonus.streak,
-    level: levelFromXp(user.xp), maxMultiplier: user.max_multiplier, perGame,
+    rounds, wagered, returned, wins,
+    losses: Math.max(0, rounds - wins),
+    winRate: rounds > 0 ? Math.round((wins / rounds) * 1000) / 10 : 0,
+    biggestWin, items: items!, streak: streak!,
+    level: levelFromXp(xp!), maxMultiplier: maxMultiplier!, perGame,
   };
 }
 
-export function achievementMetrics(db: DB, userId: number): Record<string, number> {
-  const stats = userStats(db, userId) as any;
-  const q = (sql: string, ...args: any[]) => (db.prepare(sql).get(userId, ...args) as any)?.c ?? 0;
+export function achievementMetrics(db: DB, userId: number, preStats?: any): Record<string, number> {
+  const stats = preStats ?? userStats(db, userId);
+  // All non-rounds metrics in ONE query with scalar subqueries (was 7).
+  const x = db.prepare(`SELECT
+    (SELECT COALESCE(-SUM(amount),0) FROM transactions WHERE user_id=? AND type='shop' AND currency='chips') shop_spent,
+    (SELECT COUNT(*) FROM quests WHERE user_id=? AND claimed=1) quests_done,
+    (SELECT COUNT(*) FROM game_rounds WHERE user_id=? AND game='crash' AND status='finished' AND payout>0) crash_cashouts,
+    (SELECT COUNT(*) FROM game_rounds WHERE user_id=? AND game='mines' AND status='finished' AND payout>bet) mines_cleared,
+    (SELECT COUNT(*) FROM wheel_history WHERE user_id=?) wheel_spins,
+    (SELECT COUNT(*) FROM friends WHERE (user_id=? OR friend_id=user_id) AND status='accepted') friends_count`)
+    .get(userId, userId, userId, userId, userId, userId) as any;
   const per = (g: string) => stats.perGame[g]?.rounds ?? 0;
   const perWins = (g: string) => stats.perGame[g]?.wins ?? 0;
   return {
@@ -680,25 +733,27 @@ export function achievementMetrics(db: DB, userId: number): Record<string, numbe
     bonus_streak: stats.streak, streak: stats.streak,
     distinct_games: Object.keys(stats.perGame).length,
     big_win: stats.biggestWin,
-    shop_spent: q(`SELECT COALESCE(-SUM(amount),0) c FROM transactions WHERE user_id=? AND type='shop' AND currency='chips'`),
-    quests_done: q(`SELECT COUNT(*) c FROM quests WHERE user_id=? AND claimed=1`),
+    shop_spent: x.shop_spent,
+    quests_done: x.quests_done,
     poker_hands: per('poker'),
-    crash_cashouts: q(`SELECT COUNT(*) c FROM game_rounds WHERE user_id=? AND game='crash' AND status='finished' AND payout>0`),
-    mines_cleared: q(`SELECT COUNT(*) c FROM game_rounds WHERE user_id=? AND game='mines' AND status='finished' AND payout>bet`),
+    crash_cashouts: x.crash_cashouts,
+    mines_cleared: x.mines_cleared,
     roulette_wins: perWins('roulette'),
     slots_spins: per('slots'),
     blackjack_wins: perWins('blackjack'),
     hilo_wins: perWins('hilo'),
     keno_rounds: per('keno'),
     scratch_tickets: per('scratch'),
-    wheel_spins: q(`SELECT COUNT(*) c FROM wheel_history WHERE user_id=?`),
-    friends_count: q(`SELECT COUNT(*) c FROM friends WHERE (user_id=? OR friend_id=user_id) AND status='accepted'`),
+    wheel_spins: x.wheel_spins,
+    friends_count: x.friends_count,
   };
 }
 function checkAchievements(db: DB, userId: number): string[] {
   const metricValue = achievementMetrics(db, userId);
+  const already = new Set((db.prepare('SELECT achievement_id FROM user_achievements WHERE user_id=?').all(userId) as any[]).map(r => r.achievement_id));
   const unlocked: string[] = [];
   for (const a of ACHIEVEMENTS_V2) {
+    if (already.has(a.id)) continue; // was: an INSERT OR IGNORE per achievement per round (~51 round trips)
     if ((metricValue[a.metric] ?? 0) >= a.target) {
       const info = db.prepare('INSERT OR IGNORE INTO user_achievements VALUES (?,?,?)').run(userId, a.id, Date.now());
       if (info.changes > 0) {

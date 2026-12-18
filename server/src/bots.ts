@@ -60,9 +60,7 @@ export function botAppearance(seed: number, gender: 'm' | 'f', wealth: Wealth): 
 export function seedBots(db: DB, count = 60): void {
   const have = db.prepare('SELECT COUNT(*) c FROM bot_profiles').get() as { c: number };
   if (have.c >= count) return;
-  const ins = db.prepare(`INSERT OR IGNORE INTO bot_profiles
-    (id,name,game_id,country,gender,appearance,wealth,level,personality,chat_style,capital,favorite_game)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const rows: unknown[][] = [];
   db.transaction(() => {
     for (let i = 1; i <= count; i++) {
       const r = rng(i * 104729 + 7);
@@ -70,22 +68,42 @@ export function seedBots(db: DB, count = 60): void {
       const name = (gender === 'f' ? NAMES_F : NAMES_M)[Math.floor(r() * (gender === 'f' ? NAMES_F : NAMES_M).length)];
       const wealth = WEALTHS[Math.floor(r() * WEALTHS.length)];
       const capitalBase: Record<Wealth, number> = { poor: 2000, regular: 15000, welloff: 60000, rich: 250000, millionaire: 1500000, vip: 5000000 };
-      ins.run(i, name, 900000 + i, COUNTRIES[Math.floor(r() * COUNTRIES.length)], gender,
+      rows.push([i, name, 900000 + i, COUNTRIES[Math.floor(r() * COUNTRIES.length)], gender,
         JSON.stringify(botAppearance(i, gender, wealth)), wealth,
         1 + Math.floor(r() * 60), PERSONALITIES[Math.floor(r() * PERSONALITIES.length)],
         CHAT_STYLES[Math.floor(r() * CHAT_STYLES.length)],
-        Math.round(capitalBase[wealth] * (0.5 + r())), GAMES[Math.floor(r() * GAMES.length)]);
+        Math.round(capitalBase[wealth] * (0.5 + r())), GAMES[Math.floor(r() * GAMES.length)]]);
     }
+    db.prepare(`INSERT OR IGNORE INTO bot_profiles
+      (id,name,game_id,country,gender,appearance,wealth,level,personality,chat_style,capital,favorite_game)
+      VALUES ${rows.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`).run(...rows.flat());
   })();
+  botCache.delete(db);
 }
 
+// Bot profiles are static seed data: cache all 60 in process memory after
+// the first read (per DB instance). On Turso remote every botById was a
+// network round trip — tournament/room views did 9+ of them per request.
+const botCache = new WeakMap<DB, Map<number, BotProfile>>();
+function allBots(db: DB): Map<number, BotProfile> {
+  let cache = botCache.get(db);
+  if (!cache) {
+    cache = new Map((db.prepare('SELECT * FROM bot_profiles ORDER BY id').all() as any[])
+      .map(r => { const b = rowToBot(r); return [b.id, b] as const; }));
+    botCache.set(db, cache);
+  }
+  return cache;
+}
 export function botById(db: DB, id: number): BotProfile | null {
-  const r = db.prepare('SELECT * FROM bot_profiles WHERE id=?').get(id) as any;
-  return r ? rowToBot(r) : null;
+  return allBots(db).get(id) ?? null;
 }
 export function randomBots(db: DB, n: number, exclude: number[] = []): BotProfile[] {
-  const rows = db.prepare('SELECT * FROM bot_profiles ORDER BY RANDOM() LIMIT ?').all(n + exclude.length) as any[];
-  return rows.map(rowToBot).filter(b => !exclude.includes(b.id)).slice(0, n);
+  const pool = [...allBots(db).values()].filter(b => !exclude.includes(b.id));
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, n);
 }
 function rowToBot(r: any): BotProfile {
   return {

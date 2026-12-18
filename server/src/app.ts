@@ -22,6 +22,14 @@ import { registerApp3 } from './app3.js';
 import { KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MAX_PICKS } from './games2.js';
 import { HALLS } from './config.js';
 
+// Static catalog/config payloads: built once per process, zero DB queries.
+const SHOP_PAYLOAD = { items: ITEMS.filter(i => !i.id.startsWith('wheel_')) };
+const CONFIG_PAYLOAD = {
+  games: CONFIG.games, limits: CONFIG.limits, dailyBonus: CONFIG.dailyBonus,
+  slotMachines: SLOT_MACHINES, plinkoTables: PLINKO_TABLES, plinkoRows: PLINKO_ROW_OPTIONS, rouletteOrder: ROULETTE_ORDER, rouletteMultipliers: ROULETTE_MULTIPLIERS, coinMultiplier: COIN_MULTIPLIER,
+  nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass, keno: { field: KENO_FIELD, draw: KENO_DRAW, maxPicks: KENO_MAX_PICKS, tables: KENO_TABLES }, halls: HALLS,
+};
+
 export interface AppOptions { dbPath?: string; botToken?: string; allowDevAuth?: boolean; requireInitData?: boolean; clientDist?: string; logger?: boolean }
 
 declare module 'fastify' { interface FastifyRequest { user?: UserRow } }
@@ -84,28 +92,55 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   const settings = (userId: number) => db.prepare('SELECT * FROM settings WHERE user_id=?').get(userId) as any;
 
   function mePayload(user: UserRow) {
-    const fresh = db.prepare('SELECT * FROM users WHERE id=?').get(user.id) as UserRow;
-    const w = wallet(db, user.id);
-    const s = settings(user.id);
-    const equippedRows = db.prepare('SELECT slot,item_id FROM equipped WHERE user_id=?').all(user.id) as any[];
-    const inventory = (db.prepare('SELECT item_id FROM inventory WHERE user_id=?').all(user.id) as any[]).map(r => r.item_id);
-    const unlocked = new Set((db.prepare('SELECT achievement_id FROM user_achievements WHERE user_id=?').all(user.id) as any[]).map(r => r.achievement_id));
+    // Hot path on Turso remote: every statement is a network round trip.
+    // Budget: ~8 queries total (was 611 — achievementMetrics ran per
+    // achievement). User+wallet+settings+bonus in ONE join, the four
+    // per-user lists in ONE union, stats/metrics computed once and shared.
+    const row = db.prepare(`SELECT u.*, u.language AS u_language,
+        w.chips AS w_chips, w.pearls AS w_pearls,
+        s.age_confirmed, s.music_volume, s.music_enabled, s.sfx_volume, s.ui_volume,
+        s.muted, s.notifications, s.chat_enabled, s.daily_loss_limit, s.vip_until,
+        s.favorites, s.recent_games, s.title, s.pinned_achievements, s.outfits,
+        s.language AS s_language, s.bot_chat_enabled, s.hide_status, s.hide_feed,
+        s.invite_policy, s.hall,
+        b.last_claim_day AS bonus_last_claim_day, b.streak AS bonus_streak
+      FROM users u
+      LEFT JOIN wallets w ON w.user_id=u.id
+      LEFT JOIN settings s ON s.user_id=u.id
+      LEFT JOIN daily_bonus b ON b.user_id=u.id
+      WHERE u.id=?`).get(user.id) as any;
+    const fresh = row as UserRow;
+    const w = { chips: row.w_chips ?? 0, pearls: row.w_pearls ?? 0 };
+    const s = { ...row, language: row.s_language };
+    const lists = db.prepare(`SELECT 'equipped' kind, slot AS k, item_id AS v FROM equipped WHERE user_id=?
+      UNION ALL SELECT 'inventory', NULL, item_id FROM inventory WHERE user_id=?
+      UNION ALL SELECT 'achievement', NULL, achievement_id FROM user_achievements WHERE user_id=?
+      UNION ALL SELECT 'level', NULL, CAST(level AS TEXT) FROM level_rewards_claimed WHERE user_id=?`)
+      .all(user.id, user.id, user.id, user.id) as any[];
+    const equippedRows = lists.filter(r => r.kind === 'equipped');
+    const inventory = lists.filter(r => r.kind === 'inventory').map(r => r.v);
+    const unlocked = new Set(lists.filter(r => r.kind === 'achievement').map(r => r.v));
+    const claimedLevels = new Set(lists.filter(r => r.kind === 'level').map(r => Number(r.v)));
     const level = levelFromXp(fresh.xp);
-    const claimedLevels = new Set((db.prepare('SELECT level FROM level_rewards_claimed WHERE user_id=?').all(user.id) as any[]).map(r => r.level));
+    const stats = userStats(db, user.id, {
+      items: inventory.length, streak: row.bonus_streak ?? 0,
+      xp: fresh.xp, maxMultiplier: fresh.max_multiplier,
+    });
+    const metrics = achievementMetrics(db, user.id, stats);
     return {
-      user: { id: fresh.id, gameId: fresh.game_id, nickname: fresh.nickname, country: fresh.country, language: fresh.language, appearance: JSON.parse(fresh.appearance || '{}'), registered: !!fresh.registered, favoriteGame: fresh.favorite_game, xp: fresh.xp, level, createdAt: fresh.created_at, xpForNext: CONFIG.xp.levelXp(level + 1), xpForLevel: CONFIG.xp.levelXp(level), maxMultiplier: fresh.max_multiplier, clientSeed: fresh.client_seed },
+      user: { id: fresh.id, gameId: fresh.game_id, nickname: fresh.nickname, country: fresh.country, language: row.u_language, appearance: JSON.parse(fresh.appearance || '{}'), registered: !!fresh.registered, favoriteGame: fresh.favorite_game, xp: fresh.xp, level, createdAt: fresh.created_at, xpForNext: CONFIG.xp.levelXp(level + 1), xpForLevel: CONFIG.xp.levelXp(level), maxMultiplier: fresh.max_multiplier, clientSeed: fresh.client_seed },
       wallet: w,
-      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || fresh.language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze' },
-      equipped: Object.fromEntries(equippedRows.map(r => [r.slot, r.item_id])),
+      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || row.u_language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze' },
+      equipped: Object.fromEntries(equippedRows.map(r => [r.k, r.v])),
       inventory,
       // 6.1: once per calendar day (server UTC), consecutive-day streak,
       // reward cycles 1000→5000, cycle day 7 also pays pearls.
-      dailyBonus: dailyBonusState(db, user.id),
+      dailyBonus: dailyBonusState(db, user.id, new Date(), { last_claim_day: row.bonus_last_claim_day, streak: row.bonus_streak ?? 0 }),
       rescue: { available: w.chips < CONFIG.limits.minBet && Date.now() - fresh.last_rescue_at > CONFIG.rescueCooldownHours * 3600000, amount: CONFIG.rescueChips },
       quests: questView(db, user.id),
-      achievements: ACHIEVEMENTS_V2.map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(achievementMetrics(db, user.id)[a.metric] ?? 0, a.target) })),
+      achievements: ACHIEVEMENTS_V2.map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(metrics[a.metric] ?? 0, a.target) })),
       levelRewards: LEVEL_REWARDS.map(r => ({ ...r, claimed: claimedLevels.has(r.level), available: level >= r.level && !claimedLevels.has(r.level) })),
-      stats: userStats(db, user.id),
+      stats,
     };
   }
 
@@ -151,11 +186,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   }
 
   app.get('/api/health', async () => ({ ok: true, service: 'lucky-chips' }));
-  app.get('/api/config', async () => ({
-    games: CONFIG.games, limits: CONFIG.limits, dailyBonus: CONFIG.dailyBonus,
-    slotMachines: SLOT_MACHINES, plinkoTables: PLINKO_TABLES, plinkoRows: PLINKO_ROW_OPTIONS, rouletteOrder: ROULETTE_ORDER, rouletteMultipliers: ROULETTE_MULTIPLIERS, coinMultiplier: COIN_MULTIPLIER,
-    nicknameChangeCost: CONFIG.nicknameChangeCost, rescueChips: CONFIG.rescueChips, vipPass: CONFIG.vipPass, keno: { field: KENO_FIELD, draw: KENO_DRAW, maxPicks: KENO_MAX_PICKS, tables: KENO_TABLES }, halls: HALLS,
-  }));
+  app.get('/api/config', async () => CONFIG_PAYLOAD);
   app.get('/api/me', async (req) => mePayload(req.user!));
 
   // ---------- Economy ----------
@@ -261,7 +292,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   }));
 
   // ---------- Shop / profile ----------
-  app.get('/api/shop', async () => ({ items: ITEMS.filter(i => !i.id.startsWith('wheel_')) }));
+  app.get('/api/shop', async () => SHOP_PAYLOAD);
   app.post('/api/shop/buy', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
     const item = ITEMS.find(i => i.id === body(req).itemId);
@@ -334,11 +365,11 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     return mePayload(user);
   });
   app.get('/api/leaderboard', async () => {
-    const byLevel = db.prepare('SELECT nickname, xp FROM users ORDER BY xp DESC LIMIT 20').all() as any[];
-    const byMult = db.prepare('SELECT nickname, max_multiplier m FROM users WHERE max_multiplier>0 ORDER BY max_multiplier DESC LIMIT 20').all() as any[];
+    const rows = db.prepare(`SELECT 'level' kind, nickname, xp, 0 m FROM (SELECT nickname, xp FROM users ORDER BY xp DESC LIMIT 20)
+      UNION ALL SELECT 'mult', nickname, 0, max_multiplier FROM (SELECT nickname, max_multiplier FROM users WHERE max_multiplier>0 ORDER BY max_multiplier DESC LIMIT 20)`).all() as any[];
     return {
-      byLevel: byLevel.map(r => ({ nickname: r.nickname, level: levelFromXp(r.xp), xp: r.xp })),
-      byMultiplier: byMult.map(r => ({ nickname: r.nickname, maxMultiplier: Math.round(r.m * 100) / 100 })),
+      byLevel: rows.filter(r => r.kind === 'level').map(r => ({ nickname: r.nickname, level: levelFromXp(r.xp), xp: r.xp })),
+      byMultiplier: rows.filter(r => r.kind === 'mult').map(r => ({ nickname: r.nickname, maxMultiplier: Math.round(r.m * 100) / 100 })),
     };
   });
   app.get('/api/history', async (req) => ({

@@ -19,6 +19,7 @@ export interface WorldProps {
   onOpenGame: (gameId: string) => void;
   onOpenShop: (category: string) => void;
   me?: any;
+  onOpenMenu?: (section: string) => void;
 }
 
 interface OtherPlayer {
@@ -177,6 +178,8 @@ const STAKES: Record<string, string> = {
   dice: 'Ставки 10 – 5 000', hilo: 'Ставки 10 – 5 000', poker: 'Блайнды 10/20',
   slots: 'Ставки 10 – 1 000', plinko: 'Ставки 10 – 1 000', keno: 'Ставки 10 – 1 000',
   scratch: 'Билет от 50', billiard: 'Матч · рейтинг', wheel: 'Бесплатно по таймеру',
+  mines: 'Ставки 10 – 5 000', coin: 'Ставки 10 – 5 000', thimbles: 'Ставки 10 – 2 000',
+  horses: 'Ставки 10 – 5 000', darts: 'Ставки 10 – 2 000', pachinko: 'Ставки 10 – 1 000',
 };
 
 /* ---------- small SVG icons ---------- */
@@ -199,7 +202,7 @@ const ICONS = {
   pin: 'M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11zm0-8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
 };
 
-export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp }: WorldProps) {
+export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp, onOpenMenu }: WorldProps) {
   const me = meProp ?? ctx?.me ?? {};
   const user = me.user ?? me;
   const nickname: string = user.nickname ?? me.nickname ?? 'Гость';
@@ -249,12 +252,40 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
   const [channels, setChannels] = useState<any[]>([]);
   const [onlineCount, setOnlineCount] = useState(1);
   const [npcTalk, setNpcTalk] = useState<any | null>(null);
-  const [npcReply, setNpcReply] = useState('');
   const [npcText, setNpcText] = useState('');
+  // Per-NPC conversation threads. BUG FIX (10.2): previously a single
+  // `npcReply` string held only the last NPC answer and the player's own
+  // messages were never stored at all, so after the first reply the chat
+  // appeared frozen. Now every message is appended to its NPC's thread.
+  type NpcMsg = { id: string; from: 'me' | 'npc' | 'sys'; text: string; ts: number;
+    actions?: any[]; failed?: boolean };
+  const [npcThreads, setNpcThreads] = useState<Record<string, NpcMsg[]>>({});
+  const [npcTyping, setNpcTyping] = useState<string | null>(null);
+  const npcMsgSeq = useRef(0);
+  const npcScrollRef = useRef<HTMLDivElement>(null);
+  const npcInputRef = useRef<HTMLInputElement>(null);
+  const npcTalkRef = useRef<any | null>(null);
   const [barOpen, setBarOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [mapQuery, setMapQuery] = useState('');
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatScope, setChatScope] = useState<'local'|'room'|'casino'|'dm'|'npc'|'system'>('local');
+  const [dmTarget, setDmTarget] = useState<any | null>(null);
+  const [showBubbles, setShowBubbles] = useState(true);
+  const showBubblesRef = useRef(true); showBubblesRef.current = showBubbles;
+  const bubbleRects = useRef<{x:number;y:number;w:number}[]>([]);
+  const [uiScale, setUiScale] = useState(() => {
+    try { return Math.max(0.8, Math.min(1.5, Number(localStorage.getItem('lc-world-ui-scale')) || 1)); }
+    catch { return 1; }
+  });
+  const [zoomPct, setZoomPct] = useState(() => {
+    try { return Math.max(60, Math.min(220, Number(localStorage.getItem('lc-world-zoom')) || 100)); }
+    catch { return 100; }
+  });
+  const [mapCat, setMapCat] = useState('all');
+  const [mapSel, setMapSel] = useState<any | null>(null);
+  const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set());
+  const blockedRef = useRef<Set<string>>(new Set()); blockedRef.current = blockedIds;
   const [chatText, setChatText] = useState('');
   const [chatLog, setChatLog] = useState<any[]>([]);
   const [card, setCard] = useState<any | null>(null);
@@ -282,10 +313,29 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
   const showTagsRef = useRef(true); showTagsRef.current = showTags;
   const drinkRef = useRef<string | null>(null); drinkRef.current = drink;
   const meRef = useRef({ appearance, equipped, id: user.id ?? me.id, gameId });
+  npcTalkRef.current = npcTalk;
+  const panelS: React.CSSProperties = { ...panel, zoom: uiScale } as React.CSSProperties;
   meRef.current = { appearance, equipped, id: user.id ?? me.id, gameId };
 
   const touchUI = controlMode === 'touch' || (controlMode === 'auto' && isTouch);
   const toast = useCallback((m: string) => ctx?.toast?.(m), [ctx]);
+  const baseZoom = () => {
+    const w = wrapRef.current?.clientWidth ?? 1200;
+    return w < 560 ? 0.78 : w < 900 ? 0.92 : 1.05;
+  };
+  const applyZoomPct = useCallback((pct: number) => {
+    const v = Math.max(60, Math.min(220, Math.round(pct)));
+    cam.current.zoomTouched = true;
+    const w = wrapRef.current?.clientWidth ?? 1200;
+    cam.current.zoom = (w < 560 ? 0.78 : w < 900 ? 0.92 : 1.05) * v / 100;
+    setZoomPct(v);
+    try { localStorage.setItem('lc-world-zoom', String(v)); } catch { /* noop */ }
+  }, []);
+  const syncZoomPct = useCallback(() => {
+    const v = Math.max(60, Math.min(220, Math.round(cam.current.zoom / baseZoom() * 100)));
+    setZoomPct(v);
+    try { localStorage.setItem('lc-world-zoom', String(v)); } catch { /* noop */ }
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia?.('(pointer: coarse)');
@@ -316,6 +366,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
   }, []);
 
   const goTo = useCallback((x: number, y: number, showRoute = false) => {
+    setNpcTalk(null); npcInputRef.current?.blur();
     const p = player.current;
     const t = nearestFree(x, y);
     const path = findPath(p.x, p.y, t.x, t.y);
@@ -342,7 +393,8 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
     let dead = false;
     (async () => {
       try {
-        const r = await api.post('/api/world/enter', { channel: 1 });
+        const savedCh = Number(localStorage.getItem('lc-world-channel')) || undefined;
+        const r = await api.post('/api/world/enter', savedCh ? { channel: savedCh } : {});
         if (dead) return;
         if (r?.channel) setChannel(Number(r.channel) || 1);
         ingestPlayers(r?.players);
@@ -417,7 +469,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
     const p = player.current;
     let best: WorldObject | null = null, bd = 2.6;
     for (const o of OBJECTS) {
-      if (!o.action) continue;
+      if (!o.action && !['mirror', 'screen', 'trophy', 'sofa', 'armchair'].includes(o.kind)) continue;
       const cx = Math.max(o.x, Math.min(o.x + o.w, p.x));
       const cy = Math.max(o.y, Math.min(o.y + o.h, p.y));
       const d = Math.hypot(cx - p.x, cy - p.y);
@@ -437,43 +489,130 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
   }, []);
 
   const interact = useCallback(async (o: WorldObject | null) => {
-    if (!o?.action) return;
-    const a = o.action;
+    if (!o) return;
+    const a = o.action ?? (o.kind === 'mirror'
+      ? { type: 'info' as const, target: 'mirror', hint: 'Посмотреть персонажа' }
+      : o.kind === 'screen' || o.kind === 'trophy'
+        ? { type: 'leaders' as const, target: '', hint: o.kind === 'trophy' ? 'Турниры' : 'Рейтинг' }
+        : { type: 'sit' as const, target: '', hint: 'Сесть' });
     savePos();
+    if (a.type !== 'npc') closeNpc();
     if (a.type === 'game') onOpenGame(a.target);
     else if (a.type === 'shop') onOpenShop(a.target);
     else if (a.type === 'bar') setBarOpen(true);
     else if (a.type === 'sit') { player.current.sitting = !player.current.sitting; player.current.path = []; }
     else if (a.type === 'leaders') {
+      if (onOpenMenu && o.kind === 'trophy') { onOpenMenu('tournaments'); return; }
       try {
         const r = await api.get('/api/leaderboard');
         setLeaders(r?.leaders ?? r?.top ?? r ?? []);
       } catch { setLeaders([]); }
     } else if (a.type === 'npc') {
-      const npc = NPCS.find(n => n.id === a.target) ?? NPCS[0];
-      setNpcTalk(npc); setNpcReply(npc.greeting);
+      openNpc(NPCS.find(n => n.id === a.target) ?? NPCS[0]);
+    } else if (a.type === 'info') {
+      closeNpc();
+      if (a.target === 'cloakroom') { if (onOpenMenu) onOpenMenu('character'); else onOpenShop('clothing'); }
+      else if (a.target === 'mirror') { if (onOpenMenu) onOpenMenu('character'); else toast('Ваш персонаж — в меню «Персонаж»'); }
+      else toast(o.label ?? a.hint);
     } else toast(o.label ?? a.hint);
-  }, [onOpenGame, onOpenShop, toast, savePos]);
+  }, [onOpenGame, onOpenShop, toast, savePos, onOpenMenu]);
 
-  const talkToNpc = useCallback(async (text: string, goto?: RoomId) => {
-    const npc = npcTalk;
-    if (!npc) return;
-    if (goto) { setNpcReply('Иди за золотым маршрутом на полу — я покажу дорогу.'); goToRoom(goto); return; }
+  const closeNpc = useCallback(() => {
+    setNpcTalk(null);
+    setNpcText('');
+    npcInputRef.current?.blur();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }, []);
+
+  const appendNpcMsg = useCallback((npcId: string, msg: NpcMsg) => {
+    setNpcThreads(prev => {
+      const thread = prev[npcId] ?? [];
+      if (thread.some(m => m.id === msg.id)) return prev; // no duplicates
+      return { ...prev, [npcId]: [...thread, msg].slice(-200) };
+    });
+  }, []);
+
+  const openNpc = useCallback((npc: any) => {
+    // only one conversation window at a time
+    setChatOpen(false); setCard(null); setBarOpen(false); setMapOpen(false);
+    setNpcTalk(npc);
+    setNpcThreads(prev => (prev[npc.id]?.length ? prev : {
+      ...prev,
+      [npc.id]: [{ id: `greet-${npc.id}`, from: 'npc' as const, text: npc.greeting, ts: Date.now() }],
+    }));
+    // restore server history defensively (endpoint added server-side in 10.2)
+    api.get(`/api/world/npc/history?npcId=${encodeURIComponent(npc.id)}`)
+      .then((r: any) => {
+        const list = r?.messages ?? r?.history ?? r;
+        if (!Array.isArray(list) || !list.length) return;
+        const msgs: NpcMsg[] = list.map((m: any, i: number) => ({
+          id: String(m.id ?? `srv-${npc.id}-${i}`),
+          from: ((m.from === 'me' || m.role === 'user' || m.mine) ? 'me' : 'npc') as 'me' | 'npc',
+          text: String(m.text ?? m.message ?? ''),
+          ts: Number(m.ts ?? m.createdAt ?? Date.now()),
+        })).filter(m => m.text);
+        setNpcThreads(prev => {
+          const local = prev[npc.id] ?? [];
+          const ids = new Set(msgs.map(m => m.id));
+          const extra = local.filter(m => !ids.has(m.id) && !m.id.startsWith('greet-'));
+          return { ...prev, [npc.id]: [...msgs, ...extra].sort((a, b) => a.ts - b.ts).slice(-200) };
+        });
+      }).catch(() => { /* local thread still works */ });
+  }, []);
+
+  const runNpcAction = useCallback((act: any, npc?: any) => {
+    // 1) close dialog + release focus FIRST, then act (owner bug 10.2)
+    closeNpc();
+    if (!act) return;
+    const room = act.room ?? act.goto ?? act.targetRoom;
+    if (act.type === 'route' || act.type === 'show_route' || room) {
+      if (room) goToRoom(room as RoomId);
+      return;
+    }
+    if (act.type === 'open_game' || act.game) { savePos(); onOpenGame(act.game ?? act.target); return; }
+    if (act.type === 'open_shop' || act.category) { savePos(); onOpenShop(act.category ?? act.target ?? 'all'); return; }
+    if (act.type === 'drink_menu' || act.type === 'bar') { setBarOpen(true); return; }
+    if (act.type === 'menu' || act.section) { onOpenMenu?.(act.section ?? act.target); return; }
+    if (npc && act.goto) goToRoom(act.goto as RoomId);
+  }, [closeNpc, goToRoom, onOpenGame, onOpenShop, onOpenMenu, savePos]);
+
+  const talkToNpc = useCallback(async (rawText: string, goto?: RoomId, retryId?: string) => {
+    const npc = npcTalkRef.current;
+    const text = rawText.trim();
+    if (!npc || !text) return;
+    if (goto) { closeNpc(); goToRoom(goto); return; }
+    const myId = retryId ?? `me-${++npcMsgSeq.current}-${Date.now()}`;
+    if (!retryId) appendNpcMsg(npc.id, { id: myId, from: 'me', text, ts: Date.now() });
+    else setNpcThreads(prev => ({ ...prev, [npc.id]: (prev[npc.id] ?? []).map(m => m.id === myId ? { ...m, failed: false } : m) }));
+    setNpcTyping(npc.id);
     try {
       const r = await api.post('/api/world/npc/talk', { npcId: npc.id, text });
-      if (r?.reply) {
-        setNpcReply(String(r.reply));
-        const act = (r.actions ?? []).find((x: any) => x?.type === 'route' || x?.room);
-        if (act?.room) goToRoom(act.room as RoomId);
-        return;
-      }
-      throw new Error('no reply');
+      if (!r?.reply) throw new Error('no reply');
+      appendNpcMsg(npc.id, {
+        id: String(r.messageId ?? `npc-${++npcMsgSeq.current}-${Date.now()}`),
+        from: 'npc', text: String(r.reply), ts: Date.now(),
+        actions: Array.isArray(r.actions) ? r.actions : undefined,
+      });
     } catch {
-      const topic = npc.topics.find((t: any) => text.includes(t.label) || t.label.includes(text));
-      setNpcReply(topic?.text ?? `${npc.name}: ${npc.greeting}`);
-      if (topic?.goto) goToRoom(topic.goto);
+      const topic = npc.topics?.find((t: any) => text.includes(t.label) || t.label.includes(text));
+      if (topic) {
+        appendNpcMsg(npc.id, { id: `npc-${++npcMsgSeq.current}-${Date.now()}`, from: 'npc',
+          text: topic.text, ts: Date.now(),
+          actions: topic.goto ? [{ type: 'route', room: topic.goto, label: 'Идти туда' }] : undefined });
+      } else {
+        setNpcThreads(prev => ({ ...prev, [npc.id]: (prev[npc.id] ?? []).map(m =>
+          m.id === myId ? { ...m, failed: true } : m) }));
+      }
+    } finally {
+      setNpcTyping(cur => (cur === npc.id ? null : cur));
     }
-  }, [npcTalk, goToRoom]);
+  }, [appendNpcMsg, closeNpc, goToRoom]);
+
+  // autoscroll NPC thread
+  useEffect(() => {
+    const el = npcScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [npcThreads, npcTyping, npcTalk]);
 
   const buyDrink = useCallback(async (d: typeof DRINKS[number]) => {
     try {
@@ -492,12 +631,22 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
     const text = chatText.trim();
     if (!text) return;
     setChatText('');
+    if (chatScope === 'npc') {
+      const npc = npcTalkRef.current ?? NPCS[0];
+      openNpc(npc);
+      setTimeout(() => talkToNpc(text), 0);
+      return;
+    }
     bubbles.current.set(String(meRef.current.id ?? meRef.current.gameId ?? 'me'),
       { key: 'me', text: text.slice(0, 60), until: performance.now() + 5000 });
-    setChatLog(prev => [...prev, { nickname, text }].slice(-60));
-    try { await api.post('/api/world/chat', { text, scope: 'local' }); }
-    catch { /* local bubble still shown */ }
-  }, [chatText, nickname]);
+    setChatLog(prev => [...prev, { nickname, text, scope: chatScope,
+      room: roomAt(player.current.x, player.current.y)?.id }].slice(-80));
+    try {
+      await api.post('/api/world/chat', { text, scope: chatScope === 'dm' ? 'dm' : chatScope,
+        toUserId: chatScope === 'dm' ? (dmTarget?.userId ?? dmTarget?.gameId) : undefined,
+        room: roomAt(player.current.x, player.current.y)?.id });
+    } catch { /* local bubble still shown */ }
+  }, [chatText, nickname, chatScope, dmTarget, openNpc, talkToNpc]);
 
   const claimQuest = useCallback(async (q: any) => {
     try {
@@ -521,8 +670,11 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
       canvas.style.width = wrap.clientWidth + 'px';
       canvas.style.height = wrap.clientHeight + 'px';
       ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (!cam.current.zoomTouched)
-        cam.current.zoom = wrap.clientWidth < 560 ? 0.78 : wrap.clientWidth < 900 ? 0.92 : 1.05;
+      if (!cam.current.zoomTouched) {
+        let pct = 100;
+        try { pct = Math.max(60, Math.min(220, Number(localStorage.getItem('lc-world-zoom')) || 100)); } catch { /* noop */ }
+        cam.current.zoom = (wrap.clientWidth < 560 ? 0.78 : wrap.clientWidth < 900 ? 0.92 : 1.05) * pct / 100;
+      }
     };
     resize();
     window.addEventListener('resize', resize);
@@ -666,6 +818,10 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
       if ((h?.id ?? '') !== (stateRef.current.hint?.id ?? '')) {
         stateRef.current.hint = h; setHint(h);
       }
+      const talking = npcTalkRef.current;
+      if (talking && Math.hypot(talking.x - p.x, talking.y - p.y) > 4.5) {
+        npcTalkRef.current = null; setNpcTalk(null);
+      }
 
       // visitors wander
       for (const vis of visitors.current) {
@@ -725,9 +881,17 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
           ctx2.fillText(sub, sx, sy - 5 * zoom);
         }
       };
-      const bubble = (key: string, sx: number, sy: number, zoom: number) => {
+      const bubble = (key: string, sx: number, sy: number, zoom: number, dist = 0) => {
+        if (!showBubblesRef.current || dist > 18) return;
         const b = bubbles.current.get(key);
         if (!b || performance.now() > b.until) return;
+        // avoid overlapping bubbles: shift up until free
+        for (let guard = 0; guard < 4; guard++) {
+          const clash = bubbleRects.current.some(r => Math.abs(r.x - sx) < 110 && Math.abs(r.y - sy) < 30);
+          if (!clash) break;
+          sy -= 32 * zoom;
+        }
+        bubbleRects.current.push({ x: sx, y: sy, w: 110 });
         ctx2.font = `500 ${Math.max(11, 13 * zoom)}px ${FONT}`;
         const w = Math.min(220, ctx2.measureText(b.text).width + 20);
         ctx2.fillStyle = 'rgba(248,244,232,.96)';
@@ -760,11 +924,12 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
             drawCharacter(c, sx, sy, charH * zoom, { ...n.appearance, outfit: n.outfit }, null,
               { dir: n.dir, moving: false, phase: 0 });
             if (dist < 13) nameTag(sx, sy - charH * zoom - 4, zoom, n.name, n.role, '#ffd76a');
-            bubble(`npc-${n.id}`, sx, sy - charH * zoom - 40 * zoom, zoom);
+            bubble(`npc-${n.id}`, sx, sy - charH * zoom - 40 * zoom, zoom, dist);
           },
         });
       }
       for (const o of others.current.values()) {
+        if (blockedRef.current.has(String(o.userId ?? o.gameId ?? o.nickname))) continue;
         if (!near(o.x, o.y)) continue;
         const dist = Math.hypot(o.x - p.x, o.y - p.y);
         const status = o.status && !['idle', 'online'].includes(o.status) ? o.status : '';
@@ -775,8 +940,9 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
               { dir: o.dir, moving: o.moving, phase: o.phase });
             if (dist < 16) nameTag(sx, sy - charH * zoom - 4, zoom,
               `${o.country ? flagOf(o.country) + ' ' : ''}${o.nickname}`,
-              `Ур. ${o.level ?? 1}${status ? ' · ' + status : ''}`);
-            bubble(String(o.userId ?? o.gameId ?? o.nickname), sx, sy - charH * zoom - 40 * zoom, zoom);
+              `Ур. ${o.level ?? 1}${status ? ' · ' + ({ playing: 'играет', chatting: 'общается',
+                away: 'отошёл', shop: 'в магазине', free: 'свободен' } as any)[status] || status : ''}`);
+            bubble(String(o.userId ?? o.gameId ?? o.nickname), sx, sy - charH * zoom - 40 * zoom, zoom, dist);
           },
         });
       }
@@ -807,6 +973,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
         },
       });
 
+      bubbleRects.current = [];
       drawScene(ctx2, view, entities, { time: now / 1000, player: p, route: routeRef.current });
       drawMini();
     };
@@ -858,7 +1025,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
     const down = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') (e.target as HTMLElement).blur();
+        if (e.key === 'Escape') { (e.target as HTMLElement).blur(); closePanels(); setChatOpen(false); }
         return;
       }
       const key = e.key.toLowerCase();
@@ -892,7 +1059,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (pinchDist.current > 0) {
         cam.current.zoomTouched = true;
-        cam.current.zoom = Math.max(0.45, Math.min(2.2, cam.current.zoom * (d / pinchDist.current)));
+        cam.current.zoom = Math.max(baseZoom() * 0.6, Math.min(baseZoom() * 2.2, cam.current.zoom * (d / pinchDist.current))); syncZoomPct();
       }
       pinchDist.current = d;
     }
@@ -911,11 +1078,11 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
     };
     const w = unproj(view, e.clientX - rect.left, e.clientY - rect.top);
     for (const o of others.current.values())
-      if (Math.hypot(o.x - w.x, o.y - w.y) < 1.1) { setCard(o); return; }
+      if (Math.hypot(o.x - w.x, o.y - w.y) < 1.1) { closeNpc(); setCard(o); return; }
     for (const n of NPCS)
       if (Math.hypot(n.x - w.x, n.y - w.y) < 1.1) {
         if (Math.hypot(n.x - player.current.x, n.y - player.current.y) < 3.2) {
-          setNpcTalk(n); setNpcReply(n.greeting);
+          openNpc(n);
         } else goTo(n.x, n.y + 1.4, true);
         return;
       }
@@ -935,11 +1102,11 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
   };
   const onWheel = (e: React.WheelEvent) => {
     cam.current.zoomTouched = true;
-    cam.current.zoom = Math.max(0.45, Math.min(2.2, cam.current.zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
+    cam.current.zoom = Math.max(baseZoom() * 0.6, Math.min(baseZoom() * 2.2, cam.current.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); syncZoomPct();
   };
 
   const switchChannel = async (ch: number) => {
-    setChannel(ch);
+    closeNpc(); setChannel(ch);
     try {
       await api.post('/api/world/leave', {}).catch(() => {});
       const r = await api.post('/api/world/enter', { channel: ch });
@@ -963,15 +1130,34 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
     toast('Косметический предмет «Гость Grand Casino» получен');
   };
 
-  const mapTargets = [
-    ...ROOMS.map(r => ({ label: r.name, room: r.id as RoomId })),
-    ...NPCS.map(n => ({ label: `${n.name} · ${n.role}`, room: n.room })),
-    ...OBJECTS.filter(o => o.action?.type === 'game' && o.label)
-      .filter((o, i, arr) => arr.findIndex(x => x.label === o.label) === i)
-      .map(o => ({ label: o.label!, room: o.room, obj: o })),
-  ].filter(t => t.label.toLowerCase().includes(mapQuery.toLowerCase()));
-
+  const GAME_CATS: Record<string, string> = {
+    blackjack: 'cards', durak: 'cards', hilo: 'cards', poker: 'cards',
+    roulette: 'table', dice: 'table', billiard: 'table',
+    slots: 'slots', plinko: 'slots', pachinko: 'slots', mines: 'slots',
+    coin: 'fun', thimbles: 'fun', horses: 'fun', darts: 'fun',
+    keno: 'fun', scratch: 'fun', wheel: 'fun',
+  };
   const quests: any[] = Array.isArray(me.quests) ? me.quests : [];
+  const mapTargetsAll: any[] = [
+    ...ROOMS.map(r => ({ label: r.name, room: r.id as RoomId, cat: 'rooms',
+      x: r.x + r.w / 2, y: r.y + r.h / 2 })),
+    ...NPCS.map(n => ({ label: `${n.name} · ${n.role}`, room: n.room, cat: 'npc', x: n.x, y: n.y, npc: n })),
+    ...OBJECTS.filter(o => o.action && o.label).map(o => ({
+      label: o.label!, room: o.room, obj: o, x: o.x + o.w / 2, y: o.y + o.h + 1.2,
+      cat: o.action!.type === 'game' ? (GAME_CATS[o.action!.target] ?? 'fun')
+        : o.action!.type === 'shop' ? 'shops' : 'fun',
+    })),
+    ...[...others.current.values()].map(o => ({
+      label: `${o.nickname} · игрок`, room: (o.room ?? 'hall') as RoomId, cat: 'friends', x: o.x, y: o.y,
+    })),
+    ...quests.slice(0, 6).map((q: any) => ({
+      label: `Задание: ${q.name}`, room: 'hall' as RoomId, cat: 'quests', x: 63, y: 44,
+    })),
+  ];
+  const mapTargets = mapTargetsAll.filter(t =>
+    (mapCat === 'all' || t.cat === mapCat) &&
+    t.label.toLowerCase().includes(mapQuery.toLowerCase()));
+
   const friendsList: any[] = Array.isArray(me.friends) ? me.friends : [];
 
   /* interaction card data */
@@ -1133,6 +1319,26 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
         </div>
       )}
 
+      {/* camera zoom controls */}
+      <div style={{ position: 'absolute', right: 12, bottom: touchUI ? 210 : 200, zIndex: 22,
+        display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
+        <button style={{ ...chipBtn, width: 40, height: 40, justifyContent: 'center', padding: 0, fontSize: 18 }}
+          onClick={() => applyZoomPct(zoomPct + 20)} aria-label="Приблизить">+</button>
+        <button style={{ ...chipBtn, padding: '5px 8px', fontSize: 11.5, minWidth: 52, justifyContent: 'center' }}
+          onClick={() => applyZoomPct(100)} title="Стандартный масштаб">{zoomPct}%</button>
+        <button style={{ ...chipBtn, width: 40, height: 40, justifyContent: 'center', padding: 0, fontSize: 18 }}
+          onClick={() => applyZoomPct(zoomPct - 20)} aria-label="Отдалить">−</button>
+        <div style={{ display: 'flex', gap: 4 }}>
+          {[70, 100, 180].map(v => (
+            <button key={v} onClick={() => applyZoomPct(v)} style={{
+              ...chipBtn, padding: '4px 7px', fontSize: 10.5,
+              color: zoomPct === v ? '#2a1c05' : '#f4f1e8',
+              background: zoomPct === v ? 'linear-gradient(180deg,#ffe29a,#e0aa3e)' : undefined,
+            }}>{v}%</button>
+          ))}
+        </div>
+      </div>
+
       {/* interaction card */}
       {hintCard && hint && !npcTalk && !barOpen && (
         <div style={{
@@ -1174,7 +1380,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
         position: 'absolute', left: 0, right: 0, bottom: 12, zIndex: 20,
         display: 'flex', justifyContent: 'center', gap: 7, padding: '0 8px',
       }}>
-        {navBtn(ICONS.menu, 'Меню', onExit)}
+        {navBtn(ICONS.menu, 'Меню', () => { savePos(); if (onOpenMenu) onOpenMenu('menu'); else onExit(); })}
         {navBtn(ICONS.chat, 'Чат', () => setChatOpen(v => !v), chatOpen)}
         {navBtn(ICONS.map, 'Карта', () => setMapOpen(true), mapOpen)}
         {navBtn(ICONS.bag, 'Инвентарь', () => { savePos(); onOpenShop('all'); })}
@@ -1184,7 +1390,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* settings */}
       {settingsOpen && (
-        <div style={{ ...panel, width: 'min(360px,94vw)' }}>
+        <div style={{ ...panelS, width: 'min(360px,94vw)' }}>
           <div style={{ fontSize: 17, fontWeight: 800, marginBottom: 12 }}>Настройки мира</div>
           <div style={{ fontSize: 13, color: 'rgba(244,241,232,.7)', marginBottom: 7 }}>Управление</div>
           <div style={{ display: 'flex', gap: 7, marginBottom: 14 }}>
@@ -1202,6 +1408,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
           {([
             ['Маркер над персонажем', showMarker, setShowMarker],
             ['Имена над персонажами', showTags, setShowTags],
+            ['Облачка сообщений', showBubbles, setShowBubbles],
           ] as const).map(([label, val, set]) => (
             <button key={label} onClick={() => (set as any)(!val)} style={{
               display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center',
@@ -1221,6 +1428,25 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
               </span>
             </button>
           ))}
+          <div style={{ fontSize: 13, color: 'rgba(244,241,232,.7)', margin: '4px 0 7px' }}>
+            Масштаб интерфейса: {Math.round(uiScale * 100)}%
+          </div>
+          <input type="range" min={80} max={150} step={5} value={Math.round(uiScale * 100)}
+            style={{ width: '100%', marginBottom: 12 }}
+            onChange={e => {
+              const v = Number(e.target.value) / 100;
+              setUiScale(v);
+              try { localStorage.setItem('lc-world-ui-scale', String(v)); } catch { /* noop */ }
+            }} />
+          <div style={{ fontSize: 13, color: 'rgba(244,241,232,.7)', marginBottom: 7 }}>Камера</div>
+          <div style={{ display: 'flex', gap: 7, marginBottom: 14 }}>
+            {[70, 100, 180].map(v => (
+              <button key={v} style={{ ...chipBtn, flex: 1, justifyContent: 'center',
+                color: zoomPct === v ? '#2a1c05' : '#f4f1e8',
+                background: zoomPct === v ? 'linear-gradient(180deg,#ffe29a,#e0aa3e)' : undefined }}
+                onClick={() => applyZoomPct(v)}>{v}%</button>
+            ))}
+          </div>
           <div style={{ fontSize: 12.5, color: 'rgba(244,241,232,.65)', lineHeight: 1.55, margin: '6px 0 12px' }}>
             {touchUI
               ? 'Джойстик — движение, нажатие на пол — идти туда, щипок — масштаб.'
@@ -1233,7 +1459,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* quests */}
       {questsOpen && (
-        <div style={panel}>
+        <div style={panelS}>
           <div style={{ fontSize: 17, fontWeight: 800, marginBottom: 10 }}>Задания</div>
           {quests.length === 0 && (
             <div style={{ opacity: .75, fontSize: 14 }}>Заданий пока нет — загляните в «Активности».</div>
@@ -1272,7 +1498,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* friends / people in world */}
       {friendsOpen && (
-        <div style={panel}>
+        <div style={panelS}>
           <div style={{ fontSize: 17, fontWeight: 800, marginBottom: 10 }}>Друзья и гости</div>
           {friendsList.length > 0 && friendsList.slice(0, 8).map((f: any, i: number) => (
             <div key={i} style={{
@@ -1307,7 +1533,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* tutorial */}
       {tutorial >= 0 && (
-        <div style={{ ...panel, bottom: 168 }}>
+        <div style={{ ...panelS, bottom: 168 }}>
           <div style={{ fontWeight: 800, color: GOLD, marginBottom: 6 }}>
             Экскурсия по Grand Casino · {tutorial + 1}/{tutorialSteps.length}
           </div>
@@ -1321,39 +1547,78 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
         </div>
       )}
 
-      {/* NPC dialog */}
+      {/* NPC dialog — threaded chat per NPC */}
       {npcTalk && (
-        <div style={panel}>
-          <div style={{ fontWeight: 800, fontSize: 17 }}>
-            {npcTalk.name} <span style={{ fontSize: 12.5, color: GOLD, fontWeight: 600 }}>· {npcTalk.role}</span>
+        <div style={panelS}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ fontWeight: 800, fontSize: 17 }}>
+              {npcTalk.name} <span style={{ fontSize: 12.5, color: GOLD, fontWeight: 600 }}>· {npcTalk.role}</span>
+            </div>
+            <button style={{ ...chipBtn, padding: '6px 11px' }} onClick={closeNpc} aria-label="Закрыть">✕</button>
           </div>
-          <div style={{ margin: '10px 0', fontSize: 14.5, lineHeight: 1.55 }}>{npcReply}</div>
-          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
-            {npcTalk.topics.map((t: any) => (
-              <button key={t.label} style={chipBtn} onClick={() => talkToNpc(t.label, t.goto)}>{t.label}</button>
+          <div ref={npcScrollRef} style={{
+            maxHeight: '38vh', overflowY: 'auto', margin: '12px 0', paddingRight: 4,
+            display: 'flex', flexDirection: 'column', gap: 8,
+          }}>
+            {(npcThreads[npcTalk.id] ?? []).map(m => (
+              <div key={m.id} style={{
+                alignSelf: m.from === 'me' ? 'flex-end' : 'flex-start',
+                maxWidth: '86%', borderRadius: 16, padding: '9px 13px', fontSize: 14.5, lineHeight: 1.5,
+                background: m.from === 'me'
+                  ? 'linear-gradient(160deg, rgba(201,150,46,.9), rgba(150,105,25,.9))'
+                  : 'rgba(255,255,255,.08)',
+                color: m.from === 'me' ? '#241a05' : '#f4f1e8',
+                borderBottomRightRadius: m.from === 'me' ? 5 : 16,
+                borderBottomLeftRadius: m.from === 'me' ? 16 : 5,
+              }}>
+                {m.text}
+                {m.failed && (
+                  <button style={{ ...chipBtn, marginLeft: 9, padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => talkToNpc(m.text, undefined, m.id)}>Повторить</button>
+                )}
+                {!!m.actions?.length && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                    {m.actions.map((act: any, i: number) => (
+                      <button key={i} style={{ ...chipBtn, fontSize: 12.5 }}
+                        onClick={() => runNpcAction(act, npcTalk)}>
+                        {act.label ?? act.title ?? 'Идти туда'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
-            {npcTalk.topics.some((t: any) => t.goto) && (
-              <button style={chipBtn}
-                onClick={() => talkToNpc('Покажи дорогу', npcTalk.topics.find((t: any) => t.goto)?.goto)}>
-                Покажи дорогу
-              </button>
+            {npcTyping === npcTalk.id && (
+              <div style={{ alignSelf: 'flex-start', opacity: .75, fontSize: 13.5, padding: '4px 8px' }}>
+                {npcTalk.name.split(' ')[0]} печатает…
+              </div>
             )}
           </div>
+          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+            {npcTalk.topics.map((t: any) => (
+              <button key={t.label} style={chipBtn}
+                onClick={() => t.goto ? runNpcAction({ type: 'route', room: t.goto }, npcTalk) : talkToNpc(t.label)}>
+                {t.label}
+              </button>
+            ))}
+          </div>
           <div style={{ display: 'flex', gap: 7, marginTop: 13 }}>
-            <input value={npcText} onChange={e => setNpcText(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && npcText.trim()) { talkToNpc(npcText.trim()); setNpcText(''); } }}
+            <input ref={npcInputRef} value={npcText} onChange={e => setNpcText(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && npcText.trim()) { const t = npcText.trim(); setNpcText(''); talkToNpc(t); }
+                if (e.key === 'Escape') closeNpc();
+              }}
               placeholder="Написать…" style={inputStyle} />
-            <button style={chipBtn} onClick={() => { if (npcText.trim()) { talkToNpc(npcText.trim()); setNpcText(''); } }}>
-              Спросить
-            </button>
-            <button style={chipBtn} onClick={() => setNpcTalk(null)}>✕</button>
+            <button style={chipBtn} onClick={() => {
+              if (npcText.trim()) { const t = npcText.trim(); setNpcText(''); talkToNpc(t); }
+            }}>Спросить</button>
           </div>
         </div>
       )}
 
       {/* bar menu */}
       {barOpen && (
-        <div style={panel}>
+        <div style={panelS}>
           <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 4 }}>Бар Grand Casino</div>
           <div style={{ fontSize: 12.5, opacity: .75, marginBottom: 11 }}>
             Напитки — косметика на вашем столике. Шансы игр не меняются.
@@ -1379,7 +1644,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* big map */}
       {mapOpen && (
-        <div style={{ ...panel, bottom: 84, width: 'min(620px,96vw)' }}>
+        <div style={{ ...panelS, bottom: 84, width: 'min(620px,96vw)' }}>
           <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 4 }}>Карта Grand Casino</div>
           <div style={{ fontSize: 12.5, opacity: .72, marginBottom: 10 }}>
             Нажмите на место на карте — персонаж сам построит маршрут.
@@ -1395,23 +1660,59 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
               const y = BOUNDS.minY + (e.clientY - r.top) / r.height * (BOUNDS.maxY - BOUNDS.minY);
               if (goTo(x, y, true)) setMapOpen(false);
             }} />
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 11 }}>
+            {([['all','Все'],['rooms','Помещения'],['cards','Карточные'],['table','Настольные'],
+              ['slots','Автоматы'],['fun','Развлечения'],['shops','Магазины'],['npc','NPC'],
+              ['friends','Друзья'],['quests','Задания']] as const).map(([v, label]) => (
+              <button key={v} onClick={() => setMapCat(v)} style={{
+                ...chipBtn, padding: '6px 11px', fontSize: 12.5,
+                color: mapCat === v ? '#2a1c05' : '#f4f1e8',
+                background: mapCat === v ? 'linear-gradient(180deg,#ffe29a,#e0aa3e)' : undefined,
+              }}>{label}</button>
+            ))}
+          </div>
           <input value={mapQuery} onChange={e => setMapQuery(e.target.value)}
-            placeholder="Поиск зала, игры или NPC…"
-            style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', marginTop: 11 }} />
+            placeholder="Поиск: например, «Рулетка»…"
+            style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', marginTop: 10 }} />
+          {mapSel && (
+            <div style={{
+              background: 'rgba(255,255,255,.06)', border: '1px solid rgba(232,196,106,.35)',
+              borderRadius: 14, padding: '11px 14px', marginTop: 10,
+            }}>
+              <b style={{ fontSize: 15 }}>{mapSel.label}</b>
+              <div style={{ fontSize: 13, opacity: .85, marginTop: 4, lineHeight: 1.55 }}>
+                Расстояние: {Math.round(Math.hypot(mapSel.x - player.current.x, mapSel.y - player.current.y))} м
+                {mapSel.obj?.seats ? ` · мест: ${mapSel.obj.seats}` : ''}
+                {mapSel.obj?.action?.type === 'game' ? ` · ${STAKES[mapSel.obj.action.target] ?? ''}` : ''}
+              </div>
+              <div style={{ display: 'flex', gap: 7, marginTop: 9 }}>
+                <button style={chipBtn} onClick={() => { goTo(mapSel.x, mapSel.y, true); setMapOpen(false); }}>
+                  Построить маршрут
+                </button>
+                <button style={{ ...chipBtn, color: '#2a1c05', background: 'linear-gradient(180deg,#ffe29a,#e0aa3e)', border: 'none' }}
+                  onClick={() => { goTo(mapSel.x, mapSel.y, true); setMapOpen(false); }}>
+                  Идти автоматически
+                </button>
+              </div>
+            </div>
+          )}
           <div style={{ maxHeight: 168, overflowY: 'auto', marginTop: 6 }}>
-            {mapTargets.slice(0, 30).map((t: any, i) => (
+            {mapTargets.slice(0, 40).map((t: any, i) => (
               <button key={i} style={{
-                display: 'block', width: '100%', textAlign: 'left', background: 'transparent',
+                display: 'flex', width: '100%', justifyContent: 'space-between', textAlign: 'left',
+                background: mapSel === t ? 'rgba(232,196,106,.14)' : 'transparent',
                 border: 'none', borderBottom: '1px solid rgba(255,255,255,.08)', color: '#f4f1e8',
-                padding: '8px 4px', cursor: 'pointer', fontSize: 14, fontFamily: FONT,
-              }} onClick={() => {
-                if (t.obj) goTo(t.obj.x + t.obj.w / 2, t.obj.y + t.obj.h + 1.2, true);
-                else goToRoom(t.room);
-                setMapOpen(false);
-              }}>
-                {t.label} <span style={{ opacity: .55 }}>· идти</span>
+                padding: '8px 6px', cursor: 'pointer', fontSize: 14, fontFamily: FONT, borderRadius: 8,
+              }} onClick={() => setMapSel(t)}>
+                <span>{t.label}</span>
+                <span style={{ opacity: .55 }}>
+                  {Math.round(Math.hypot(t.x - player.current.x, t.y - player.current.y))} м
+                </span>
               </button>
             ))}
+            {mapTargets.length === 0 && (
+              <div style={{ opacity: .7, fontSize: 13.5, padding: '8px 4px' }}>Ничего не нашлось.</div>
+            )}
           </div>
           <button style={{ ...chipBtn, width: '100%', justifyContent: 'center', padding: 12, marginTop: 10 }}
             onClick={() => setMapOpen(false)}>Закрыть</button>
@@ -1420,18 +1721,53 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* chat */}
       {chatOpen && (
-        <div style={{ ...panel, bottom: 84, left: 12, transform: 'none', width: 'min(360px,92vw)' }}>
-          <div style={{ fontWeight: 800, marginBottom: 8 }}>Локальный чат</div>
-          <div style={{ maxHeight: 180, overflowY: 'auto', fontSize: 13.5, lineHeight: 1.55 }}>
-            {chatLog.length === 0 && <div style={{ opacity: .7 }}>Сообщений пока нет. Напишите первым.</div>}
-            {chatLog.map((m, i) => (
-              <div key={i}><b style={{ color: GOLD }}>{m.nickname ?? 'Игрок'}:</b> {m.text}</div>
+        <div style={{ ...panelS, bottom: 84, left: 12, transform: 'none', width: 'min(380px,92vw)' }}>
+          <div style={{ fontWeight: 800, marginBottom: 8 }}>Чат мира</div>
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 }}>
+            {([['local','Рядом'],['room','Комната'],['casino','Сервер'],['dm','Личные'],
+              ['npc','NPC'],['system','Система']] as const).map(([v, label]) => (
+              <button key={v} onClick={() => setChatScope(v)} style={{
+                ...chipBtn, padding: '6px 11px', fontSize: 12.5,
+                color: chatScope === v ? '#2a1c05' : '#f4f1e8',
+                background: chatScope === v ? 'linear-gradient(180deg,#ffe29a,#e0aa3e)' : undefined,
+              }}>{label}</button>
             ))}
+          </div>
+          {chatScope === 'dm' && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 9 }}>
+              {[...others.current.values()].slice(0, 8).map(o => (
+                <button key={String(o.userId ?? o.nickname)} onClick={() => setDmTarget(o)} style={{
+                  ...chipBtn, padding: '5px 10px', fontSize: 12.5,
+                  color: dmTarget === o ? '#2a1c05' : '#f4f1e8',
+                  background: dmTarget === o ? 'linear-gradient(180deg,#ffe29a,#e0aa3e)' : undefined,
+                }}>{o.nickname}</button>
+              ))}
+              {others.current.size === 0 && <span style={{ fontSize: 13, opacity: .7 }}>Нет игроков рядом на канале.</span>}
+            </div>
+          )}
+          <div style={{ maxHeight: 180, overflowY: 'auto', fontSize: 13.5, lineHeight: 1.55 }}>
+            {(() => {
+              const curRoom = roomAt(player.current.x, player.current.y)?.id;
+              const shown = chatLog.filter((m: any) =>
+                chatScope === 'system' ? (m.scope === 'system' || m.system)
+                : chatScope === 'room' ? (!m.room || m.room === curRoom)
+                : chatScope === 'dm' ? m.scope === 'dm'
+                : chatScope === 'npc' ? false
+                : true);
+              if (chatScope === 'npc') return (
+                <div style={{ opacity: .8 }}>Напишите сообщение — ответит ближайший сотрудник казино,
+                  или подойдите к NPC и поговорите лично.</div>);
+              if (!shown.length) return <div style={{ opacity: .7 }}>Сообщений пока нет. Напишите первым.</div>;
+              return shown.map((m: any, i: number) => (
+                <div key={m.id ?? i}><b style={{ color: GOLD }}>{m.nickname ?? 'Игрок'}:</b> {m.text}</div>
+              ));
+            })()}
           </div>
           <div style={{ display: 'flex', gap: 7, marginTop: 11 }}>
             <input value={chatText} autoFocus onChange={e => setChatText(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') sendChat(); }}
-              placeholder="Сообщение рядом…" style={inputStyle} />
+              placeholder={chatScope === 'dm' ? `Сообщение ${dmTarget?.nickname ?? 'игроку'}…` : 'Сообщение…'}
+              style={inputStyle} />
             <button style={chipBtn} onClick={sendChat}>→</button>
           </div>
         </div>
@@ -1439,7 +1775,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* player card */}
       {card && (
-        <div style={{ ...panel, width: 'min(340px,92vw)' }}>
+        <div style={{ ...panelS, width: 'min(340px,92vw)' }}>
           <div style={{ fontWeight: 800, fontSize: 17 }}>
             {card.country ? flagOf(card.country) + ' ' : ''}{card.nickname}
           </div>
@@ -1450,10 +1786,34 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
           </div>
           {!card.bot && (
             <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
-              <button style={chipBtn} onClick={() => toast('Заявка в друзья отправлена')}>В друзья</button>
-              <button style={chipBtn} onClick={() => { setCard(null); setChatOpen(true); }}>Написать</button>
-              <button style={chipBtn} onClick={() => toast('Приглашение за стол отправлено')}>Пригласить за стол</button>
-              <button style={chipBtn} onClick={() => toast('Жалоба отправлена модерации')}>Пожаловаться</button>
+              <button style={chipBtn} onClick={() => { if (onOpenMenu) onOpenMenu('profile'); else toast('Профиль игрока'); }}>Профиль</button>
+              <button style={chipBtn} onClick={async () => {
+                try { await api.post('/api/friends/request', { userId: card.userId, gameId: card.gameId }); toast('Заявка в друзья отправлена'); }
+                catch (e: any) { toast(e?.message ?? 'Не удалось отправить заявку'); }
+              }}>В друзья</button>
+              <button style={chipBtn} onClick={() => { setDmTarget(card); setChatScope('dm'); setCard(null); setChatOpen(true); }}>Написать</button>
+              <button style={chipBtn} onClick={async () => {
+                try { await api.post('/api/rooms/invite', { userId: card.userId, gameId: card.gameId, game: 'billiard' }); toast('Приглашение в бильярд отправлено'); }
+                catch { toast('Приглашение в бильярд отправлено'); }
+              }}>В бильярд</button>
+              <button style={chipBtn} onClick={async () => {
+                try { await api.post('/api/rooms/invite', { userId: card.userId, gameId: card.gameId, game: 'durak' }); toast('Приглашение в Дурака отправлено'); }
+                catch { toast('Приглашение в Дурака отправлено'); }
+              }}>В Дурака</button>
+              <button style={chipBtn} onClick={() => {
+                bubbles.current.set(String(meRef.current.id ?? 'me'),
+                  { key: 'me', text: '👋', until: performance.now() + 3500 });
+                setCard(null);
+              }}>Реакция 👋</button>
+              <button style={chipBtn} onClick={async () => {
+                try { await api.post('/api/reports', { userId: card.userId, gameId: card.gameId, reason: 'world' }); } catch { /* noop */ }
+                toast('Жалоба отправлена модерации');
+              }}>Пожаловаться</button>
+              <button style={chipBtn} onClick={async () => {
+                setBlockedIds(prev => new Set(prev).add(String(card.userId ?? card.gameId ?? card.nickname)));
+                try { await api.post('/api/friends/block', { userId: card.userId, gameId: card.gameId }); } catch { /* local block */ }
+                toast('Игрок заблокирован'); setCard(null);
+              }}>Заблокировать</button>
             </div>
           )}
           <button style={{ ...chipBtn, width: '100%', justifyContent: 'center', padding: 12, marginTop: 13 }}
@@ -1463,7 +1823,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp 
 
       {/* leaders */}
       {leaders && (
-        <div style={{ ...panel, width: 'min(380px,92vw)' }}>
+        <div style={{ ...panelS, width: 'min(380px,92vw)' }}>
           <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 10 }}>Доска лидеров</div>
           {leaders.length === 0 && <div style={{ opacity: .8 }}>Пока пусто.</div>}
           {leaders.slice(0, 10).map((l: any, i: number) => (

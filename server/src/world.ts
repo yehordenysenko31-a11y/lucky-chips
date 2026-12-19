@@ -31,6 +31,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ApiError, applyTx, idempotent, notify, wallet, type DB, type UserRow } from './db.js';
 import { levelFromXp } from './config.js';
+import { ITEMS } from './catalog.js';
 
 // ------------------------------------------------------------------ consts
 export const WORLD_W = 120;              // map size in tiles
@@ -118,7 +119,17 @@ export function ensureWorldTables(db: DB) {
     talks INTEGER NOT NULL DEFAULT 0, last_topic TEXT NOT NULL DEFAULT '',
     facts TEXT NOT NULL DEFAULT '{}', last_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(user_id, npc_id));
+  CREATE TABLE IF NOT EXISTS npc_messages(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL, npc_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('user','npc')),
+    text TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_npc_messages ON npc_messages(user_id, npc_id, id);
   `);
+  // 10.2: saved facing + channel next to saved coordinates (additive).
+  for (const col of ['pos_dir REAL NOT NULL DEFAULT 0', 'pos_channel INTEGER']) {
+    try { db.exec(`ALTER TABLE world_state ADD COLUMN ${col}`); } catch { /* exists */ }
+  }
   ensured.add(db);
 }
 
@@ -310,7 +321,7 @@ export const NPCS: NpcDef[] = [
     'Мягкий, образный', { gender: 'm', skin: 3, hairStyle: 6, hairColor: '#3a3a3a', outfit: 'musician' }),
 ];
 
-export interface NpcAction { id: string; label: string; room?: string; category?: string; game?: string }
+export interface NpcAction { id: string; label: string; room?: string; category?: string; game?: string } // ids: show_route|open_shop|open_game|open_bonus|drink_menu|vip_info|open_profile|thanks|about
 const route = (room: string): NpcAction => ({ id: 'show_route', label: `Покажи дорогу: ${roomName(room)}`, room });
 const shop = (category: string, label: string): NpcAction => ({ id: 'open_shop', label, category });
 const game = (g: string, label: string): NpcAction => ({ id: 'open_game', label, game: g });
@@ -351,6 +362,61 @@ function npcReply(db: DB, npcDef: NpcDef, rawText: string, ctx: TalkCtx): { repl
     : `Снова здравствуйте, ${name}! ${npcDef.name} к вашим услугам.`;
   const has = (...ws: string[]) => ws.some(w => text.includes(w));
 
+  // Memory question.
+  if (has('уже общались', 'помнишь меня', 'мы знакомы', 'встречались')) {
+    return { topic: 'memory', actions: [],
+      reply: ctx.talks > 0
+        ? `Конечно, ${name}! Мы общались уже ${ctx.talks} раз${ctx.lastTopic ? `, в прошлый раз тема была: ${ctx.lastTopic.replace('route_', 'дорога — ')}` : ''}. Я ${npcDef.name}, ${npcDef.role.toLowerCase()}.`
+        : `Пока нет, ${name} — это наш первый разговор. Я ${npcDef.name}, ${npcDef.role.toLowerCase()}. Теперь точно запомню вас.` };
+  }
+  // Today's real result from the ledger (game-related chip transactions).
+  if (has('сегодня выиграл', 'сегодня проиграл', 'сколько я сегодня', 'итог дня', 'результат сегодня')) {
+    const start = new Date(); start.setUTCHours(0, 0, 0, 0);
+    const r = db.prepare(`SELECT COALESCE(SUM(amount),0) net, COUNT(*) c FROM transactions
+      WHERE user_id=? AND currency='chips' AND created_at>=?
+        AND type IN ('bet','payout','blackjack','hilo','mines','poker_buyin','poker_cashout','poker_rebuy',
+          'poker_room_buyin','poker_room_cashout','durak_bet','durak_win','durak_refund',
+          'billiard_bet','billiard_payout','billiard_refund','scratch_buy','scratch_payout',
+          'tournament_entry','tournament_prize')`).get(ctx.user.id, start.getTime()) as any;
+    const net = r?.net ?? 0;
+    return { topic: 'today_net', actions: [{ id: 'open_profile', label: 'История операций' }],
+      reply: r?.c
+        ? `По журналу операций за сегодня (UTC) ваш игровой итог: ${net >= 0 ? '+' : ''}${net} фишек (${r.c} операций). Это только игры, без бонусов и покупок.`
+        : 'Сегодня игровых операций в журнале ещё нет — итог дня пока нулевой.' };
+  }
+  // Daily bonus location.
+  if (has('ежедневн', 'бонус', 'награда за вход')) {
+    return { topic: 'daily_bonus', actions: [{ id: 'open_bonus', label: 'Забрать ежедневную награду' }, route('hall')],
+      reply: 'Ежедневную награду можно забрать прямо отсюда кнопкой ниже или в меню наград. Серия дней подряд увеличивает выплату, пропуск дня сбрасывает серию.' };
+  }
+  // Guard: exits.
+  if (npcDef.id === 'alexander_ray' && has('выход', 'выйти', 'эвакуац')) {
+    return { topic: 'exits', actions: [route('entrance')],
+      reply: 'Главный выход — через центральный холл к стеклянным дверям главного входа, там же гардероб. Покажу дорогу.' };
+  }
+  // Seller: real catalog prices.
+  if (['isabella_ross','nadia_haddad','pavel_orlov','leon_wolf'].includes(npcDef.id)
+      && has('сколько стоит', 'цена', 'цены', 'подбери', 'посоветуй', 'что купить', 'недорог')) {
+    const cat = npcDef.id === 'nadia_haddad' ? 'jewelry' : 'clothing';
+    const items = ITEMS.filter(i => i.category === cat && i.levelReq <= ctx.level)
+      .sort((a, b) => (a.priceChips || 1e9) - (b.priceChips || 1e9)).slice(0, 3);
+    const list = items.map(i => `«${i.name}» — ${i.priceChips ? i.priceChips + ' фишек' : i.pricePearls + ' жемчужин'}`).join(', ');
+    return { topic: 'shop_prices', actions: [shop(cat, 'Открыть магазин'), route('gallery')],
+      reply: list ? `По вашему уровню ${ctx.level} могу предложить: ${list}. Цены из каталога магазина, без сюрпризов. Открыть отдел?`
+                   : 'Сейчас по вашему уровню в моём отделе пусто — загляните после пары уровней.' };
+  }
+  // Dealer: last rounds of the player.
+  if (['marco_bellini','clara_moreau'].includes(npcDef.id) && has('последн', 'мои раунды', 'как я сыграл', 'мои ставки')) {
+    let tail = ' Завершённых раундов в журнале пока нет.';
+    try {
+      const rows = db.prepare(`SELECT game,bet,payout FROM game_rounds
+        WHERE user_id=? AND status='finished' ORDER BY id DESC LIMIT 3`).all(ctx.user.id) as any[];
+      if (rows.length) tail = ' Последние раунды: ' + rows.map(r =>
+        `${r.game} ставка ${r.bet} → выплата ${r.payout}`).join('; ') + '.';
+    } catch { /* rounds table belongs to core */ }
+    return { topic: 'last_rounds', actions: [{ id: 'open_profile', label: 'История игр' }],
+      reply: `Лимиты столов видны на карточке стола перед посадкой — минимальная и максимальная ставка указаны там.${tail}` };
+  }
   // Route / where-is questions win over everything else.
   for (const [room, kws] of ROOM_KEYWORDS) {
     if (has(...kws) && has('где', 'как пройти', 'покажи', 'дорог', 'найти', 'хочу', 'можно', 'играть', 'поиграть', ...kws)) {
@@ -361,10 +427,18 @@ function npcReply(db: DB, npcDef: NpcDef, rawText: string, ctx: TalkCtx): { repl
           actions: [{ id: 'vip_info', label: 'Условия VIP-доступа' }],
         };
       }
+      const GAME_KW: [string, string, string][] = [
+        ['рулетк', 'roulette', 'Рулетка'], ['блэкджек', 'blackjack', 'Блэкджек'], ['блекджек', 'blackjack', 'Блэкджек'],
+        ['покер', 'poker', 'Покер'], ['дурак', 'durak', 'Дурак'], ['бильярд', 'billiard', 'Бильярд'],
+        ['кости', 'dice', 'Кости'], ['hi-lo', 'hilo', 'Hi-Lo'], ['автомат', 'slots', 'Gold Seven'],
+        ['плинко', 'plinko', 'Plinko'], ['кено', 'keno', 'Кено'], ['скретч', 'scratch', 'Скретч'],
+        ['колесо', 'wheel', 'Колесо фортуны'],
+      ];
+      const g = GAME_KW.find(([kw]) => text.includes(kw));
       return {
         topic: `route_${room}`,
         reply: `${first ? greet + ' ' : ''}${ROOM_HINTS[room]} Могу показать дорогу — на полу появится маршрут.`,
-        actions: [route(room), { id: 'thanks', label: 'Спасибо' }],
+        actions: [route(room), ...(g ? [game(g[1], `Играть: ${g[2]}`)] : []), { id: 'thanks', label: 'Спасибо' }],
       };
     }
   }
@@ -520,7 +594,12 @@ export function registerWorld(app: FastifyInstance, db: DB) {
     const counts = channelCounts(db);
     const mine = db.prepare('SELECT channel FROM world_presence WHERE user_id=? AND updated_at>?')
       .get(u.id, Date.now() - PRESENCE_TTL_MS) as any;
+    const stEarly = stateRow(db, u.id);
     let channel = Number(b.channel);
+    if ((b.channel === undefined || b.channel === null) && stEarly.pos_channel
+        && CHANNELS.includes(stEarly.pos_channel)
+        && ((counts.get(stEarly.pos_channel) ?? 0) < CHANNEL_CAPACITY || mine?.channel === stEarly.pos_channel))
+      channel = stEarly.pos_channel;
     if (b.channel !== undefined && b.channel !== null) {
       if (!CHANNELS.includes(channel)) throw new ApiError(400, 'Канал должен быть от 1 до 4');
       const taken = (counts.get(channel) ?? 0) - (mine?.channel === channel ? 1 : 0);
@@ -530,7 +609,7 @@ export function registerWorld(app: FastifyInstance, db: DB) {
           ? `Casino #${channel} заполнено (${CHANNEL_CAPACITY} игроков). Попробуйте Casino #${suggested}.`
           : 'Все каналы казино заполнены, попробуйте чуть позже.');
       }
-    } else {
+    } else if (!channel) {
       channel = CHANNELS
         .filter(c => (counts.get(c) ?? 0) < CHANNEL_CAPACITY || mine?.channel === c)
         .sort((a, c) => (counts.get(a) ?? 0) - (counts.get(c) ?? 0))[0];
@@ -539,14 +618,14 @@ export function registerWorld(app: FastifyInstance, db: DB) {
     const st = stateRow(db, u.id);
     const firstVisit = !st.first_visit_at;
     const spawn = st.pos_x !== null && st.pos_room && ROOM_IDS.includes(st.pos_room)
-      ? { x: st.pos_x, y: st.pos_y, room: st.pos_room }
-      : { ...SPAWN };
+      ? { x: st.pos_x, y: st.pos_y, room: st.pos_room, dir: st.pos_dir ?? 0, channel }
+      : { ...SPAWN, dir: 0, channel };
     const now = Date.now();
     db.prepare(`INSERT INTO world_presence(user_id,channel,x,y,dir,room,status,updated_at)
-        VALUES (?,?,?,?,0,?,'idle',?)
+        VALUES (?,?,?,?,?,?,'idle',?)
       ON CONFLICT(user_id) DO UPDATE SET channel=excluded.channel, x=excluded.x, y=excluded.y,
-        room=excluded.room, status='idle', updated_at=excluded.updated_at`)
-      .run(u.id, channel, spawn.x, spawn.y, spawn.room, now);
+        dir=excluded.dir, room=excluded.room, status='idle', updated_at=excluded.updated_at`)
+      .run(u.id, channel, spawn.x, spawn.y, spawn.dir, spawn.room, now);
     db.prepare(`UPDATE world_state SET enters=enters+1, updated_at=?,
         first_visit_at=CASE WHEN first_visit_at=0 THEN ? ELSE first_visit_at END WHERE user_id=?`)
       .run(now, now, u.id);
@@ -615,9 +694,9 @@ export function registerWorld(app: FastifyInstance, db: DB) {
 
   app.post('/api/world/leave', async (req) => {
     const u = user(req);
-    const p = db.prepare('SELECT x,y,room FROM world_presence WHERE user_id=?').get(u.id) as any;
-    if (p) db.prepare('UPDATE world_state SET pos_x=?,pos_y=?,pos_room=?,updated_at=? WHERE user_id=?')
-      .run(p.x, p.y, p.room, Date.now(), u.id);
+    const p = db.prepare('SELECT x,y,room,dir,channel FROM world_presence WHERE user_id=?').get(u.id) as any;
+    if (p) db.prepare('UPDATE world_state SET pos_x=?,pos_y=?,pos_room=?,pos_dir=?,pos_channel=?,updated_at=? WHERE user_id=?')
+      .run(p.x, p.y, p.room, p.dir ?? 0, p.channel ?? null, Date.now(), u.id);
     db.prepare('DELETE FROM world_presence WHERE user_id=?').run(u.id);
     lastMoveAt.delete(u.id);
     return { ok: true };
@@ -630,14 +709,17 @@ export function registerWorld(app: FastifyInstance, db: DB) {
     const x = clamp(Number(b.x), 0, WORLD_W), y = clamp(Number(b.y), 0, WORLD_H);
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new ApiError(400, 'Нужны координаты x и y');
     const room = ROOM_IDS.includes(b.room) ? b.room : 'hall';
+    const dir = Number.isFinite(Number(b.dir)) ? Number(b.dir) : 0;
+    const chan = CHANNELS.includes(Number(b.channel)) ? Number(b.channel) : null;
     stateRow(db, u.id);
-    db.prepare('UPDATE world_state SET pos_x=?,pos_y=?,pos_room=?,updated_at=? WHERE user_id=?')
-      .run(x, y, room, Date.now(), u.id);
+    db.prepare(`UPDATE world_state SET pos_x=?,pos_y=?,pos_room=?,pos_dir=?,
+        pos_channel=COALESCE(?,pos_channel),updated_at=? WHERE user_id=?`)
+      .run(x, y, room, dir, chan, Date.now(), u.id);
     // Keep live presence in sync so a following /leave does not overwrite
     // the saved spot with the older presence coordinates.
-    db.prepare('UPDATE world_presence SET x=?,y=?,room=?,updated_at=? WHERE user_id=?')
-      .run(x, y, room, Date.now(), u.id);
-    return { ok: true, position: { x, y, room } };
+    db.prepare('UPDATE world_presence SET x=?,y=?,room=?,dir=?,updated_at=? WHERE user_id=?')
+      .run(x, y, room, dir, Date.now(), u.id);
+    return { ok: true, position: { x, y, room, dir, channel: chan } };
   });
 
   // ------------------------------------------------------------------ chat
@@ -728,10 +810,40 @@ export function registerWorld(app: FastifyInstance, db: DB) {
       ON CONFLICT(user_id,npc_id) DO UPDATE SET talks=talks+1, last_topic=excluded.last_topic,
         facts=excluded.facts, last_at=excluded.last_at`)
       .run(u.id, npcDef.id, topic, JSON.stringify(facts), Date.now());
+    const now = Date.now();
+    const userMsg = text
+      ? db.prepare('INSERT INTO npc_messages(user_id,npc_id,role,text,created_at) VALUES (?,?,?, ?,?)')
+          .run(u.id, npcDef.id, 'user', text, now)
+      : null;
+    const npcMsg = db.prepare('INSERT INTO npc_messages(user_id,npc_id,role,text,created_at) VALUES (?,?,?,?,?)')
+      .run(u.id, npcDef.id, 'npc', reply, now);
     const unlocked = checkWorldAchievements(db, u.id);
     return {
       npc: { id: npcDef.id, name: npcDef.name, role: npcDef.role },
       reply, actions, topic, talks: (mem?.talks ?? 0) + 1, unlocked,
+      messageId: Number(npcMsg.lastInsertRowid),
+      userMessageId: userMsg ? Number(userMsg.lastInsertRowid) : null,
+    };
+  });
+
+  /** Persistent per-NPC conversation history (survives restart, never
+   *  mixes NPCs). Newest `limit` messages, returned oldest-first. */
+  app.get('/api/world/npc/history', async (req) => {
+    const u = user(req);
+    const q = req.query as any;
+    const npcDef = NPCS.find(n => n.id === q.npcId);
+    if (!npcDef) throw new ApiError(404, 'Такого NPC нет в казино');
+    const limit = clamp(Math.floor(Number(q.limit) || 50), 1, 200);
+    const rows = db.prepare(`SELECT id,role,text,created_at FROM npc_messages
+      WHERE user_id=? AND npc_id=? ORDER BY id DESC LIMIT ?`).all(u.id, npcDef.id, limit) as any[];
+    const total = db.prepare('SELECT COUNT(*) c FROM npc_messages WHERE user_id=? AND npc_id=?')
+      .get(u.id, npcDef.id) as any;
+    return {
+      npc: { id: npcDef.id, name: npcDef.name, role: npcDef.role },
+      total: total.c,
+      messages: rows.reverse().map(r => ({
+        id: r.id, npcId: npcDef.id, role: r.role, text: r.text, createdAt: r.created_at,
+      })),
     };
   });
 

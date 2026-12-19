@@ -87,13 +87,18 @@ function flushLabels(ctx: CanvasRenderingContext2D) {
 }
 
 /* ---------------- floors ---------------- */
-const FLOOR_COLORS: Record<Room['floor'], [string, string]> = {
-  'marble': ['#4a4438', '#3b362c'],
-  'black-marble': ['#17171f', '#101016'],
-  'carpet-red': ['#47101c', '#3a0c16'],
-  'carpet-green': ['#0e2c1f', '#0a2318'],
-  'carpet-purple': ['#21103c', '#1a0c30'],
-  'wood': ['#3d2817', '#33200f'],
+// 10.2 materials per hall — large slabs / long planks / calm carpet,
+// no random scratches: detail lives at slab scale, not per-tile noise.
+const FLOOR_BASE: Record<Room['floor'], [string, string]> = {
+  'marble-light': ['#d6cdb8', '#cbc0a8'],       // entrance: polished light marble
+  'marble-dark-gold': ['#2e2a26', '#282420'],   // hall: dark marble, gold veins
+  'carpet-emerald': ['#0e3d2a', '#0c3524'],     // gaming: emerald carpet
+  'parquet-dark': ['#3a2412', '#33200f'],       // poker: dark parquet
+  'arcade-dark': ['#17122a', '#141020'],        // slots: dark with inlays
+  'parquet': ['#6b4423', '#5f3c1e'],            // billiard: wood parquet
+  'wood-natural': ['#5a3a22', '#52341e'],       // bar: natural wood
+  'stone-light': ['#bcb2a0', '#b0a48e'],        // boutique: light stone
+  'black-marble': ['#14141a', '#101016'],       // VIP
 };
 // per-room colour temperature wash (warm gold / cool blue / emerald)
 const ROOM_TINT: Record<string, string> = {
@@ -128,66 +133,93 @@ export function drawFloors(ctx: CanvasRenderingContext2D, v: View) {
   plazaGlow.addColorStop(0, 'rgba(255,196,110,.10)'); plazaGlow.addColorStop(1, 'rgba(0,0,0,.35)');
   ctx.fillStyle = plazaGlow; ctx.fillRect(0, 0, v.w, v.h);
   for (const r of ROOMS) {
-    const [c1, c2] = FLOOR_COLORS[r.floor];
+    const [c1, c2] = FLOOR_BASE[r.floor];
+    const marble = r.floor.includes('marble') || r.floor === 'stone-light';
+    const parquet = r.floor.includes('parquet');
     for (let ty = r.y; ty < r.y + r.h; ty++)
       for (let tx = r.x; tx < r.x + r.w; tx++) {
         const p = proj(v, tx + 0.5, ty + 0.5);
         if (p.x < -90 || p.y < -70 || p.x > v.w + 90 || p.y > v.h + 70) continue;
-        const variant = Math.floor(rnd(tx * 131 + ty * 197) * 3);
-        diamond(ctx, v, tx, ty, 1, 1, variant === 0 ? c1 : variant === 1 ? c2 : shade(c1, 0.88));
-        if (r.floor.includes('marble')) {
-          // veins + sheen
-          ctx.strokeStyle = r.floor === 'black-marble' ? 'rgba(212,175,55,.28)' : 'rgba(226,214,188,.30)';
-          ctx.lineWidth = 1;
-          const s = tx * 31 + ty * 57;
-          ctx.beginPath();
-          const a = proj(v, tx + rnd(s), ty + rnd(s + 1));
-          const b = proj(v, tx + rnd(s + 2), ty + rnd(s + 3));
-          ctx.moveTo(a.x, a.y);
-          ctx.quadraticCurveTo((a.x + b.x) / 2 + (rnd(s + 4) - 0.5) * 18 * v.zoom, (a.y + b.y) / 2, b.x, b.y);
-          ctx.stroke();
-          // second finer vein + gold fleck + polished reflection streak
-          ctx.strokeStyle = 'rgba(201,164,74,.18)';
-          ctx.beginPath();
-          const a2 = proj(v, tx + rnd(s + 11), ty + rnd(s + 12));
-          const b2 = proj(v, tx + rnd(s + 13), ty + rnd(s + 14));
-          ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
-          if ((tx * 7 + ty * 13) % 9 === 0) {
-            const g = proj(v, tx + 0.5, ty + 0.5);
-            ellipse(ctx, g.x, g.y, 20 * v.zoom, 7 * v.zoom, 'rgba(255,226,168,.10)');
-            ctx.fillStyle = 'rgba(255,240,210,.13)';
-            ctx.beginPath();
-            ctx.moveTo(g.x - 18 * v.zoom, g.y + 5 * v.zoom);
-            ctx.lineTo(g.x + 4 * v.zoom, g.y - 6 * v.zoom);
-            ctx.lineTo(g.x + 14 * v.zoom, g.y - 6 * v.zoom);
-            ctx.lineTo(g.x - 6 * v.zoom, g.y + 5 * v.zoom);
-            ctx.closePath(); ctx.fill();
+        if (marble) {
+          // 2x2 polished slabs: calm checker, grout only on slab seams
+          const sx = Math.floor((tx - r.x) / 2), sy = Math.floor((ty - r.y) / 2);
+          diamond(ctx, v, tx, ty, 1, 1, (sx + sy) % 2 ? c1 : c2);
+          ctx.strokeStyle = r.floor === 'marble-light' || r.floor === 'stone-light'
+            ? 'rgba(120,108,84,.55)' : 'rgba(0,0,0,.55)';
+          ctx.lineWidth = Math.max(1, 1.4 * v.zoom);
+          if ((tx - r.x) % 2 === 0) { const a = proj(v, tx, ty), b = proj(v, tx, ty + 1);
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+          if ((ty - r.y) % 2 === 0) { const a = proj(v, tx, ty), b = proj(v, tx + 1, ty);
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+          // one smooth vein per slab (drawn once, spans the whole slab)
+          if ((tx - r.x) % 2 === 0 && (ty - r.y) % 2 === 0 && rnd(sx * 17 + sy * 41 + r.x) > 0.38) {
+            const seed = sx * 131 + sy * 197 + r.x * 7;
+            const a = proj(v, tx + 0.15 + rnd(seed) * 0.5, ty + 0.1);
+            const b = proj(v, tx + 1.2 + rnd(seed + 1) * 0.7, ty + 1.9);
+            ctx.strokeStyle = r.floor === 'marble-dark-gold' || r.floor === 'black-marble'
+              ? 'rgba(212,175,55,.34)' : 'rgba(140,128,104,.40)';
+            ctx.lineWidth = Math.max(1, 1.6 * v.zoom); ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(a.x, a.y);
+            ctx.bezierCurveTo(a.x + 26 * v.zoom, a.y + 10 * v.zoom, b.x - 30 * v.zoom, b.y - 14 * v.zoom, b.x, b.y);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(255,244,214,.16)';
+            ctx.beginPath(); ctx.moveTo(a.x + 3 * v.zoom, a.y + 2 * v.zoom);
+            ctx.quadraticCurveTo((a.x + b.x) / 2, (a.y + b.y) / 2, b.x, b.y); ctx.stroke();
           }
-        } else if (r.floor === 'wood') {
-          // staggered planks with grain
-          ctx.strokeStyle = 'rgba(16,9,4,.65)'; ctx.lineWidth = 1;
-          for (const f of [0.02, 0.35, 0.68]) {
-            const a = proj(v, tx, ty + f), b = proj(v, tx + 1, ty + f);
+          // soft polished sheen, sparse
+          if ((sx * 3 + sy * 5) % 7 === 0 && (tx - r.x) % 2 === 0 && (ty - r.y) % 2 === 0) {
+            const g = proj(v, tx + 1, ty + 1);
+            ellipse(ctx, g.x, g.y, 34 * v.zoom, 13 * v.zoom, 'rgba(255,240,210,.07)');
+          }
+        } else if (parquet) {
+          // herringbone: alternating plank direction per 1x1 block
+          diamond(ctx, v, tx, ty, 1, 1, (tx + ty) % 2 ? c1 : c2);
+          ctx.strokeStyle = 'rgba(20,11,4,.6)'; ctx.lineWidth = Math.max(1, 1.2 * v.zoom);
+          for (const f of [0.25, 0.5, 0.75]) {
+            const a = (tx + ty) % 2 ? proj(v, tx, ty + f) : proj(v, tx + f, ty);
+            const b = (tx + ty) % 2 ? proj(v, tx + 1, ty + f) : proj(v, tx + f, ty + 1);
             ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
           }
-          const joint = (tx + ty) % 2 ? 0.3 : 0.75;
-          const ja = proj(v, tx + joint, ty), jb = proj(v, tx + joint, ty + 0.35);
-          ctx.beginPath(); ctx.moveTo(ja.x, ja.y); ctx.lineTo(jb.x, jb.y); ctx.stroke();
-          ctx.strokeStyle = 'rgba(214,164,96,.16)';
-          const ga = proj(v, tx + 0.08, ty + 0.52), gb = proj(v, tx + 0.92, ty + 0.52);
+          ctx.strokeStyle = 'rgba(230,190,130,.13)';
+          const ga = proj(v, tx + 0.15, ty + 0.38), gb = proj(v, tx + 0.85, ty + 0.38);
+          ctx.beginPath(); ctx.moveTo(ga.x, ga.y); ctx.lineTo(gb.x, gb.y); ctx.stroke();
+        } else if (r.floor === 'wood-natural') {
+          // long natural planks along x, staggered joints every 3 tiles
+          const row = Math.floor((ty - r.y) * 2);
+          diamond(ctx, v, tx, ty, 1, 1, row % 2 ? c1 : c2);
+          ctx.strokeStyle = 'rgba(24,13,5,.65)'; ctx.lineWidth = Math.max(1, 1.3 * v.zoom);
+          for (const f of [0, 0.5]) { const a = proj(v, tx, ty + f), b = proj(v, tx + 1, ty + f);
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+          if ((tx - r.x + row) % 3 === 0) { const a = proj(v, tx, ty), b = proj(v, tx, ty + 0.5);
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+          ctx.strokeStyle = 'rgba(235,195,140,.14)';
+          const ga = proj(v, tx + 0.06, ty + 0.26), gb = proj(v, tx + 0.94, ty + 0.26);
           ctx.beginPath(); ctx.moveTo(ga.x, ga.y);
-          ctx.quadraticCurveTo((ga.x + gb.x) / 2, (ga.y + gb.y) / 2 + 3 * v.zoom, gb.x, gb.y); ctx.stroke();
+          ctx.quadraticCurveTo((ga.x + gb.x) / 2, (ga.y + gb.y) / 2 + 2 * v.zoom, gb.x, gb.y); ctx.stroke();
+        } else if (r.floor === 'arcade-dark') {
+          diamond(ctx, v, tx, ty, 1, 1, (tx + ty) % 2 ? c1 : c2);
+          // decorative inlay: thin diamond every 4 tiles, neon fleck grid
+          if ((tx - r.x) % 4 === 2 && (ty - r.y) % 4 === 2) {
+            const g = proj(v, tx + 0.5, ty + 0.5);
+            ctx.strokeStyle = 'rgba(190,130,255,.34)'; ctx.lineWidth = Math.max(1, 1.6 * v.zoom);
+            ctx.beginPath();
+            ctx.moveTo(g.x, g.y - 22 * v.zoom); ctx.lineTo(g.x + 44 * v.zoom, g.y);
+            ctx.lineTo(g.x, g.y + 22 * v.zoom); ctx.lineTo(g.x - 44 * v.zoom, g.y);
+            ctx.closePath(); ctx.stroke();
+            ctx.strokeStyle = 'rgba(212,175,55,.28)';
+            ctx.beginPath();
+            ctx.moveTo(g.x, g.y - 13 * v.zoom); ctx.lineTo(g.x + 26 * v.zoom, g.y);
+            ctx.lineTo(g.x, g.y + 13 * v.zoom); ctx.lineTo(g.x - 26 * v.zoom, g.y);
+            ctx.closePath(); ctx.stroke();
+          }
         } else {
-          // carpet damask: nested diamond motif + corner dots
-          const g = proj(v, tx + 0.5, ty + 0.5);
-          ctx.strokeStyle = 'rgba(201,164,74,.20)'; ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(g.x, g.y - 9 * v.zoom); ctx.lineTo(g.x + 18 * v.zoom, g.y);
-          ctx.lineTo(g.x, g.y + 9 * v.zoom); ctx.lineTo(g.x - 18 * v.zoom, g.y);
-          ctx.closePath(); ctx.stroke();
-          if ((tx + ty) % 2 === 0) {
-            ctx.fillStyle = 'rgba(201,164,74,.28)';
-            ctx.beginPath(); ctx.arc(g.x, g.y, 2.4 * v.zoom, 0, Math.PI * 2); ctx.fill();
+          // emerald carpet: calm pile, large faint medallion every 4 tiles
+          diamond(ctx, v, tx, ty, 1, 1, (Math.floor((tx - r.x) / 2) + Math.floor((ty - r.y) / 2)) % 2 ? c1 : c2);
+          if ((tx - r.x) % 4 === 1 && (ty - r.y) % 4 === 1) {
+            const g = proj(v, tx + 1, ty + 1);
+            ctx.strokeStyle = 'rgba(212,175,55,.20)'; ctx.lineWidth = Math.max(1, 1.6 * v.zoom);
+            ctx.beginPath(); ctx.ellipse(g.x, g.y, 52 * v.zoom, 26 * v.zoom, 0, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.ellipse(g.x, g.y, 34 * v.zoom, 17 * v.zoom, 0, 0, Math.PI * 2); ctx.stroke();
           }
         }
       }
@@ -288,6 +320,13 @@ export function drawWalls(ctx: CanvasRenderingContext2D, v: View, front: boolean
           const b = proj(v, px + (horiz ? 1 : 0), py + (horiz ? 0.45 : 1), 0.9);
           ctx.strokeStyle = 'rgba(212,175,55,.65)'; ctx.lineWidth = Math.max(1, 1.6 * v.zoom);
           ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+          // crown moulding under ceiling + corner pilaster
+          const ca = proj(v, px, py + (horiz ? 0.45 : 0), 2.78);
+          const cb = proj(v, px + (horiz ? 1 : 0), py + (horiz ? 0.45 : 1), 2.78);
+          ctx.strokeStyle = 'rgba(212,175,55,.8)'; ctx.lineWidth = Math.max(1, 2.6 * v.zoom);
+          ctx.beginPath(); ctx.moveTo(ca.x, ca.y); ctx.lineTo(cb.x, cb.y); ctx.stroke();
+          ctx.strokeStyle = 'rgba(0,0,0,.4)'; ctx.lineWidth = Math.max(1, 1.4 * v.zoom);
+          ctx.beginPath(); ctx.moveTo(ca.x, ca.y + 5 * v.zoom); ctx.lineTo(cb.x, cb.y + 5 * v.zoom); ctx.stroke();
           const i2 = horiz ? px : py;
           if (Math.round(i2) % 4 === 0) {
             const s = proj(v, px + (horiz ? 0.5 : 0.45), py + (horiz ? 0.45 : 0.5), 2.0);
@@ -572,19 +611,132 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
       void top;
       break;
     }
+    case 'terminal': {
+      shadow(ctx, v, o);
+      const col = o.c1 ?? '#0e7490';
+      const mines = (o.label ?? '').includes('Мины');
+      box(ctx, v, o.x, o.y, o.w, o.h, 1.85, shade(col, 0.8), shade(col, 0.52), shade(col, 0.4));
+      const f = proj(v, o.x + o.w / 2, o.y + o.h, 1.42);
+      const wpx = o.w * TW * 0.36 * z, hpx = 82 * z;
+      const g = ctx.createLinearGradient(f.x, f.y - hpx / 2, f.x, f.y + hpx / 2);
+      g.addColorStop(0, '#0a1626'); g.addColorStop(1, shade(col, 0.55));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.roundRect(f.x - wpx / 2, f.y - hpx / 2, wpx, hpx, 9 * z); ctx.fill();
+      ctx.strokeStyle = o.c2 ?? '#7dd3fc'; ctx.lineWidth = 2.2 * z; ctx.stroke();
+      if (mines) {
+        // 5x4 mine grid, a few revealed numbers and one mine
+        for (let gy = 0; gy < 4; gy++) for (let gx = 0; gx < 5; gx++) {
+          const cxp = f.x - wpx * 0.34 + gx * wpx * 0.17, cyp = f.y - hpx * 0.30 + gy * hpx * 0.17;
+          const revealed = (gx * 7 + gy * 3 + (o.seed ?? 0)) % 5 === 0;
+          ctx.fillStyle = revealed ? '#123a2e' : '#1d3a52';
+          ctx.beginPath(); ctx.roundRect(cxp - wpx * 0.07, cyp - hpx * 0.07, wpx * 0.14, hpx * 0.14, 3 * z); ctx.fill();
+          if (revealed) { ctx.fillStyle = '#7dd87d'; ctx.font = `800 ${11 * z}px Georgia, serif`;
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(String((gx + gy) % 3 + 1), cxp, cyp); }
+        }
+        const mp = { x: f.x + wpx * 0.34, y: f.y - hpx * 0.30 };
+        ellipse(ctx, mp.x, mp.y, 7 * z, 7 * z, '#15161c');
+        ctx.strokeStyle = '#c0c0c8'; ctx.lineWidth = 2 * z;
+        for (let i = 0; i < 4; i++) { const a = i * Math.PI / 4;
+          ctx.beginPath(); ctx.moveTo(mp.x - Math.cos(a) * 9 * z, mp.y - Math.sin(a) * 9 * z);
+          ctx.lineTo(mp.x + Math.cos(a) * 9 * z, mp.y + Math.sin(a) * 9 * z); ctx.stroke(); }
+      } else {
+        // big gold coin, eagle side up, motion arcs
+        const cg = ctx.createRadialGradient(f.x - 10 * z, f.y - hpx * 0.28, 3, f.x, f.y - hpx * 0.12, 30 * z);
+        cg.addColorStop(0, '#ffe9a8'); cg.addColorStop(0.6, '#d4af37'); cg.addColorStop(1, '#8a6d1f');
+        ellipse(ctx, f.x, f.y - hpx * 0.12, 27 * z, 27 * z, cg as any);
+        ctx.strokeStyle = '#8a6d1f'; ctx.lineWidth = 2.4 * z;
+        ctx.beginPath(); ctx.arc(f.x, f.y - hpx * 0.12, 21 * z, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#7a5c14'; ctx.font = `900 ${20 * z}px Georgia, serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('♠', f.x, f.y - hpx * 0.12);
+        ctx.strokeStyle = 'rgba(255,215,106,.7)'; ctx.lineWidth = 2 * z;
+        for (const rr of [34, 42]) { ctx.beginPath();
+          ctx.arc(f.x, f.y - hpx * 0.12, rr * z, Math.PI * 1.15, Math.PI * 1.55); ctx.stroke(); }
+      }
+      ctx.fillStyle = o.c2 ?? '#ffd76a'; ctx.font = `800 ${11 * z}px Georgia, serif`; ctx.textAlign = 'center';
+      ctx.fillText((o.label ?? '').toUpperCase(), f.x, f.y + hpx * 0.40);
+      const st = proj(v, o.x + o.w / 2, o.y + o.h + 0.8);
+      ellipse(ctx, st.x, st.y, 13 * z, 6.5 * z, '#33200f');
+      ellipse(ctx, st.x, st.y - 9 * z, 13 * z, 6.5 * z, shade(col, 0.9));
+      ctx.strokeStyle = '#c0c0c8'; ctx.lineWidth = 3 * z;
+      ctx.beginPath(); ctx.moveTo(st.x, st.y - 2 * z); ctx.lineTo(st.x, st.y - 8 * z); ctx.stroke();
+      break;
+    }
     case 'sofa': case 'armchair': {
       shadow(ctx, v, o);
       const col = o.c1 ?? '#5c1220';
-      box(ctx, v, o.x, o.y, o.w, o.h, 0.55, shade(col, 1.12), shade(col, 0.8), shade(col, 0.62));
-      box(ctx, v, o.x, o.y + o.h - 0.42, o.w, 0.42, 1.05, shade(col, 1.05), shade(col, 0.85), shade(col, 0.66));
-      box(ctx, v, o.x, o.y, 0.42, o.h, 0.85, shade(col, 1.0), shade(col, 0.78), shade(col, 0.6));
-      box(ctx, v, o.x + o.w - 0.42, o.y, 0.42, o.h, 0.85, shade(col, 1.0), shade(col, 0.78), shade(col, 0.6));
-      const n = Math.max(1, Math.round(o.w / 1.4));
+      const variant = (o.seed ?? 0) % 3; // 0 classic, 1 wingback, 2 low lounge
+      const backZ = o.kind === 'armchair' ? (variant === 1 ? 1.55 : 1.25) : 1.15;
+      // tapered wooden legs
+      ctx.strokeStyle = '#241407'; ctx.lineWidth = 4 * z; ctx.lineCap = 'round';
+      for (const [lx, ly] of [[o.x + 0.25, o.y + o.h - 0.1], [o.x + o.w - 0.25, o.y + o.h - 0.1],
+                              [o.x + 0.25, o.y + 0.35], [o.x + o.w - 0.25, o.y + 0.35]] as const) {
+        const lp = proj(v, lx, ly, 0.28), fp = proj(v, lx, ly);
+        ctx.beginPath(); ctx.moveTo(lp.x, lp.y); ctx.lineTo(fp.x + (lx < o.x + o.w / 2 ? -2 : 2) * z, fp.y); ctx.stroke();
+        ellipse(ctx, fp.x, fp.y, 4 * z, 2 * z, '#d4af37');
+      }
+      // base frame + front rail with seam
+      box(ctx, v, o.x + 0.08, o.y + 0.12, o.w - 0.16, o.h - 0.2, 0.52,
+        shade(col, 0.92), shade(col, 0.72), shade(col, 0.55));
+      // backrest: curved top rail (bezier silhouette) with tuft buttons
+      const bl = proj(v, o.x + 0.1, o.y + 0.18, 0.5), br = proj(v, o.x + o.w - 0.1, o.y + 0.18, 0.5);
+      const topY = Math.min(bl.y, br.y) - (backZ - 0.5) * TH * z;
+      const bg3 = ctx.createLinearGradient(bl.x, 0, br.x, 0);
+      bg3.addColorStop(0, shade(col, 0.58)); bg3.addColorStop(0.45, shade(col, 1.16)); bg3.addColorStop(1, shade(col, 0.5));
+      ctx.fillStyle = bg3;
+      ctx.beginPath();
+      ctx.moveTo(bl.x, bl.y);
+      ctx.bezierCurveTo(bl.x - 4 * z, topY + 16 * z, bl.x + (br.x - bl.x) * 0.3, topY - (variant === 1 ? 10 : 2) * z,
+        (bl.x + br.x) / 2, topY);
+      ctx.bezierCurveTo(bl.x + (br.x - bl.x) * 0.7, topY - (variant === 1 ? 10 : 2) * z, br.x + 4 * z, topY + 16 * z, br.x, br.y);
+      ctx.quadraticCurveTo((bl.x + br.x) / 2, Math.max(bl.y, br.y) - 8 * z, bl.x, bl.y);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(212,175,55,.6)'; ctx.lineWidth = 1.6 * z; ctx.stroke();
+      // back cushions with seams + buttons
+      const n = Math.max(1, Math.round(o.w / 1.5));
       for (let i = 0; i < n; i++) {
-        const p = proj(v, o.x + (i + 0.5) * (o.w / n), o.y + o.h / 2 - 0.1, 0.58);
-        ellipse(ctx, p.x, p.y, o.w / n * 15 * z, 9 * z, shade(col, 1.28));
-        ctx.strokeStyle = 'rgba(212,175,55,.45)'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.ellipse(p.x, p.y, o.w / n * 15 * z, 9 * z, 0, 0, Math.PI * 2); ctx.stroke();
+        const f = (i + 0.5) / n;
+        const cxp = bl.x + (br.x - bl.x) * f, cyp = topY + (Math.max(bl.y, br.y) - topY) * 0.52;
+        const cw = (br.x - bl.x) / n * 0.42;
+        const cg = ctx.createRadialGradient(cxp - cw * 0.3, cyp - 12 * z, 3, cxp, cyp, cw * 1.5);
+        cg.addColorStop(0, shade(col, 1.34)); cg.addColorStop(1, shade(col, 0.78));
+        ctx.fillStyle = cg;
+        ctx.beginPath(); ctx.roundRect(cxp - cw, cyp - 20 * z, cw * 2, 38 * z, 10 * z); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1.2 * z; ctx.stroke();
+        ctx.fillStyle = 'rgba(0,0,0,.4)';
+        ctx.beginPath(); ctx.arc(cxp, cyp - 2 * z, 2.4 * z, 0, Math.PI * 2); ctx.fill();
+      }
+      // seat cushions: plump iso diamonds with piping, no circles
+      for (let i = 0; i < n; i++) {
+        const cx0 = o.x + 0.42 + i * ((o.w - 0.84) / n), cw0 = (o.w - 0.84) / n;
+        const a = proj(v, cx0 + 0.05, o.y + 0.42, 0.60), b = proj(v, cx0 + cw0 - 0.05, o.y + 0.42, 0.60);
+        const c2 = proj(v, cx0 + cw0 - 0.05, o.y + o.h - 0.14, 0.60), d = proj(v, cx0 + 0.05, o.y + o.h - 0.14, 0.60);
+        const mid = proj(v, cx0 + cw0 / 2, o.y + o.h / 2 + 0.1, 0.66);
+        const sg3 = ctx.createRadialGradient(mid.x - 8 * z, mid.y - 6 * z, 3, mid.x, mid.y, cw0 * 22 * z);
+        sg3.addColorStop(0, shade(col, 1.38)); sg3.addColorStop(1, shade(col, 0.82));
+        ctx.fillStyle = sg3;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.quadraticCurveTo(mid.x, mid.y - 12 * z, b.x, b.y);
+        ctx.quadraticCurveTo(mid.x + cw0 * 10 * z, mid.y + 4 * z, c2.x, c2.y);
+        ctx.quadraticCurveTo(mid.x, mid.y + 13 * z, d.x, d.y);
+        ctx.quadraticCurveTo(mid.x - cw0 * 10 * z, mid.y + 4 * z, a.x, a.y);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(212,175,55,.5)'; ctx.lineWidth = 1.3 * z; ctx.stroke();
+      }
+      // rolled armrests with scroll front
+      for (const sgn of [0, 1]) {
+        const ax0 = sgn ? o.x + o.w - 0.44 : o.x;
+        box(ctx, v, ax0, o.y + 0.1, 0.44, o.h - 0.16, 0.88,
+          shade(col, 1.08), shade(col, 0.8), shade(col, 0.62));
+        const rp = proj(v, ax0 + 0.22, o.y + o.h - 0.12, 0.92);
+        const rg = ctx.createRadialGradient(rp.x - 4 * z, rp.y - 6 * z, 2, rp.x, rp.y, 15 * z);
+        rg.addColorStop(0, shade(col, 1.4)); rg.addColorStop(1, shade(col, 0.7));
+        ellipse(ctx, rp.x, rp.y, 13 * z, 11 * z, rg as any);
+        ctx.strokeStyle = 'rgba(212,175,55,.65)'; ctx.lineWidth = 1.4 * z;
+        ctx.beginPath(); ctx.ellipse(rp.x, rp.y, 8 * z, 6.5 * z, 0, 0, Math.PI * 2); ctx.stroke();
+        ellipse(ctx, rp.x, rp.y, 3 * z, 2.6 * z, shade(col, 0.55));
       }
       break;
     }
@@ -609,22 +761,55 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
     case 'column': {
       shadow(ctx, v, o);
       const base = o.c1 ?? '#d8d0bc';
-      box(ctx, v, o.x - 0.08, o.y - 0.08, o.w + 0.16, o.h + 0.16, 0.3, shade(base, 1.05), shade(base, 0.8), shade(base, 0.65));
-      const p = proj(v, o.x + o.w / 2, o.y + o.h / 2);
-      const wpx = o.w * TW * 0.30 * z, hpx = 2.9 * TH * z;
+      const cx0 = o.x + o.w / 2, cy0 = o.y + o.h / 2;
+      // stepped square plinth (iso boxes) + torus rings
+      box(ctx, v, o.x - 0.22, o.y - 0.22, o.w + 0.44, o.h + 0.44, 0.20, shade(base, 0.95), shade(base, 0.72), shade(base, 0.58));
+      box(ctx, v, o.x - 0.10, o.y - 0.10, o.w + 0.20, o.h + 0.20, 0.42, shade(base, 1.05), shade(base, 0.8), shade(base, 0.65));
+      const p = proj(v, cx0, cy0);
+      const wpx = o.w * TW * 0.30 * z, topZ = 3.05, botZ = 0.42;
+      const topP = proj(v, cx0, cy0, topZ), botP = proj(v, cx0, cy0, botZ);
+      // tapered shaft with cylindrical gradient + marble veins
       const g = ctx.createLinearGradient(p.x - wpx, 0, p.x + wpx, 0);
-      g.addColorStop(0, shade(base, 0.55)); g.addColorStop(0.4, shade(base, 1.12));
-      g.addColorStop(0.75, shade(base, 0.85)); g.addColorStop(1, shade(base, 0.45));
+      g.addColorStop(0, shade(base, 0.42)); g.addColorStop(0.32, shade(base, 1.14));
+      g.addColorStop(0.62, shade(base, 0.92)); g.addColorStop(1, shade(base, 0.38));
       ctx.fillStyle = g;
-      ctx.fillRect(p.x - wpx, p.y - hpx, wpx * 2, hpx - 8 * z);
-      ctx.strokeStyle = 'rgba(90,80,60,.5)'; ctx.lineWidth = 1;
-      for (let i = -2; i <= 2; i++) {
-        ctx.beginPath(); ctx.moveTo(p.x + i * wpx * 0.36, p.y - hpx + 8 * z);
-        ctx.lineTo(p.x + i * wpx * 0.36, p.y - 10 * z); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(p.x - wpx, botP.y);
+      ctx.lineTo(p.x - wpx * 0.84, topP.y);
+      ctx.quadraticCurveTo(p.x, topP.y - 7 * z, p.x + wpx * 0.84, topP.y);
+      ctx.lineTo(p.x + wpx, botP.y);
+      ctx.quadraticCurveTo(p.x, botP.y + 8 * z, p.x - wpx, botP.y);
+      ctx.closePath(); ctx.fill();
+      // fluting following the taper
+      ctx.lineWidth = 1.3 * z;
+      for (let i = -3; i <= 3; i++) {
+        const f = i / 3.6;
+        ctx.strokeStyle = i === 0 ? 'rgba(255,250,235,.5)' : 'rgba(90,80,60,.42)';
+        ctx.beginPath();
+        ctx.moveTo(p.x + f * wpx * 0.94, botP.y - 4 * z);
+        ctx.quadraticCurveTo(p.x + f * wpx * 0.88, (botP.y + topP.y) / 2, p.x + f * wpx * 0.78, topP.y + 5 * z);
+        ctx.stroke();
       }
-      ctx.fillStyle = '#d4af37';
-      ctx.fillRect(p.x - wpx * 1.18, p.y - hpx - 6 * z, wpx * 2.36, 8 * z);
-      ctx.fillRect(p.x - wpx * 1.18, p.y - 16 * z, wpx * 2.36, 7 * z);
+      // base torus + gold neck ring
+      ellipse(ctx, p.x, botP.y - 2 * z, wpx * 1.12, wpx * 0.34, shade(base, 0.8));
+      ellipse(ctx, p.x, botP.y - 8 * z, wpx * 1.02, wpx * 0.30, '#d4af37');
+      ellipse(ctx, p.x, botP.y - 13 * z, wpx * 0.98, wpx * 0.28, shade(base, 1.02));
+      // capital: echinus flare, gold abacus slab (iso box), volutes
+      ellipse(ctx, p.x, topP.y + 4 * z, wpx * 1.02, wpx * 0.30, '#d4af37');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(p.x - wpx * 0.84, topP.y + 2 * z);
+      ctx.bezierCurveTo(p.x - wpx * 1.25, topP.y - 12 * z, p.x - wpx * 1.18, topP.y - 20 * z, p.x - wpx * 1.05, topP.y - 24 * z);
+      ctx.lineTo(p.x + wpx * 1.05, topP.y - 24 * z);
+      ctx.bezierCurveTo(p.x + wpx * 1.18, topP.y - 20 * z, p.x + wpx * 1.25, topP.y - 12 * z, p.x + wpx * 0.84, topP.y + 2 * z);
+      ctx.quadraticCurveTo(p.x, topP.y + 9 * z, p.x - wpx * 0.84, topP.y + 2 * z);
+      ctx.closePath(); ctx.fill();
+      for (const sgn of [-1, 1]) {
+        ctx.strokeStyle = '#c9a44a'; ctx.lineWidth = 2.6 * z;
+        ctx.beginPath(); ctx.arc(p.x + sgn * wpx * 0.92, topP.y - 15 * z, 5.5 * z, 0, Math.PI * 1.6); ctx.stroke();
+      }
+      box(ctx, v, cx0 - o.w * 0.72, cy0 - o.h * 0.72, o.w * 1.44, o.h * 1.44, topZ + 0.62,
+        shade(base, 1.08), shade(base, 0.82), shade(base, 0.66));
       break;
     }
     case 'fountain': {
@@ -696,12 +881,16 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
       break;
     }
     case 'chandelier': {
-      const p = proj(v, o.x + o.w / 2, o.y + o.h / 2, 3.9);
+      const p = proj(v, o.x + o.w / 2, o.y + o.h / 2, 4.55);
       const glow = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, 120 * z);
       glow.addColorStop(0, 'rgba(255,222,150,.34)'); glow.addColorStop(1, 'rgba(255,222,150,0)');
       ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(p.x, p.y, 120 * z, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = 'rgba(212,175,55,.8)'; ctx.lineWidth = 2 * z;
-      ctx.beginPath(); ctx.moveTo(p.x, p.y - 64 * z); ctx.lineTo(p.x, p.y - 8 * z); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p.x, p.y - 110 * z); ctx.lineTo(p.x, p.y - 8 * z); ctx.stroke();
+      ellipse(ctx, p.x, p.y - 112 * z, 15 * z, 5.5 * z, '#8a6d1f');
+      ellipse(ctx, p.x, p.y - 116 * z, 9 * z, 3.6 * z, '#d4af37');
+      for (let i = 0; i < 6; i++) { const bx = p.x + (i - 2.5) * 5 * z;
+        ellipse(ctx, bx, p.y - 104 * z + Math.abs(i - 2.5) * 3 * z, 2 * z, 3 * z, 'rgba(220,240,255,.85)'); }
       for (const [ry, rr, n] of [[0, 42, 12], [-22, 27, 8], [-38, 14, 6]] as const) {
         ctx.strokeStyle = '#d4af37'; ctx.lineWidth = 2.4 * z;
         ctx.beginPath(); ctx.ellipse(p.x, p.y + ry * z, rr * z, rr * 0.36 * z, 0, 0, Math.PI * 2); ctx.stroke();
@@ -775,8 +964,15 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
       shadow(ctx, v, o);
       if (o.kind === 'cafe-table') {
         const p = proj(v, o.x + o.w / 2, o.y + o.h / 2);
+        ctx.strokeStyle = '#241407'; ctx.lineWidth = 3.4 * z; ctx.lineCap = 'round';
+        for (const dx of [-11, 11]) { ctx.beginPath();
+          ctx.moveTo(p.x + dx * 0.7 * z, p.y - 24 * z); ctx.lineTo(p.x + dx * z, p.y); ctx.stroke(); }
         ctx.fillStyle = '#2c2c34'; ctx.fillRect(p.x - 2.4 * z, p.y - 26 * z, 4.8 * z, 26 * z);
         ellipse(ctx, p.x, p.y, 14 * z, 6 * z, '#1c1c22');
+        // menu card + candle on top
+        ctx.fillStyle = '#f6f1e4';
+        ctx.beginPath(); ctx.roundRect(p.x - 3 * z, p.y - 44 * z, 7 * z, 11 * z, 1.5 * z); ctx.fill();
+        ellipse(ctx, p.x + 12 * z, p.y - 36 * z, 3 * z, 4.4 * z, '#ffe2a8');
         ellipse(ctx, p.x, p.y - 28 * z, o.w * 17 * z, o.h * 8.5 * z, '#d8d0bc');
         ellipse(ctx, p.x, p.y - 30 * z, o.w * 17 * z, o.h * 8.5 * z, o.c1 ?? '#e8e4da');
         ellipse(ctx, p.x - 8 * z, p.y - 34 * z, 4 * z, 2.4 * z, '#c04a7a');
@@ -939,7 +1135,10 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.shadowColor = '#ffd76a'; ctx.shadowBlur = 12 * z;
         ctx.fillStyle = '#ffe9a8';
-        ctx.fillText(o.label ?? '', (a.x + b.x) / 2, (a.y + b.y) / 2 - hpx * 0.52);
+        { const tw = Math.abs(b.x - a.x) * 0.92; let fs = parseFloat((ctx.font.match(/(\d+(?:\.\d+)?)px/) ?? [])[1] ?? '14');
+        while (fs > 7 && ctx.measureText(o.label ?? '').width > tw) { fs -= 1;
+          ctx.font = ctx.font.replace(/\d+(?:\.\d+)?px/, fs + 'px'); }
+        ctx.fillText(o.label ?? '', (a.x + b.x) / 2, (a.y + b.y) / 2 - hpx * 0.52); }
         ctx.shadowBlur = 0;
         for (let i = 0; i < 5; i++) {
           const f = 0.14 + i * 0.18;
@@ -951,12 +1150,53 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
     }
     case 'desk': {
       shadow(ctx, v, o);
+      // panelled front with gold inlay + stone counter
       box(ctx, v, o.x, o.y, o.w, o.h, 1.0, '#5a3a1c', '#3a2412', '#2c1a0e');
+      const fa = proj(v, o.x + 0.3, o.y + o.h, 0.78), fb = proj(v, o.x + o.w - 0.3, o.y + o.h, 0.78);
+      ctx.strokeStyle = 'rgba(212,175,55,.55)'; ctx.lineWidth = 1.6 * z;
+      ctx.beginPath(); ctx.moveTo(fa.x, fa.y); ctx.lineTo(fb.x, fb.y);
+      ctx.lineTo(fb.x, fb.y + 26 * z); ctx.lineTo(fa.x, fa.y + 26 * z); ctx.closePath(); ctx.stroke();
       box(ctx, v, o.x - 0.15, o.y - 0.15, o.w + 0.3, o.h + 0.3, 1.12, '#e8e0cc', '#c9bfa4', '#a89a7c');
       const p = proj(v, o.x + o.w / 2, o.y + o.h / 2, 1.14);
-      ellipse(ctx, p.x, p.y - 8 * z, 9 * z, 6 * z, '#d4af37');
-      ctx.fillStyle = '#2c1a0e'; ctx.font = `800 ${11 * z}px Georgia, serif`; ctx.textAlign = 'center';
-      if (o.label && z > 0.5) label(ctx, p.x, p.y - 34 * z, o.label, Math.max(10, 12 * z));
+      // two monitors with glowing screens + keyboards
+      for (const sgn of [-1, 1]) {
+        const mx = p.x + sgn * o.w * 11 * z, my = p.y - 6 * z;
+        ctx.fillStyle = '#14141c';
+        ctx.beginPath(); ctx.roundRect(mx - 17 * z, my - 34 * z, 34 * z, 24 * z, 3 * z); ctx.fill();
+        const scr = ctx.createLinearGradient(mx, my - 34 * z, mx, my - 10 * z);
+        scr.addColorStop(0, '#123a5c'); scr.addColorStop(1, '#0e2a1e');
+        ctx.fillStyle = scr;
+        ctx.beginPath(); ctx.roundRect(mx - 14.5 * z, my - 31.5 * z, 29 * z, 19 * z, 2 * z); ctx.fill();
+        ctx.fillStyle = 'rgba(160,225,255,.85)';
+        for (let i = 0; i < 3; i++) ctx.fillRect(mx - 11 * z, my - (28 - i * 6) * z, (16 - i * 3) * z, 2.2 * z);
+        ctx.fillStyle = '#2c2c34'; ctx.fillRect(mx - 2 * z, my - 10 * z, 4 * z, 7 * z);
+        ellipse(ctx, mx, my - 2 * z, 9 * z, 3.4 * z, '#1c1c22');
+        ctx.fillStyle = '#23232c';
+        ctx.beginPath(); ctx.roundRect(mx - 15 * z, my + 3 * z, 30 * z, 7 * z, 2 * z); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.35)';
+        for (let i = 0; i < 6; i++) ctx.fillRect(mx - 13 * z + i * 4.6 * z, my + 5 * z, 3 * z, 2 * z);
+      }
+      // phone, documents, desk lamp, bell
+      const ph = proj(v, o.x + o.w * 0.78, o.y + o.h * 0.72, 1.14);
+      ctx.fillStyle = '#1c1c22';
+      ctx.beginPath(); ctx.roundRect(ph.x - 9 * z, ph.y - 6 * z, 18 * z, 9 * z, 3 * z); ctx.fill();
+      ctx.strokeStyle = '#3a3a44'; ctx.lineWidth = 3.4 * z; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(ph.x - 9 * z, ph.y - 7 * z); ctx.quadraticCurveTo(ph.x, ph.y - 12 * z, ph.x + 9 * z, ph.y - 7 * z); ctx.stroke();
+      ellipse(ctx, ph.x + 13 * z, ph.y - 2 * z, 4 * z, 3 * z, '#d4af37');
+      const doc = proj(v, o.x + o.w * 0.24, o.y + o.h * 0.74, 1.14);
+      ctx.save(); ctx.translate(doc.x, doc.y); ctx.rotate(-0.18);
+      ctx.fillStyle = '#f6f1e4'; ctx.fillRect(-13 * z, -8 * z, 26 * z, 16 * z);
+      ctx.fillStyle = 'rgba(60,50,30,.6)';
+      for (let i = 0; i < 3; i++) ctx.fillRect(-10 * z, (-5 + i * 4.4) * z, (20 - i * 4) * z, 1.8 * z);
+      ctx.restore();
+      const lampP = proj(v, o.x + o.w * 0.5, o.y + 0.32, 1.14);
+      ctx.strokeStyle = '#8a6d1f'; ctx.lineWidth = 3 * z;
+      ctx.beginPath(); ctx.moveTo(lampP.x, lampP.y); ctx.quadraticCurveTo(lampP.x + 8 * z, lampP.y - 22 * z, lampP.x + 15 * z, lampP.y - 27 * z); ctx.stroke();
+      const lg = ctx.createRadialGradient(lampP.x + 17 * z, lampP.y - 26 * z, 1, lampP.x + 17 * z, lampP.y - 26 * z, 30 * z);
+      lg.addColorStop(0, 'rgba(255,226,168,.75)'); lg.addColorStop(1, 'rgba(255,226,168,0)');
+      ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(lampP.x + 17 * z, lampP.y - 26 * z, 30 * z, 0, Math.PI * 2); ctx.fill();
+      ellipse(ctx, lampP.x + 17 * z, lampP.y - 27 * z, 7 * z, 5 * z, '#ffe2a8');
+      if (o.label && z > 0.5) label(ctx, p.x, p.y - 52 * z, o.label, Math.max(10, 12 * z));
       break;
     }
     case 'cue-rack': {

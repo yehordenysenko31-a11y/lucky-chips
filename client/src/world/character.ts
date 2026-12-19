@@ -218,10 +218,11 @@ class Painter {
     private ax: number, private front: number, private back: number,
     private fr: Frame,
   ) {
-    this.bf = 0.80 + L.body * 0.058;
-    this.shW = (L.f ? 0.113 : 0.138 + L.muscle * 0.007) * S * this.bf;
-    this.waistW = (L.f ? 0.070 : 0.094) * S * this.bf;
-    this.hipW = (L.f ? 0.102 : 0.090) * S * this.bf;
+    // 10.2 body types: body 0 slim .. 7 large; muscle/bust shape shoulders/chest
+    this.bf = 0.90 + L.body * 0.056;
+    this.shW = (L.f ? 0.126 + L.muscle * 0.004 : 0.156 + L.muscle * 0.009) * S * this.bf;
+    this.waistW = (L.f ? 0.080 : 0.106) * S * this.bf;
+    this.hipW = (L.f ? 0.118 + L.bust * 0.002 : 0.102) * S * this.bf;
     this.wf = 1 - 0.40 * ax;
     this.sway = fr.moving ? Math.sin(fr.phase) * S * 0.008 * (1 - ax) : 0;
     this.lean = fr.moving ? S * 0.012 * ax : 0;
@@ -271,8 +272,8 @@ class Painter {
       knee = pt(hipX + side * S * 0.006 + S * 0.006 * this.ax, this.Y(0.285));
     }
     const hip = pt(hipX, hipY);
-    const thighR = S * (L.f ? 0.040 : 0.044) * this.bf;
-    const shinR = S * 0.028 * this.bf;
+    const thighR = S * (L.f ? 0.049 : 0.053) * this.bf;
+    const shinR = S * 0.034 * this.bf;
     const dress = L.garment === 'dress';
     const legFill = dress
       ? clothGrad(ctx, hipX - thighR, hipX + thighR, L.skin)
@@ -293,8 +294,8 @@ class Painter {
   private shoe(ankle: Pt, far: boolean) {
     const { ctx, L } = this;
     const heel = L.f && L.garment === 'dress' && !L.sneaker;
-    const toe = S * (0.028 + 0.052 * this.ax);       // toe reach toward facing
-    const wid = S * (0.034 - 0.010 * this.ax);
+    const toe = S * (0.034 + 0.058 * this.ax);       // toe reach toward facing
+    const wid = S * (0.041 - 0.011 * this.ax);
     const base = far ? shade(L.shoe, 0.8) : L.shoe;
     const g = ctx.createLinearGradient(0, ankle.y - S * 0.05, 0, 0);
     g.addColorStop(0, shade(base, 1.5)); g.addColorStop(0.55, base); g.addColorStop(1, shade(base, 0.5));
@@ -350,8 +351,8 @@ class Painter {
       (shX + wrist.x) / 2 + side * S * 0.022 - swing * 0.25 - S * 0.014 * this.ax,
       (shY + wrist.y) / 2 + S * 0.010);
     const shoulder = pt(shX, shY + S * 0.012);
-    const upperR = S * (0.027 + L.muscle * 0.0045) * this.bf;
-    const foreR = S * 0.0235 * this.bf;
+    const upperR = S * (0.034 + L.muscle * 0.0055) * this.bf;
+    const foreR = S * (0.026 + L.muscle * 0.003) * this.bf;
     const sleeved = L.garment === 'suit' || L.garment === 'hoodie';
     const shortSleeve = L.garment === 'shirt';
     const clothBase = far ? shade(L.cloth, 0.8) : L.cloth;
@@ -402,7 +403,7 @@ class Painter {
 
   private hand(wrist: Pt, side: number) {
     const { ctx, L } = this;
-    const w = S * 0.021, len = S * 0.052;
+    const w = S * 0.026, len = S * 0.056;
     const g = ctx.createLinearGradient(wrist.x - w, 0, wrist.x + w, 0);
     g.addColorStop(0, L.skinSh); g.addColorStop(0.45, L.skinHi); g.addColorStop(1, L.skin);
     ctx.fillStyle = g;
@@ -670,10 +671,10 @@ class Painter {
   private headGeom() {
     const dy = this.fr.sitting ? S * 0.20 : 0;
     const cx = this.sway + this.lean + this.ax * S * 0.010;
-    const eyeY = this.Y(0.922) + dy;
+    const eyeY = this.Y(0.918) + dy;
     const fwF = [1, 1.10, 1.05, 1.07, 1.02, 0.96, 1.12, 0.98, 1.04, 1.0, 1.08, 0.94][this.L.faceShape % 12] ?? 1;
-    const hw = S * 0.0585 * fwF * (1 - 0.17 * this.ax);   // half head width
-    const crownY = this.Y(1.0) + dy, chinY = this.Y(0.852) + dy;
+    const hw = S * 0.067 * fwF * (1 - 0.17 * this.ax);   // half head width
+    const crownY = this.Y(1.0) + dy, chinY = this.Y(0.842) + dy;
     return { cx, eyeY, hw, crownY, chinY, dy };
   }
 

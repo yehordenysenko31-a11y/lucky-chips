@@ -65,6 +65,9 @@ export default function App() {
   const [inWorld, setInWorld] = useState(false);
   const [fromWorld, setFromWorld] = useState(false);
   const [shopCat, setShopCat] = useState<string | undefined>(undefined);
+  const [menuSection, setMenuSection] = useState<string | null>(null);
+  const [worldKey, setWorldKey] = useState(0);
+  const [channels, setChannels] = useState<any[]>([]);
   const [bootAttempt, setBootAttempt] = useState(0);
   const [localFavOrder, setLocalFavOrder] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('lc-fav-order') ?? '[]'); } catch { return []; }
@@ -108,9 +111,10 @@ export default function App() {
           // 10.0: start mode — open the virtual world right away if chosen
           // (server setting wins, localStorage is the instant fallback).
           const startParam0 = (tg as any)?.initDataUnsafe?.start_param as string | undefined;
-          let startMode = meData?.settings?.startMode;
-          if (!startMode) { try { startMode = localStorage.getItem('lc-start-mode') ?? undefined; } catch { /* noop */ } }
-          if (startMode === 'world' && meData?.user?.registered && !startParam0) setInWorld(true);
+          // 10.2 One World: the virtual world IS the home screen. Deep links
+          // to a room/profile still win; a disabled world falls back to menu.
+          const worldOff = (cfg?.disabledGames ?? []).includes('world');
+          if (!worldOff && meData?.user?.registered && !startParam0?.startsWith('room_') && !startParam0?.startsWith('profile_')) setInWorld(true);
         })();
         await Promise.race([boot, new Promise((_, reject) =>
           window.setTimeout(() => reject(new Error('Сервер отвечает дольше обычного. Проверьте соединение и нажмите «Повторить».')), 12000))]);
@@ -245,7 +249,7 @@ export default function App() {
   if (!me.user.registered) {
     return (
       <div>
-        <Registration ctx={ctx} lang={lang} setLang={setLang} onDone={() => refresh()} />
+        <Registration ctx={ctx} lang={lang} setLang={setLang} onDone={async () => { await refresh(); if (!(config?.disabledGames ?? []).includes('world')) setInWorld(true); }} />
         <AnimatePresence>
           {toastMsg && (
             <motion.div className="toast" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
@@ -286,6 +290,19 @@ export default function App() {
     setInWorld(false); setFromWorld(true); fromWorldRef.current = true;
     setShopCat(map[category] ?? 'all'); setTab('shop'); setGame(null);
   };
+  const worldDisabled = (config?.disabledGames ?? []).includes('world');
+  // 10.2: game menu over the world — world stays mounted underneath,
+  // closing returns to the exact same spot.
+  const openMenu = (section: string = 'menu') => {
+    audio.click(); haptic('light');
+    setMenuSection(section === 'profile' ? 'character' : section);
+    if (section === 'server') api.get('/api/world/channels').then(r => setChannels(r.channels ?? [])).catch(() => {});
+  };
+  const closeMenu = () => { setMenuSection(null); refresh().catch(() => {}); };
+  const chooseChannel = (id: number) => {
+    try { localStorage.setItem('lc-world-channel', String(id)); } catch { /* noop */ }
+    setMenuSection(null); setWorldKey(k => k + 1); toast(`Сервер Casino #${id}`);
+  };
   const favOrder = [...localFavOrder.filter(id => favorites.includes(id)),
     ...favorites.filter(id => !localFavOrder.includes(id))];
   const saveFavOrder = (next: string[]) => {
@@ -314,7 +331,7 @@ export default function App() {
   return (
     <div>
       <div className="topbar">
-        <button className="avatar-chip" onClick={() => { setTab('character'); setCharacterView('card'); setProfileSection('card'); setGame(null); }} aria-label="Профиль"
+        <button className="avatar-chip" onClick={() => { if (!worldDisabled && !game) openMenu('character'); else { setTab('character'); setCharacterView('card'); setProfileSection('card'); setGame(null); } }} aria-label="Профиль"
           style={{ border: `2px solid ${items.find(i => i.id === me.equipped.frame)?.visual.c2 ?? 'rgba(212,175,55,.6)'}`, borderRadius: '50%' }}>
           <Character appearance={me.user.appearance} equipped={me.equipped} items={items} size={44} variant="bust" bare />
         </button>
@@ -336,13 +353,13 @@ export default function App() {
           <div className="pill pearl">💎 {fmt(me.wallet.pearls)}</div>
         </div>
         <button className="icon-btn" aria-label="Колесо фортуны"
-          onClick={() => { setTab('activities'); setActivityView('wheel'); setGame(null); }}>🎡</button>
+          onClick={() => { if (!worldDisabled && !game) worldOpenGame('wheel'); else { setTab('activities'); setActivityView('wheel'); setGame(null); } }}>🎡</button>
         <button className="icon-btn" aria-label="Ежедневный бонус"
-          onClick={() => { setTab('activities'); setActivityView('quests'); setGame(null); }}>
+          onClick={() => { if (!worldDisabled && !game) openMenu('rewards'); else { setTab('activities'); setActivityView('quests'); setGame(null); } }}>
           🎁<span className="dot" />
         </button>
         <button className="icon-btn" aria-label="Уведомления" style={{ position: 'relative' }}
-          onClick={() => { setTab('character'); setCharacterView('card'); setProfileSection('notifications'); setGame(null); }}>
+          onClick={() => { if (!worldDisabled && !game) openMenu('notifications'); else { setTab('character'); setCharacterView('card'); setProfileSection('notifications'); setGame(null); } }}>
           🔔{unread > 0 && (
             <span style={{
               position: 'absolute', top: -4, right: -4, minWidth: 18, height: 18, padding: '0 4px',
@@ -351,7 +368,7 @@ export default function App() {
             }}>{unread > 99 ? '99+' : unread}</span>
           )}
         </button>
-        <button className="icon-btn" aria-label="Настройки" onClick={() => { setTab('character'); setCharacterView('character'); setGame(null); }}>⚙️</button>
+        <button className="icon-btn" aria-label="Настройки" onClick={() => { if (!worldDisabled && !game) openMenu('settings'); else { setTab('character'); setCharacterView('character'); setGame(null); } }}>⚙️</button>
       </div>
       {me.banned && (
         <div className="card" style={{ marginTop: 10, borderColor: '#c0392b', textAlign: 'center' }}>
@@ -364,7 +381,7 @@ export default function App() {
         <motion.main key={tab + (game ?? '') + (onlineRoom?.id ?? '') + activityView + friendsView}
           initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
-          {tab === 'games' && !game && (
+          {tab === 'games' && !game && worldDisabled && (
             <div>
               <button onClick={enterWorld} style={{
                 width: '100%', textAlign: 'left', marginTop: 10, padding: '18px 16px', borderRadius: 18,
@@ -442,6 +459,14 @@ export default function App() {
             </div>
           )}
 
+          {tab === 'games' && !game && !worldDisabled && (
+            <div className="card" style={{ marginTop: 16, textAlign: 'center' }}>
+              <div style={{ fontSize: 40 }}>🏛</div>
+              <h2>Grand Casino</h2>
+              <p className="muted">Все игры находятся внутри виртуального мира — подойдите к столу или автомату.</p>
+              <button className="btn btn-gold" onClick={enterWorld}>Вернуться в казино</button>
+            </div>
+          )}
           {tab === 'games' && game === 'poker' && !onlineRoom && (
             <div>
               <div className="cat-row" style={{ marginTop: 10 }}>
@@ -559,17 +584,120 @@ export default function App() {
         <div style={{ position: 'fixed', inset: 0, zIndex: 70, background: '#0a0812' }}>
           <Suspense fallback={<div style={{ textAlign: 'center', marginTop: '40vh', color: '#f5e7c1' }}>
             <div style={{ fontSize: 44 }}>🏛</div>Открываем Grand Casino…</div>}>
-            <CasinoWorld ctx={ctx} me={me}
-              onExit={() => { setInWorld(false); setFromWorld(false); fromWorldRef.current = false; refresh().catch(() => {}); }}
-              onOpenGame={worldOpenGame} onOpenShop={worldOpenShop} />
+            <CasinoWorld key={worldKey} ctx={ctx} me={me}
+              onExit={() => openMenu('menu')}
+              onOpenGame={worldOpenGame} onOpenShop={worldOpenShop}
+              {...({ onOpenMenu: openMenu } as any)} />
           </Suspense>
+        </div>
+      )}
+
+
+      {menuSection && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(6,5,12,.72)', backdropFilter: 'blur(6px)', overflowY: 'auto' }}>
+          <div style={{ maxWidth: 720, margin: '0 auto', padding: '14px 14px 90px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+              {menuSection !== 'menu' && (
+                <button className="icon-btn" aria-label="Назад в меню" onClick={() => setMenuSection('menu')}>‹</button>
+              )}
+              <div style={{ fontSize: 20, fontWeight: 900, flex: 1 }}>
+                {{ menu: 'Меню', character: 'Персонаж', inventory: 'Инвентарь и магазин', achievements: 'Достижения',
+                   quests: 'Задания', friends: 'Друзья', rating: 'Рейтинг', rewards: 'Ежедневные награды',
+                   operations: 'История операций', settings: 'Настройки', server: 'Выбор сервера',
+                   help: 'Помощь', rules: 'Правила игры', notifications: 'Уведомления', tournaments: 'Турниры' }[menuSection] ?? 'Меню'}
+              </div>
+              <button className="icon-btn" aria-label="Закрыть меню" onClick={closeMenu}>✕</button>
+            </div>
+            {menuSection === 'menu' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(150px,1fr))', gap: 10 }}>
+                {([['character', '👤', 'Персонаж'], ['inventory', '🎒', 'Инвентарь'], ['achievements', '🏅', 'Достижения'],
+                   ['quests', '🎯', 'Задания'], ['friends', '👥', 'Друзья'], ['rating', '👑', 'Рейтинг'],
+                   ['rewards', '🎁', 'Награды'], ['operations', '🧾', 'Операции'], ['settings', '⚙️', 'Настройки'],
+                   ['server', '🌐', 'Сервер'], ['help', '🛟', 'Помощь'], ['rules', '📖', 'Правила']] as const).map(([id, icon, name]) => (
+                  <button key={id} className="card" style={{ textAlign: 'left', cursor: 'pointer', padding: 16 }}
+                    onClick={() => openMenu(id)}>
+                    <div style={{ fontSize: 26 }}>{icon}</div>
+                    <div style={{ fontWeight: 900, marginTop: 6 }}>{name}</div>
+                  </button>
+                ))}
+                <button className="card" style={{ textAlign: 'left', cursor: 'pointer', padding: 16, borderColor: 'rgba(212,175,55,.7)' }}
+                  onClick={closeMenu}>
+                  <div style={{ fontSize: 26 }}>🏛</div>
+                  <div style={{ fontWeight: 900, marginTop: 6 }}>Вернуться в казино</div>
+                </button>
+              </div>
+            )}
+            {menuSection === 'character' && (
+              <ProfileHub ctx={ctx} items={items} section="card" setSection={() => {}}
+                onNavigate={(target) => {
+                  if (target === 'friends' || target === 'messages') openMenu('friends');
+                  else if (target === 'tournaments') openMenu('rating');
+                  else if (target === 'support') openMenu('help');
+                  else if (target === 'games') closeMenu();
+                }} />
+            )}
+            {menuSection === 'inventory' && <Shop ctx={ctx} items={items} initialCat={shopCat} />}
+            {(menuSection === 'achievements' || menuSection === 'settings') && <Profile ctx={ctx} items={items} />}
+            {menuSection === 'quests' && <Quests ctx={ctx} />}
+            {menuSection === 'rewards' && (<><Quests ctx={ctx} /><Path ctx={ctx} items={items} /></>)}
+            {menuSection === 'friends' && (
+              <div>
+                <div className="cat-row">
+                  {([['friends', '👥 Друзья'], ['feed', '📰 Лента'], ['chat', '💬 Общий чат']] as const).map(([id, name]) => (
+                    <button key={id} className={`cat-chip ${friendsView === id ? 'active' : ''}`}
+                      onClick={() => setFriendsView(id)}>{name}</button>
+                  ))}
+                </div>
+                {friendsView === 'friends' && (
+                  <FriendsScreen ctx={ctx} items={items}
+                    onInviteRoom={() => { setMenuSection(null); worldOpenGame('poker'); setShowRooms('poker'); }} />
+                )}
+                {friendsView === 'feed' && <FeedScreen ctx={ctx} items={items} />}
+                {friendsView === 'chat' && (me.settings.chatEnabled !== false
+                  ? <ChatPanel ctx={ctx} scope="global" scopeId="main" />
+                  : <div className="card" style={{ marginTop: 12 }}>Чат отключён в настройках персонажа.</div>)}
+              </div>
+            )}
+            {menuSection === 'rating' && (<><LeaderboardsScreen ctx={ctx} items={items} /><TournamentsScreen ctx={ctx} /></>)}
+            {menuSection === 'tournaments' && <TournamentsScreen ctx={ctx} />}
+            {menuSection === 'operations' && (
+              <ProfileHub ctx={ctx} items={items} section="operations" setSection={() => {}} />
+            )}
+            {menuSection === 'notifications' && (
+              <ProfileHub ctx={ctx} items={items} section="notifications" setSection={() => {}}
+                onNavigate={() => openMenu('friends')} />
+            )}
+            {menuSection === 'help' && (
+              <ProfileHub ctx={ctx} items={items} section="support" setSection={() => {}} />
+            )}
+            {menuSection === 'server' && (
+              <div className="card">
+                <p className="muted">Каналы Grand Casino. Друзья могут подключиться на тот же сервер.</p>
+                {(channels.length ? channels : [1, 2, 3, 4].map(id => ({ id, name: `Casino #${id}`, players: 0, capacity: 30 }))).map((c: any) => (
+                  <button key={c.id} className="btn btn-ghost" style={{ width: '100%', marginTop: 8, textAlign: 'left' }}
+                    onClick={() => chooseChannel(c.id)}>
+                    🌐 {c.name ?? `Casino #${c.id}`} · игроков {c.players ?? 0}/{c.capacity ?? 30}
+                  </button>
+                ))}
+              </div>
+            )}
+            {menuSection === 'rules' && (
+              <div className="card">
+                <h3 style={{ marginTop: 0 }}>Lucky Chips — виртуальное казино 18+</h3>
+                <p>Все игры находятся внутри Grand Casino: подойдите к столу или автомату и нажмите E или кнопку взаимодействия. После игры вы вернётесь к тому же столу.</p>
+                <p>Фишки и жемчужины виртуальны: их нельзя купить, вывести или обменять на деньги. Шансы не зависят от баланса, помещения и одежды.</p>
+                <p>Боты всегда помечены BOT. Рейтинг начисляется только за реальные рейтинговые матчи.</p>
+                <p className="muted">Играйте ответственно: в настройках доступны лимиты и напоминание о перерыве каждые 45 минут.</p>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
       {/* 6.0: постоянная плашка на всех экранах, включая игры */}
       <div className="responsible">{t(lang, 'responsible.disclaimer')}</div>
 
-      <nav className="bottomnav" style={{ gridTemplateColumns: 'repeat(5,1fr)' }}>
+      {worldDisabled && (<nav className="bottomnav" style={{ gridTemplateColumns: 'repeat(5,1fr)' }}>
         {([['games', '🎰', t(lang, 'nav.games')], ['shop', '🛍', t(lang, 'nav.shop')],
           ['character', '👤', t(lang, 'nav.character')], ['friends', '👥', t(lang, 'nav.friends')],
           ['activities', '🏆', t(lang, 'nav.activities')]] as const).map(([id, icon, label]) => (
@@ -581,7 +709,7 @@ export default function App() {
             )}
           </button>
         ))}
-      </nav>
+      </nav>)}
 
       {breakReminder && (
         <div className="modal-backdrop">
@@ -593,7 +721,7 @@ export default function App() {
               <button className="btn btn-emerald" onClick={() => setBreakReminder(false)}>
                 {t(lang, 'responsible.continue')}
               </button>
-              <button className="btn btn-ghost" onClick={() => { setBreakReminder(false); setGame(null); setOnlineRoom(null); setTab('games'); }}>
+              <button className="btn btn-ghost" onClick={() => { setBreakReminder(false); setGame(null); setOnlineRoom(null); if (!worldDisabled) setInWorld(true); else setTab('games'); }}>
                 {t(lang, 'responsible.mainMenu')}
               </button>
             </div>

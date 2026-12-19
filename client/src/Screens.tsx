@@ -780,15 +780,9 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         </div>
       </div>
 
-      <div className="section-title">Стартовый режим</div>
+      <div className="section-title">Виртуальный мир</div>
       <div className="card">
-        <div className="muted" style={{ marginBottom: 8 }}>Что открывать при запуске Lucky Chips</div>
-        <div className="cat-row">
-          <button className={`cat-chip ${(s.startMode ?? 'menu') === 'menu' ? 'active' : ''}`}
-            onClick={() => { try { localStorage.setItem('lc-start-mode', 'menu'); } catch { /* noop */ } saveSettings({ startMode: 'menu' }); }}>🎰 Быстрое меню</button>
-          <button className={`cat-chip ${s.startMode === 'world' ? 'active' : ''}`}
-            onClick={() => { try { localStorage.setItem('lc-start-mode', 'world'); } catch { /* noop */ } saveSettings({ startMode: 'world' }); }}>🏛 Виртуальный мир</button>
-        </div>
+        <div className="muted">Grand Casino — главный экран Lucky Chips: приложение открывается в мире, а все игры находятся за столами и автоматами внутри казино.</div>
       </div>
 
       <div className="section-title">Язык / Language</div>

@@ -177,3 +177,61 @@ describe('world: bar, tutorial, vip, achievements', () => {
     expect(route.body.unlocked).toContain('world_cartographer');
   });
 });
+
+describe('world 10.2: NPC history, role intelligence, saved facing', () => {
+  it('30 sequential messages to one NPC are all saved in order; NPCs do not mix', async () => {
+    for (let i = 1; i <= 30; i++) {
+      const r = await call('POST', '/api/world/npc/talk', 'wn1', { npcId: 'sofia_ricci', text: `сообщение номер ${i}` });
+      expect(r.status).toBe(200);
+      expect(r.body.messageId).toBeGreaterThan(0);
+    }
+    await call('POST', '/api/world/npc/talk', 'wn1', { npcId: 'daniel_brooks', text: 'привет бармен' });
+    const hist = await call('GET', '/api/world/npc/history?npcId=sofia_ricci&limit=100', 'wn1');
+    expect(hist.body.total).toBe(60); // 30 user + 30 npc
+    const userTexts = hist.body.messages.filter((m: any) => m.role === 'user').map((m: any) => m.text);
+    expect(userTexts).toEqual(Array.from({ length: 30 }, (_, i) => `сообщение номер ${i + 1}`));
+    const ids = hist.body.messages.map((m: any) => m.id);
+    expect(ids).toEqual([...ids].sort((a: number, b: number) => a - b));
+    expect(hist.body.messages.every((m: any) => m.npcId === 'sofia_ricci')).toBe(true);
+    const other = await call('GET', '/api/world/npc/history?npcId=daniel_brooks', 'wn1');
+    expect(other.body.total).toBe(2);
+    expect(other.body.messages[0].text).toBe('привет бармен');
+    const missing = await call('GET', '/api/world/npc/history?npcId=nobody', 'wn1');
+    expect(missing.status).toBe(404);
+  });
+
+  it('free phrases: routes with game actions, bonus, memory, today net from ledger', async () => {
+    const roulette = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'sofia_ricci', text: 'Покажи, где рулетка' });
+    expect(roulette.body.actions).toContainEqual(expect.objectContaining({ id: 'show_route', room: 'game_hall' }));
+    expect(roulette.body.actions).toContainEqual(expect.objectContaining({ id: 'open_game', game: 'roulette' }));
+    const poker = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'emily_carter', text: 'Проведи меня к покеру' });
+    expect(poker.body.actions).toContainEqual(expect.objectContaining({ id: 'show_route', room: 'poker' }));
+    const shopQ = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'sofia_ricci', text: 'Где находится магазин?' });
+    expect(shopQ.body.actions).toContainEqual(expect.objectContaining({ id: 'show_route', room: 'gallery' }));
+    const bonus = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'sofia_ricci', text: 'Где можно забрать ежедневную награду?' });
+    expect(bonus.body.actions).toContainEqual(expect.objectContaining({ id: 'open_bonus' }));
+    const memory = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'sofia_ricci', text: 'Мы с тобой уже общались?' });
+    expect(memory.body.reply).toMatch(/общались уже \d+ раз/);
+    // Real ledger data for today net.
+    const { applyTx } = await import('../src/db.js');
+    applyTx(db, uid('wn2'), 'chips', -200, 'bet', 'roulette');
+    applyTx(db, uid('wn2'), 'chips', 500, 'payout', 'roulette');
+    const net = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'marco_bellini', text: 'Сколько я сегодня выиграл или проиграл?' });
+    expect(net.body.reply).toContain('+300');
+    const seller = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'isabella_ross', text: 'Подбери что-нибудь, сколько стоит?' });
+    expect(seller.body.reply).toMatch(/фишек|жемчужин/);
+    expect(seller.body.actions).toContainEqual(expect.objectContaining({ id: 'open_shop' }));
+    const guard = await call('POST', '/api/world/npc/talk', 'wn2', { npcId: 'alexander_ray', text: 'Где выход?' });
+    expect(guard.body.actions).toContainEqual(expect.objectContaining({ id: 'show_route', room: 'entrance' }));
+  });
+
+  it('saved position keeps direction and channel; enter returns them', async () => {
+    await call('POST', '/api/world/enter', 'wn3', { channel: 3 });
+    const pos = await call('POST', '/api/world/position', 'wn3', { x: 52, y: 40, room: 'hall', dir: 5, channel: 3 });
+    expect(pos.body.position).toMatchObject({ x: 52, y: 40, room: 'hall', dir: 5, channel: 3 });
+    await call('POST', '/api/world/leave', 'wn3', {});
+    const back = await call('POST', '/api/world/enter', 'wn3', {});
+    expect(back.body.channel).toBe(3);
+    expect(back.body.spawn).toMatchObject({ x: 52, y: 40, room: 'hall', dir: 5, channel: 3 });
+  });
+});

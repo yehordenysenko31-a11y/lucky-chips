@@ -10,7 +10,7 @@ export type RoomId =
 export interface Room {
   id: RoomId; name: string;
   x: number; y: number; w: number; h: number;
-  floor: 'marble' | 'carpet-red' | 'carpet-green' | 'carpet-purple' | 'wood' | 'black-marble';
+  floor: 'marble-light' | 'marble-dark-gold' | 'carpet-emerald' | 'parquet-dark' | 'arcade-dark' | 'parquet' | 'wood-natural' | 'stone-light' | 'black-marble';
   wall: string; accent: string;
 }
 
@@ -21,7 +21,7 @@ export type ObjKind =
   | 'vitrine' | 'mannequin' | 'wheel' | 'screen' | 'painting' | 'desk'
   | 'cue-rack' | 'lamp' | 'rug' | 'rope' | 'trophy' | 'window' | 'neon'
   | 'barber-chair' | 'tattoo-bed' | 'shelf' | 'piano'
-  | 'glass-door' | 'statue' | 'clock' | 'clothes-rack' | 'shoe-shelf'
+  | 'terminal' | 'glass-door' | 'statue' | 'clock' | 'clothes-rack' | 'shoe-shelf'
   | 'watch-case' | 'mirror' | 'fitting-room' | 'signpost' | 'waiter-tray';
 
 export interface WorldObject {
@@ -48,14 +48,14 @@ export const MAP_W = 108;
 export const MAP_H = 76;
 
 export const ROOMS: Room[] = [
-  { id: 'poker',    name: 'Покерный зал',      x: 4,  y: 4,  w: 30, h: 20, floor: 'carpet-red',    wall: '#2a1018', accent: '#c9a44a' },
-  { id: 'slots',    name: 'Зал автоматов',     x: 34, y: 4,  w: 36, h: 20, floor: 'carpet-purple', wall: '#1a0f2a', accent: '#e879f9' },
-  { id: 'billiard', name: 'Бильярдная',        x: 70, y: 4,  w: 34, h: 20, floor: 'wood',          wall: '#20150c', accent: '#1d7a44' },
-  { id: 'gaming',   name: 'Главный игровой зал', x: 4, y: 24, w: 30, h: 24, floor: 'carpet-green', wall: '#0c2016', accent: '#d4af37' },
-  { id: 'hall',     name: 'Центральный холл',  x: 34, y: 24, w: 36, h: 24, floor: 'marble',        wall: '#1e1810', accent: '#d4af37' },
-  { id: 'bar',      name: 'Бар и лаунж',       x: 70, y: 24, w: 34, h: 24, floor: 'wood',          wall: '#141222', accent: '#7dd3fc' },
-  { id: 'gallery',  name: 'Торговая галерея',  x: 4,  y: 48, w: 30, h: 24, floor: 'marble',        wall: '#1a1620', accent: '#f0c75e' },
-  { id: 'entrance', name: 'Главный вход',      x: 34, y: 48, w: 36, h: 24, floor: 'marble',        wall: '#1e1810', accent: '#d4af37' },
+  { id: 'poker',    name: 'Покерный зал',      x: 4,  y: 4,  w: 30, h: 20, floor: 'parquet-dark',    wall: '#2a1018', accent: '#c9a44a' },
+  { id: 'slots',    name: 'Зал автоматов',     x: 34, y: 4,  w: 36, h: 20, floor: 'arcade-dark', wall: '#1a0f2a', accent: '#e879f9' },
+  { id: 'billiard', name: 'Бильярдная',        x: 70, y: 4,  w: 34, h: 20, floor: 'parquet',          wall: '#20150c', accent: '#1d7a44' },
+  { id: 'gaming',   name: 'Главный игровой зал', x: 4, y: 24, w: 30, h: 24, floor: 'carpet-emerald', wall: '#0c2016', accent: '#d4af37' },
+  { id: 'hall',     name: 'Центральный холл',  x: 34, y: 24, w: 36, h: 24, floor: 'marble-dark-gold',        wall: '#1e1810', accent: '#d4af37' },
+  { id: 'bar',      name: 'Бар и лаунж',       x: 70, y: 24, w: 34, h: 24, floor: 'wood-natural',          wall: '#141222', accent: '#7dd3fc' },
+  { id: 'gallery',  name: 'Торговая галерея',  x: 4,  y: 48, w: 30, h: 24, floor: 'stone-light',        wall: '#1a1620', accent: '#f0c75e' },
+  { id: 'entrance', name: 'Главный вход',      x: 34, y: 48, w: 36, h: 24, floor: 'marble-light',        wall: '#1e1810', accent: '#d4af37' },
   { id: 'vip',      name: 'VIP · Black Room',  x: 70, y: 48, w: 34, h: 24, floor: 'black-marble',  wall: '#08080c', accent: '#d4af37' },
 ];
 
@@ -292,6 +292,12 @@ add('statue', 'vip', 100.2, 50.6, 1.3, 1.3, { tall: true, c1: '#14141c' });
 add('signpost', 'slots', 51.6, 21.6, 1, 1, { label: 'Gold Seven · Plinko · Кено' });
 add('signpost', 'billiard', 86.6, 21.6, 1, 1, { label: '8 Ball · 9 Ball' });
 
+
+/* ---------------- 10.2: недостающие игры — терминалы ---------------- */
+// Мины — электронный терминал в зале автоматов, монета — зона быстрых игр.
+add('terminal', 'slots', 42, 20.4, 2.4, 1.8, { label: 'Мины', c1: '#0e7490', c2: '#7dd3fc', seats: 1, action: game('mines', 'Терминал «Мины»') });
+add('terminal', 'slots', 58, 20.4, 2.4, 1.8, { label: 'Орёл и решка', c1: '#b8860b', c2: '#ffd76a', seats: 1, action: game('coin', 'Орёл и решка') });
+add('signpost', 'slots', 49.6, 20.6, 1, 1, { label: 'Быстрые игры · Мины · Монета' });
 
 export const OBJECTS = objs;
 export const SPAWN = { x: 52, y: 67.5 };

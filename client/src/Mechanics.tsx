@@ -4,7 +4,7 @@ import { api, fmt } from './api';
 import { audio } from './audio';
 import { haptic } from './telegram';
 import { SlotSymbol, GoldCoin } from './art';
-import { BetBox, GameShell, type Ctx } from './Games';
+import { BetBox, GameShell, useStoredBet, type Ctx } from './Games';
 
 /** Переработанные механики 3.0/4.0: слот с рычагом и автоспином, непрерывный
  *  плинко, 3D-кость, монета с отскоками и ребром. Интеграция — в App/Games. */
@@ -40,6 +40,26 @@ const SYMBOL_NAMES: Record<string, string> = {
   seven_gold: 'Золотая семёрка', star: 'Звезда', gem_purple: 'Аметист', moon: 'Луна',
   crown: 'Корона', horseshoe: 'Подкова', moon_gem: 'Лунный камень', scatter: 'Scatter',
 };
+
+/**
+ * Символ с сервера может прийти строкой id или объектом
+ * ({id|label|icon|name, ...}) — в историю/на барабаны всегда кладём id и
+ * человеческое имя, иначе в UI всплывает [object Object].
+ */
+const symbolId = (sym: any): string =>
+  typeof sym === 'string' ? sym
+  : String(sym?.id ?? sym?.icon ?? sym?.label ?? sym?.name ?? 'star');
+const symbolName = (sym: any): string => {
+  const id = symbolId(sym);
+  if (SYMBOL_NAMES[id]) return SYMBOL_NAMES[id];
+  if (sym && typeof sym === 'object') return String(sym.label ?? sym.name ?? id);
+  return id;
+};
+
+interface SpinHistoryEntry {
+  id: string; symbols: string[]; winSymbol: string | null; winCount: number;
+  scatters: number; freeSpins: number; bet: number; payout: number; net: number;
+}
 
 function Reel({ symbols, spinning, win, delay }: { symbols: string[]; spinning: boolean; win: boolean; delay: number }) {
   const stripRef = useRef<HTMLDivElement>(null);
@@ -169,13 +189,22 @@ function SlotLever({ disabled, onPull }: { disabled: boolean; onPull: () => void
 export function SlotsGold({ ctx }: { ctx: Ctx }) {
   const machines = (ctx.config.slotMachines ?? []) as any[];
   const machine = machines.find(m => m.id === 'golden') ?? machines[0] ?? { symbols: [], freeSpins: 8, scatter: { pays: [0] }, name: 'Gold Seven' };
-  const [bet, setBet] = useState(50);
+  const [bet, setBet] = useStoredBet('slots', 10); // первая ставка — минимум 10, дальше последняя (lc-bet-slots)
   const [busy, setBusy] = useState(false);
   const [spinning, setSpinning] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [freeInfo, setFreeInfo] = useState('');
   const [showPay, setShowPay] = useState(false);
-  const [reels, setReels] = useState<string[][]>(Array.from({ length: 5 }, () => ['cherry', 'seven_gold', 'bell']));
+  // Стартовая комбинация нейтральная и разнообразная: на центральной линии
+  // все символы разные (нет 3+ одинаковых и нет ряда семёрок = имитации джекпота)
+  const [reels, setReels] = useState<string[][]>([
+    ['cherry', 'bell', 'lemon'],
+    ['bar', 'cherry', 'diamond'],
+    ['moon', 'star', 'bell'],
+    ['crown', 'lemon', 'horseshoe'],
+    ['diamond', 'bar', 'cherry'],
+  ]);
+  const [spinHistory, setSpinHistory] = useState<SpinHistoryEntry[]>([]);
   const [winReels, setWinReels] = useState<boolean[]>([false, false, false, false, false]);
   const [autoChoice, setAutoChoice] = useState(false);
   const [autoLeft, setAutoLeft] = useState(0);
@@ -186,8 +215,9 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
   useEffect(() => () => { autoStop.current = true; }, []); // автоспин не живёт после ухода с экрана
 
   const showSpin = async (spin: any) => {
-    const pool = machine.symbols.map((s: any) => s.id);
-    const cols = spin.reels.map((sym: string) => [
+    const pool = machine.symbols.map((s: any) => symbolId(s));
+    const landed: string[] = (spin.reels ?? []).map(symbolId);
+    const cols = landed.map((sym: string) => [
       pool[Math.floor(Math.random() * pool.length)] ?? 'cherry', sym,
       pool[Math.floor(Math.random() * pool.length)] ?? 'bell',
     ]);
@@ -196,7 +226,8 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
     setSpinning(true);
     await wait(3900);
     setSpinning(false);
-    if (spin.winSymbol) setWinReels(spin.reels.map((s: string) => s === spin.winSymbol));
+    const winId = spin.winSymbol ? symbolId(spin.winSymbol) : null;
+    if (winId) setWinReels(landed.map((x: string) => x === winId));
     await wait(350);
   };
 
@@ -221,6 +252,18 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
       }
       if (r.net > 0) { audio.win(r.net >= r.bet * 5); haptic('success'); }
       else if (r.net < 0) { audio.lose(); haptic('error'); }
+      const spin = r.result?.spin ?? {};
+      setSpinHistory(h => [{
+        id: String(r.roundId ?? Date.now()),
+        symbols: (spin.reels ?? []).map(symbolId),
+        winSymbol: spin.winSymbol ? symbolId(spin.winSymbol) : null,
+        winCount: Number(spin.winCount) || 0,
+        scatters: Number(spin.scatters) || 0,
+        freeSpins: r.result?.freeSpins?.length ?? 0,
+        bet: Number(r.bet ?? bet) || bet,
+        payout: Number(r.payout ?? bet + (r.net ?? 0)) || 0,
+        net: Number(r.net) || 0,
+      }, ...h].slice(0, 10));
       setResult(r);
       await ctx.refresh();
       return true;
@@ -323,6 +366,32 @@ export function SlotsGold({ ctx }: { ctx: Ctx }) {
       {auto && <div className="muted" style={{ textAlign: 'center', marginTop: 8 }}>
         Автоспин: осталось {autoLeft} · ставка {fmt(bet)} · остановится при недостатке фишек
       </div>}
+      {spinHistory.length > 0 && (
+        <div className="card" style={{ marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>История спинов</h3>
+          {spinHistory.map(h => (
+            <div key={h.id} className="lb-row" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }} title={h.symbols.map(symbolName).join(' · ')}>
+                {h.symbols.map((sym, i) => (
+                  <span key={i} style={{ display: 'flex', opacity: h.winSymbol && sym === h.winSymbol ? 1 : 0.55 }}>
+                    <SlotSymbol symbol={SYMBOL_ART[sym] ?? 'star'} size={26} />
+                  </span>
+                ))}
+              </span>
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                {h.symbols.map(symbolName).join(' · ')}
+                {h.winSymbol && h.winCount >= 3 ? ` · линия: ${symbolName(h.winSymbol)} ×${h.winCount}` : ''}
+                {h.scatters >= 3 ? ` · Scatter ×${h.scatters}` : ''}
+                {h.freeSpins ? ` · фриспинов: ${h.freeSpins}` : ''}
+                {` · ставка ${fmt(h.bet)} · выплата ${fmt(h.payout)}`}
+              </span>
+              <span style={{ fontWeight: 800, color: h.net > 0 ? 'var(--emerald)' : h.net < 0 ? '#ff8a8e' : undefined }}>
+                {h.net > 0 ? '+' : ''}{fmt(h.net)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </GameShell>
   );
 }
@@ -345,7 +414,7 @@ const binomProb = (rows: number, k: number) => {
 };
 
 export function PlinkoMulti({ ctx }: { ctx: Ctx }) {
-  const [bet, setBet] = useState(50);
+  const [bet, setBet] = useStoredBet('plinko', 10);
   const [risk, setRisk] = useState<'low' | 'med' | 'high'>('med');
   const [rows, setRows] = useState(12);
   const [count, setCount] = useState(1);
@@ -609,7 +678,7 @@ function DiceFace({ value, transform }: { value: number; transform: string }) {
 }
 
 export function Dice3D({ ctx }: { ctx: Ctx }) {
-  const [bet, setBet] = useState(100);
+  const [bet, setBet] = useStoredBet('dice', 10);
   const [betType, setBetType] = useState<DiceBetType>('exact');
   const [exact, setExact] = useState(6);
   const [parity, setParity] = useState<'even' | 'odd'>('even');
@@ -776,7 +845,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
 // ============================ МОНЕТА: ПОДБРОС, ОТСКОКИ, РЕБРО ============================
 
 export function CoinFlip({ ctx }: { ctx: Ctx }) {
-  const [bet, setBet] = useState(100);
+  const [bet, setBet] = useStoredBet('coin', 10);
   const [side, setSide] = useState<'heads' | 'tails'>('heads');
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'air' | 'edge' | 'done'>('idle');

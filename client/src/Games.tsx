@@ -11,6 +11,37 @@ export interface Ctx { me: any; config: any; refresh: () => Promise<void>; toast
 const clampBet = (n: number) => Math.max(10, Math.min(25000, Math.floor(n) || 10));
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+/**
+ * Ставка игры с памятью: первая ставка — минимальная (10), дальше
+ * восстанавливается последняя выбранная игроком (localStorage lc-bet-<game>).
+ * Сама по себе ставка никогда не повышается (в т.ч. после проигрыша) —
+ * меняется только действиями игрока в BetBox/FreeChipPicker.
+ */
+export function useStoredBet(game: string, min = 10, max = 25000): [number, (n: number) => void] {
+  const key = `lc-bet-${game}`;
+  const [bet, setBetState] = useState<number>(() => {
+    try {
+      const prefs = JSON.parse(localStorage.getItem('lc-bet-prefs') ?? '{}');
+      if (prefs.alwaysMin) return min;
+      if (prefs.rememberLast !== false) {
+        const saved = Math.floor(Number(localStorage.getItem(key)));
+        if (Number.isFinite(saved) && saved >= min) return Math.min(max, saved);
+      }
+      const dflt = Math.floor(Number(prefs.defaultBet));
+      if (Number.isFinite(dflt) && dflt >= min) return Math.min(max, dflt);
+    } catch { /* storage недоступен — стартуем с минимума */ }
+    return min;
+  });
+  const setBet = (n: number) => {
+    setBetState(n);
+    // промежуточные значения ручного ввода (0/пусто) не запоминаем
+    if (Number.isFinite(n) && n >= min) {
+      try { localStorage.setItem(key, String(Math.min(max, Math.floor(n)))); } catch { /* noop */ }
+    }
+  };
+  return [bet, setBet];
+}
+
 export function BetBox({ bet, setBet, disabled, maxBet = 5000 }: { bet: number; setBet: (n: number) => void; disabled?: boolean; maxBet?: number }) {
   const lastRef = useRef(bet);
   return (
@@ -185,7 +216,7 @@ export function TableScene({ ctx, mood }: { ctx: Ctx; mood?: 'neutral' | 'happy'
 
 // ---------------- Blackjack ----------------
 export function Blackjack({ ctx }: { ctx: Ctx }) {
-  const [bet, setBet] = useState(100);
+  const [bet, setBet] = useStoredBet('blackjack', 10);
   const [state, setState] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const active = state && !state.finished;
@@ -300,10 +331,34 @@ function insideNumbers(mode: string, n: number): number[] | null {
   }
 }
 
+type RouletteSpeed = 'classic' | 'fast' | 'turbo';
+const ROULETTE_SPEEDS: { id: RouletteSpeed; name: string; ms: number; wheelTurns: number; ballTurns: number }[] = [
+  { id: 'classic', name: 'Классическая · ~6 с', ms: 6000, wheelTurns: 3, ballTurns: 5 },
+  { id: 'fast', name: 'Быстрая · ~3 с', ms: 3000, wheelTurns: 2, ballTurns: 3.5 },
+  { id: 'turbo', name: 'Ускоренная · ~1.5 с', ms: 1500, wheelTurns: 1.2, ballTurns: 2 },
+];
+
 export function Roulette({ ctx }: { ctx: Ctx }) {
-  const [chip, setChip] = useState(50);
+  // фишка: первая — 10, дальше последняя выбранная (lc-bet-roulette), без лимита стола
+  const [chip, setChip] = useStoredBet('roulette', 10, Number.MAX_SAFE_INTEGER);
   const [bets, setBets] = useState<RB[]>([]);
-  const [prevBets, setPrevBets] = useState<RB[]>([]);
+  const [prevBets, setPrevBets] = useState<RB[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('lc-roulette-prev-bets') ?? '[]');
+      return Array.isArray(raw) ? raw.filter(b => b && typeof b.type === 'string' && Number(b.amount) > 0) : [];
+    } catch { return []; }
+  });
+  const [speed, setSpeed] = useState<RouletteSpeed>(() => {
+    try {
+      const v = localStorage.getItem('lc-roulette-speed');
+      if (v === 'fast' || v === 'turbo' || v === 'classic') return v;
+    } catch { /* noop */ }
+    return 'classic';
+  });
+  const chooseSpeed = (v: RouletteSpeed) => {
+    setSpeed(v);
+    try { localStorage.setItem('lc-roulette-speed', v); } catch { /* noop */ }
+  };
   const [mode, setMode] = useState<string>('straight');
   const [view, setView] = useState<'wheel' | 'table'>('table');
   const [busy, setBusy] = useState(false);
@@ -347,20 +402,26 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
     spinGuard.current = true;
     setBusy(true); setResult(null); setView('wheel');
     try {
+      // результат известен от сервера ДО анимации: скорость меняет только
+      // длительность/обороты, финальная ячейка шарика та же при любой скорости
       const r = await api.post('/api/games/roulette', { bets });
       const spinNum = r.result.spin as number;
       setPrevBets(bets);
+      try { localStorage.setItem('lc-roulette-prev-bets', JSON.stringify(bets)); } catch { /* noop */ }
+      const pace = ROULETTE_SPEEDS.find(x => x.id === speed) ?? ROULETTE_SPEEDS[0];
       const step = 360 / 37;
       const idx = ROULETTE_ORDER.indexOf(spinNum);
       const wheelFrom = rotation % 360;
-      const wheelTo = wheelFrom + 360 * 3 + Math.random() * 180;
+      const wheelTo = wheelFrom + 360 * pace.wheelTurns + Math.random() * 180;
       const ballFrom = ballAngle ?? Math.random() * 360;
       let ballTo = wheelTo + idx * step;
-      while (ballTo > ballFrom - 360 * 5) ballTo -= 360;
-      const duration = 8000;
+      while (ballTo > ballFrom - 360 * pace.ballTurns) ballTo -= 360;
+      const duration = pace.ms;
       const t0 = performance.now();
       setSpinning(true);
-      audio.rouletteSpin();
+      // не rouletteSpin(): там фиксированные ~2.6 с звука. Гул колеса —
+      // на всю длительность анимации, тики шарика — в кадрах ниже по t.
+      (audio as any).rouletteWheelStart?.();
       let lastTick = 0;
       const frame = (now: number) => {
         const t = Math.min(1, (now - t0) / duration);
@@ -369,10 +430,11 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
         const drop = Math.max(0, (t - 0.7) / 0.3);
         const bounce = drop > 0 && drop < 1 ? Math.abs(Math.sin(drop * Math.PI * 3)) * 0.035 * (1 - drop) : 0;
         setBallRadius(0.8 - 0.17 * Math.min(1, drop * 1.4) + bounce);
-        if (now - lastTick > 90 + t * 260) { lastTick = now; audio.rouletteTick(); }
+        if (now - lastTick > (90 + t * 260) * (duration / 8000)) { lastTick = now; audio.rouletteTick(); }
         if (t < 1) rafRef.current = requestAnimationFrame(frame);
         else {
           setSpinning(false);
+          (audio as any).rouletteWheelStop?.();
           audio.ballStop(); haptic(r.net > 0 ? 'success' : 'error');
           if (r.net > 0) audio.win(r.net >= r.bet * 5); else if (r.net < 0) audio.lose();
           setResult(r);
@@ -408,6 +470,13 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
       <div className="cat-row">
         <button className={`cat-chip ${view === 'wheel' ? 'active' : ''}`} onClick={() => setView('wheel')}>Колесо</button>
         <button className={`cat-chip ${view === 'table' ? 'active' : ''}`} onClick={() => setView('table')}>Стол</button>
+      </div>
+      <div className="cat-row" role="group" aria-label="Скорость рулетки">
+        <span className="muted" style={{ alignSelf: 'center' }}>Скорость:</span>
+        {ROULETTE_SPEEDS.map(sp => (
+          <button key={sp.id} className={`cat-chip ${speed === sp.id ? 'active' : ''}`} disabled={busy || spinning}
+            onClick={() => { audio.click(); chooseSpeed(sp.id); }}>{sp.name}</button>
+        ))}
       </div>
       {history.length > 0 && (
         <div className="history-dots" style={{ justifyContent: 'flex-start' }}>
@@ -495,7 +564,10 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
       <div className="quick-row">
         <button className="quick-btn" disabled={busy || !bets.length} onClick={() => setBets(b => b.slice(0, -1))}>Отменить</button>
         <button className="quick-btn" disabled={busy || !bets.length} onClick={() => setBets([])}>Очистить</button>
-        <button className="quick-btn" disabled={busy || !prevBets.length} onClick={() => setBets(prevBets)}>Повтор</button>
+        <button className="quick-btn" disabled={busy || spinning || !prevBets.length}
+          onClick={() => { audio.chip(); haptic('light'); setResult(null); setBets(prevBets.map(b => ({ ...b }))); setView('table'); }}>
+          Повтор ставки{prevBets.length ? ` · ${fmt(prevBets.reduce((a, b) => a + b.amount, 0))}` : ''}
+        </button>
         <button className="quick-btn" disabled={busy || !bets.length} onClick={() => setBets(b => b.map(x => ({ ...x, amount: x.amount * 2 })))}>×2 всё</button>
       </div>
       <Banner data={result} />
@@ -508,7 +580,7 @@ export function Roulette({ ctx }: { ctx: Ctx }) {
 
 // ---------------- Mines ----------------
 export function Mines({ ctx }: { ctx: Ctx }) {
-  const [bet, setBet] = useState(100);
+  const [bet, setBet] = useStoredBet('mines', 10);
   const [mines, setMines] = useState(3);
   const [state, setState] = useState<any>(null);
   const [busy, setBusy] = useState(false);

@@ -61,9 +61,16 @@ function normState(r: any) {
   return {
     raw: g,
     gameId: g.gameId ?? g.id ?? r?.gameId ?? r?.id,
-    code: g.code ?? g.roomCode ?? null,
-    status: g.status ?? (g.finished ? 'finished' : 'playing'),
-    finished: !!(g.finished ?? g.status === 'finished'),
+    code: g.code ?? g.roomCode ?? r?.code ?? null,
+    // API view: status/result/net live at the root, game state in r.state.
+    // Reading them from g (= r.state) lost 'finished' and trapped the
+    // player on an empty hand with a dead surrender button.
+    status: r?.status ?? g.status ?? (g.phase === 'finished' ? 'finished' : 'playing'),
+    finished: !!(r?.finished ?? (r?.status === 'finished' || g.phase === 'finished' || g.finished)),
+    phase: g.phase ?? null,
+    actor: g.actor ?? null,
+    result: r?.result ?? null,
+    draw: !!(g.draw ?? r?.result?.draw),
     players, myIndex,
     hand: normCards(g.yourHand ?? g.hand ?? g.myHand ?? g.cards),
     pairs,
@@ -77,10 +84,10 @@ function normState(r: any) {
     legalActions: ((g.legalActions ?? g.actions ?? []) as any[]).map((a: any) => typeof a === 'string' ? a : a.type) as string[],
     legalCards: normCards(g.legalCards ?? g.playableCards ?? ((g.legalActions ?? []) as any[]).map((a: any) => a?.card).filter(Boolean)),
     winner: g.winner ?? null,
-    loser: g.loser ?? g.durak ?? null,
-    net: g.net ?? r?.net ?? null,
-    bet: g.bet ?? null,
-    mode: g.mode ?? null,
+    loser: g.loser ?? r?.result?.loserSeat ?? g.durak ?? null,
+    net: r?.net ?? g.net ?? null,
+    bet: r?.bet ?? g.bet ?? null,
+    mode: r?.config?.mode ?? g.mode ?? null,
     message: g.message ?? null,
     ratingDelta: g.ratingDelta ?? r?.ratingDelta ?? null,
   };
@@ -102,7 +109,10 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
   const [mode, setMode] = useState<'podkidnoy' | 'perevodnoy'>('podkidnoy');
   const [bots, setBots] = useState(1);
   const [difficulty, setDifficulty] = useState('normal');
-  const [bet, setBet] = useState(100);
+  const [bet, setBetState] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('lc-bet-durak')); return [0,50,100,250,500].includes(v) ? v : 0; } catch { return 0; }
+  });
+  const setBet = (v: number) => { setBetState(v); try { localStorage.setItem('lc-bet-durak', String(v)); } catch { /* noop */ } };
   const [isPrivate, setPrivate] = useState(false);
   const [ranked, setRanked] = useState(false);
   const [training, setTraining] = useState(false);
@@ -126,7 +136,11 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
 
   const applyState = useCallback((r: any) => {
     const s = normState(r);
-    if (s.gameId) gameIdRef.current = s.gameId;
+    if (s.gameId) {
+      gameIdRef.current = s.gameId;
+      if (s.finished) localStorage.removeItem('lc-durak-game');
+      else localStorage.setItem('lc-durak-game', String(s.gameId));
+    }
     setState(s);
     if (s.gameId) setScreen('table');
     return s;
@@ -140,17 +154,26 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
     finally { setBusy(false); }
   }, [busy, applyState, ctx]);
 
-  // Poll while waiting / opponent turn / online game in progress.
+  // Always poll while at the table (also on our turn): recovers after a
+  // reconnect / reload and never leaves a stale empty-hand screen.
   useEffect(() => {
     if (screen !== 'table' || !gameIdRef.current || state?.finished) return;
-    const myTurn = state && (state.turn === state.myIndex || state.attacker === state.myIndex || state.defender === state.myIndex);
-    if (myTurn && state?.status === 'playing') return;
     const t = window.setInterval(() => {
       api.get(`/api/durak/state?gameId=${encodeURIComponent(gameIdRef.current)}`)
         .then(r => applyState(r)).catch(() => {});
     }, 1500);
     return () => window.clearInterval(t);
-  }, [screen, state?.finished, state?.turn, state?.status, state?.myIndex, applyState]);
+  }, [screen, state?.finished, applyState]);
+
+  // Restore an unfinished game after reload / reconnect.
+  useEffect(() => {
+    const saved = localStorage.getItem('lc-durak-game');
+    if (!saved) return;
+    api.get(`/api/durak/state?gameId=${encodeURIComponent(saved)}`)
+      .then(r => { if (r?.status === 'playing' || r?.status === 'waiting') applyState(r); else localStorage.removeItem('lc-durak-game'); })
+      .catch(() => localStorage.removeItem('lc-durak-game'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Ranked queue polling.
   useEffect(() => {
@@ -201,19 +224,19 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
   }, [state?.hand, sort]);
 
   const legalKeys = useMemo(() => new Set((state?.legalCards ?? []).map((c: CardT) => c.key)), [state?.legalCards]);
-  const legal = (a: string) => !state?.legalActions?.length || state.legalActions.includes(a);
+  const legal = (a: string) => !!state?.legalActions?.includes(a);
   const iAmDefender = state && state.defender === state.myIndex;
   const iAmAttacker = state && state.attacker === state.myIndex;
   const undefended = (state?.pairs ?? []).findIndex((p: any) => !p.defense);
 
   const playCard = (card: CardT) => {
     if (!state || busy || state.finished) return;
-    if (iAmDefender && undefended >= 0) act('defend', card, undefended);
-    else if (mode === 'perevodnoy' || state.mode === 'perevodnoy') {
-      // Defender with same-rank card may transfer; server validates.
-      if (iAmDefender && state.pairs.length && state.pairs.every((p: any) => !p.defense)) act('transfer', card);
-      else act(iAmAttacker || state.pairs.length ? 'attack' : 'attack', card);
-    } else act('attack', card);
+    const legalForCard = (state.raw?.legalActions ?? []).filter((a: any) =>
+      a?.card && normCard(a.card)?.key === card.key).map((a: any) => a.type);
+    if (legalForCard.includes('defend')) act('defend', card, undefended >= 0 ? undefended : undefined);
+    else if (legalForCard.includes('transfer')) act('transfer', card);
+    else if (legalForCard.includes('throw') || state.phase === 'throw' || state.phase === 'take-throw') act('throw', card);
+    else act('attack', card);
   };
 
   const onCardTap = (card: CardT) => {
@@ -387,22 +410,23 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 }}>
             {(state.status === 'waiting' || state.status === 'open') &&
               <button className="btn btn-gold" disabled={busy} onClick={start}>Начать партию</button>}
-            {legal('bito') && state.pairs.length > 0 && state.pairs.every((p: any) => p.defense) && !iAmDefender &&
-              <button className="btn btn-emerald" disabled={busy} onClick={() => act('bito')}>Бито</button>}
             {legal('take') && iAmDefender && undefended >= 0 &&
               <button className="btn btn-red" disabled={busy} onClick={() => act('take')}>Забрать</button>}
-            {legal('pass') && !iAmDefender && state.pairs.length > 0 &&
-              <button className="btn btn-ghost" disabled={busy} onClick={() => act('pass')}>Пас</button>}
+            {legal('pass') && state.pairs.length > 0 &&
+              <button className="btn btn-emerald" disabled={busy} onClick={() => act('pass')}>
+                {state.phase === 'throw' ? 'Бито' : 'Пас'}
+              </button>}
             <button className="btn btn-ghost" disabled={busy} onClick={() => { if (window.confirm('Сдаться в этой партии?')) act('surrender'); }}>Сдаться</button>
-            <button className="btn btn-ghost" disabled={busy} onClick={() => { act('leave'); setScreen('setup'); setState(null); }}>Покинуть стол</button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => { act('leave'); localStorage.removeItem('lc-durak-game'); setScreen('setup'); setState(null); }}>Покинуть стол</button>
           </div>
         )}
 
         {state.finished && (
           <div style={{ textAlign: 'center', marginTop: 10 }}>
             <div style={{ fontSize: 19, fontWeight: 900, color: '#ffd76a' }}>
-              {state.loser !== null && state.loser === state.myIndex ? 'Вы остались в дураках' :
-                state.winner !== null && state.winner === state.myIndex ? 'Победа!' : 'Партия завершена'}
+              {state.draw ? 'Ничья' :
+                state.loser !== null && state.loser === state.myIndex ? 'Вы остались в дураках' :
+                state.loser !== null ? 'Победа!' : 'Партия завершена'}
             </div>
             {state.net !== null && <div style={{ fontWeight: 800, color: state.net >= 0 ? '#3ef0b2' : '#ff8a8e' }}>{state.net >= 0 ? '+' : ''}{fmt(state.net)} фишек</div>}
             {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}

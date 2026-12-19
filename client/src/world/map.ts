@@ -26,6 +26,8 @@ export type ObjKind =
 
 export interface WorldObject {
   id: string; kind: ObjKind; room: RoomId;
+  /** stable unique ids: visual, label, card and launch all read this record */
+  objectId: string; gameId?: string; tableId?: string; interactionType?: string;
   x: number; y: number; w: number; h: number; // footprint in tiles
   label?: string;
   /** interaction payload */
@@ -82,9 +84,20 @@ export const DOORS: { x: number; y: number; len: number; horiz: boolean }[] = [
 
 const objs: WorldObject[] = [];
 let seq = 0;
+const tableSeq: Record<string, number> = {};
 function add(kind: ObjKind, room: RoomId, x: number, y: number, w: number, h: number,
   extra: Partial<WorldObject> = {}): WorldObject {
-  const o: WorldObject = { id: `${kind}-${++seq}`, kind, room, x, y, w, h, solid: true, seed: seq * 7919 % 997, ...extra };
+  const id = `${kind}-${++seq}`;
+  const o: WorldObject = { id, objectId: id, kind, room, x, y, w, h, solid: true, seed: seq * 7919 % 997, ...extra };
+  // ids are derived from the SAME record that carries label + action, so the
+  // visual model, caption, interaction card and launched game cannot diverge
+  o.objectId = o.id;
+  o.interactionType = o.action?.type;
+  if (o.action?.type === 'game') {
+    o.gameId = o.action.target;
+    tableSeq[o.gameId] = (tableSeq[o.gameId] ?? 0) + 1;
+    o.tableId = `${o.gameId}-table-${tableSeq[o.gameId]}`;
+  }
   objs.push(o); return o;
 }
 const game = (target: string, hint: string) => ({ type: 'game' as const, target, hint });
@@ -178,7 +191,7 @@ const slotGames = [
 ];
 for (let row = 0; row < 3; row++)
   for (let i = 0; i < 8; i++) {
-    const g = slotGames[(row * 8 + i) % 4];
+    const g = slotGames[Math.floor(i / 2) % 4];
     add('slot', 'slots', 37 + i * 3.9, 7 + row * 5.6, 2.2, 1.8,
       { label: g.n, c1: g.c, c2: '#ffd76a', action: game(g.t, `Автомат ${g.n}`) });
   }
@@ -467,3 +480,20 @@ export const DRINKS = [
   { id: 'royal', name: 'Royal Cocktail', price: 250, c: '#c04a7a' },
   { id: 'golden', name: 'Golden Special', price: 500, c: '#ffd76a' },
 ];
+
+/** Audit: every interactive game object has unique ids matching its action. */
+export function auditWorldObjects(): string[] {
+  const problems: string[] = [];
+  const seenObj = new Set<string>(), seenTable = new Set<string>();
+  for (const o of OBJECTS) {
+    if (!o.objectId || seenObj.has(o.objectId)) problems.push(`duplicate objectId ${o.objectId}`);
+    seenObj.add(o.objectId);
+    if (o.action?.type === 'game') {
+      if (o.gameId !== o.action.target) problems.push(`${o.objectId}: gameId ${o.gameId} != action ${o.action.target}`);
+      if (!o.tableId || seenTable.has(o.tableId)) problems.push(`duplicate tableId ${o.tableId}`);
+      if (o.tableId) seenTable.add(o.tableId);
+      if (!o.label) problems.push(`${o.objectId}: game object without label`);
+    }
+  }
+  return problems;
+}

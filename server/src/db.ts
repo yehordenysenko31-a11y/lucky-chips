@@ -808,7 +808,7 @@ function checkAchievements(db: DB, userId: number): string[] {
       if (info.changes > 0) {
         if (a.pearls > 0) applyTx(db, userId, 'pearls', a.pearls, 'achievement', a.id);
         if (a.chips) applyTx(db, userId, 'chips', a.chips, 'achievement', a.id);
-        notify(db, userId, 'achievement', `Достижение: ${a.name}`, a.desc, { achievementId: a.id, pearls: a.pearls, link: 'achievements' });
+        notify(db, userId, 'achievement', `+${a.chips ?? 0} фишек · Достижение: ${a.name}`, a.desc, { achievementId: a.id, chips: a.chips ?? 0, pearls: a.pearls, link: 'achievements' });
         unlocked.push(a.id);
       }
     }

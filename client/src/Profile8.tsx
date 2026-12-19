@@ -4,6 +4,7 @@ import { haptic, tg } from './telegram';
 import Character, { type Item } from './Character';
 import { flagOf } from './Social';
 import type { Ctx } from './Games';
+import { formatRewardLabel } from './Screens';
 
 /**
  * 8.0: профиль-визитка, статистика, история, операции, уведомления,
@@ -84,6 +85,16 @@ async function copyText(ctx: Ctx, text: string) {
   catch { ctx.toast(text); }
 }
 
+
+const SLOT_SYMBOL_NAMES: Record<string,string> = { cherry:'Вишня', wild:'Wild', bell:'Колокол', bar:'BAR', diamond:'Бриллиант', seven_gold:'Золотая семёрка', scatter:'Scatter', star:'Звезда', gem_purple:'Аметист', moon:'Луна', crown:'Корона', horseshoe:'Подкова', lemon:'Лимон' };
+const spinLabel = (spin:any): string => {
+  if (spin == null) return '';
+  if (typeof spin !== 'object') return String(spin);
+  const reels = Array.isArray(spin.reels) ? spin.reels.map((x:any)=>SLOT_SYMBOL_NAMES[typeof x==='string'?x:x?.id] ?? String(typeof x==='string'?x:x?.id ?? 'символ')).join(' · ') : '';
+  const win = spin.winSymbol ? ` · линия: ${SLOT_SYMBOL_NAMES[typeof spin.winSymbol==='string'?spin.winSymbol:spin.winSymbol.id] ?? spin.winSymbol}${spin.winCount?` ×${spin.winCount}`:''}` : '';
+  return reels ? `${reels}${win}` : 'комбинация барабанов';
+};
+
 /* ---------------- Коллекции ---------------- */
 
 export function CollectionsBlock({ ctx, items }: { ctx: Ctx; items: Item[] }) {
@@ -131,8 +142,8 @@ export function CollectionsBlock({ ctx, items }: { ctx: Ctx; items: Item[] }) {
             </div>
             <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
               {done
-                ? `Коллекция собрана${c.bonus ? ` · бонус: ${typeof c.bonus === 'string' ? c.bonus : c.bonus.name ?? 'косметический'}` : ''}`
-                : (c.bonus ? `Бонус за полную коллекцию: ${typeof c.bonus === 'string' ? c.bonus : c.bonus.name ?? 'косметический'}` : 'Соберите все предметы коллекции — получите косметический бонус')}
+                ? `Коллекция собрана${c.bonus ? ` · бонус: ${formatRewardLabel(c.bonus, items)}` : ''}`
+                : (c.bonus ? `Бонус за полную коллекцию: ${formatRewardLabel(c.bonus, items)}` : 'Соберите все предметы коллекции — получите косметический бонус')}
             </div>
             {done && !c.bonusClaimed && (
               <button className="btn btn-gold" style={{ marginTop: 8, padding: '8px 14px' }} disabled={claiming === c.id}
@@ -416,7 +427,7 @@ function HistoryBlock({ ctx }: { ctx: Ctx }) {
             <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
               {dt(r.createdAt ?? r.ts)} · ставка {fmt(bet)} · выплата {fmt(payout)}
               {r.multiplier != null ? ` · ×${num(r.multiplier).toFixed(2)}` : ''}
-              {r.result?.spin != null ? ` · выпало ${r.result.spin}` : r.result?.roll != null ? ` · выпало ${r.result.roll}` : r.result?.matches != null ? ` · совпадений ${r.result.matches}` : r.result?.cell != null ? ` · ячейка ×${r.result.multiplier}` : ''}
+              {r.result?.spin != null ? ` · выпало ${spinLabel(r.result.spin)}` : r.result?.roll != null ? ` · выпало ${r.result.roll}` : r.result?.matches != null ? ` · совпадений ${r.result.matches}` : r.result?.cell != null ? ` · ячейка ×${r.result.multiplier}` : ''}
               {r.balanceBefore != null && r.balanceAfter != null
                 ? ` · баланс ${fmt(num(r.balanceBefore))} → ${fmt(num(r.balanceAfter))}` : ''}
             </div>

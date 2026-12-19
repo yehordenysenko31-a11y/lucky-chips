@@ -70,6 +70,9 @@ export default function App() {
   const [menuSection, setMenuSection] = useState<string | null>(null);
   const [worldKey, setWorldKey] = useState(0);
   const [channels, setChannels] = useState<any[]>([]);
+  const [unfinished, setUnfinished] = useState<any[]>([]);
+  const [unfinishedBusy, setUnfinishedBusy] = useState(false);
+  const unfinishedCheckedFor = useRef<string>('');
   const [bootAttempt, setBootAttempt] = useState(0);
   const [localFavOrder, setLocalFavOrder] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('lc-fav-order') ?? '[]'); } catch { return []; }
@@ -220,6 +223,20 @@ export default function App() {
     const iv = window.setInterval(loadUnread, 30000);
     return () => { alive = false; window.clearInterval(iv); };
   }, [me?.user?.registered]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Audit: on entry, surface own unfinished rounds explicitly instead of
+  // silently restoring them inside a game. Server scopes by user, so a
+  // foreign round can never appear here; the bet was already deducted at
+  // round start and continuing never charges it again.
+  useEffect(() => {
+    if (!me?.user?.registered) return;
+    const key = String(me.user.gameId ?? me.user.id ?? '');
+    if (!key || unfinishedCheckedFor.current === key) return;
+    unfinishedCheckedFor.current = key;
+    api.get('/api/games/active')
+      .then(r => setUnfinished((r.active ?? []).filter((a: any) => a.resumable !== false)))
+      .catch(() => {});
+  }, [me?.user?.registered, me?.user?.gameId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!me || !items.length) return;
@@ -733,6 +750,52 @@ export default function App() {
           </button>
         ))}
       </nav>)}
+
+      {unfinished.length > 0 && !game && (
+        <div className="modal-backdrop" style={{ zIndex: 130 }}>
+          <div className="modal" role="dialog" aria-label="Обнаружена незавершённая игра" style={{ maxWidth: 460, width: 'calc(100vw - 32px)' }}>
+            <div style={{ fontSize: 40 }}>⏸️</div>
+            <h1 style={{ fontSize: 21 }}>Обнаружена незавершённая игра</h1>
+            <p className="muted">Ставка уже была списана при начале раунда — повторно она не спишется.</p>
+            {unfinished.map((a: any) => {
+              const names: Record<string, string> = { blackjack: 'Блэкджек', mines: 'Мины', hilo: 'Hi-Lo', scratch: 'Скретч-карты' };
+              const stateText = a.game === 'scratch'
+                ? `Билет ${a.ticketName ?? ''} · стёрто ${Math.round((a.view?.totalProgress ?? 0) * 100)}%`
+                : a.game === 'mines'
+                  ? `Открыто ячеек: ${a.view?.revealed?.length ?? a.view?.revealedCount ?? 0}`
+                  : a.game === 'hilo'
+                    ? `Серия: ${a.view?.streak ?? 0} · к выплате ${fmt(a.view?.payout ?? a.bet ?? 0)}`
+                    : 'Раздача ждёт вашего хода';
+              return (
+                <div key={`${a.game}-${a.roundId}`} className="card" style={{ marginTop: 10, textAlign: 'left' }}>
+                  <b>{names[a.game] ?? a.game}</b>
+                  <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+                    Ставка {a.bet != null ? `${fmt(a.bet)} фишек` : '—'} · начало {a.createdAt ? new Date(a.createdAt).toLocaleString('ru-RU') : '—'}
+                    <br />{stateText}
+                  </div>
+                  <div className="btn-row" style={{ marginTop: 10 }}>
+                    <button className="btn btn-gold" disabled={unfinishedBusy} onClick={() => {
+                      setUnfinished(prev => prev.filter(x => x !== a));
+                      worldOpenGame(a.game);
+                    }}>Продолжить</button>
+                    <button className="btn btn-ghost" disabled={unfinishedBusy} onClick={async () => {
+                      setUnfinishedBusy(true);
+                      try {
+                        const r = await api.post('/api/games/active/finish', { roundId: a.roundId, game: a.game });
+                        setUnfinished(prev => prev.filter(x => x !== a));
+                        await refresh();
+                        toast(r.forfeited ? 'Раунд завершён без выплаты по правилам игры' : `Раунд завершён · выплата ${fmt(r.payout ?? 0)} фишек`);
+                      } catch (e: any) { toast(e.message); }
+                      finally { setUnfinishedBusy(false); }
+                    }}>Завершить по правилам</button>
+                  </div>
+                </div>
+              );
+            })}
+            <button className="btn btn-ghost" style={{ marginTop: 12 }} onClick={() => setUnfinished([])}>Позже</button>
+          </div>
+        </div>
+      )}
 
       {breakReminder && (
         <div className="modal-backdrop">

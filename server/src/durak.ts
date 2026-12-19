@@ -144,7 +144,9 @@ export function legalActions(s: DurakState, seat: number): DurakAction[] {
     }
     out.push({ type: 'pass' });
   }
-  if (seat === currentActor(s)) out.push({ type: 'surrender' });
+  // Surrender is allowed for any active player at any stage of the bout,
+  // not only for the player whose turn it is.
+  out.push({ type: 'surrender' });
   return out;
 }
 
@@ -260,13 +262,61 @@ export function applyAction(s: DurakState, seat: number, action: DurakAction): D
       else {
         drawUp(s, false);
         if (!checkEnd(s)) {
-          s.attacker = remaining[0]; s.defender = nextActive(s, s.attacker);
+          // Next attacker after the surrendered seat; never an out player
+          // (checkEnd may have just marked empty-handed players out).
+          s.attacker = nextActive(s, seat);
+          s.defender = nextActive(s, s.attacker);
           s.defenderHandAtStart = s.players[s.defender].hand.length;
           s.phase = 'attack'; s.bout++;
         }
       }
       break;
     }
+  }
+  ensurePlayable(s);
+  return s;
+}
+
+/** Safety net: a non-finished game must always have a legal move for the
+ *  current actor. Repairs states that would otherwise deadlock (out player
+ *  as attacker/defender, empty-handed attacker while the deck is not empty,
+ *  nobody left to throw). Normal play never triggers this. */
+export function ensurePlayable(s: DurakState): DurakState {
+  for (let guard = 0; guard < 16 && s.phase !== 'finished'; guard++) {
+    // Players only leave the game between bouts: an empty hand mid-bout
+    // (e.g. defender just played their last card) is not an exit yet.
+    if (s.phase === 'attack' && s.table.length === 0 && checkEnd(s)) break;
+    const actor = currentActor(s);
+    if (actor === null) {
+      if (s.phase === 'throw') { resolveBito(s); continue; }
+      if (s.phase === 'take-throw') { resolveTake(s); continue; }
+      s.attacker = nextActive(s, s.attacker);
+      s.defender = nextActive(s, s.attacker);
+      s.defenderHandAtStart = s.players[s.defender].hand.length;
+      continue;
+    }
+    if (s.phase === 'attack' && (s.players[s.attacker].out || s.players[s.defender].out || s.attacker === s.defender)) {
+      s.attacker = s.players[s.attacker].out ? nextActive(s, s.attacker) : s.attacker;
+      if (s.players[s.defender].out || s.defender === s.attacker) s.defender = nextActive(s, s.attacker);
+      s.defenderHandAtStart = s.players[s.defender].hand.length;
+      continue;
+    }
+    if (s.phase === 'attack' && s.players[s.attacker].hand.length === 0) {
+      if (s.deck.length > 0) { drawUp(s, false); continue; }
+      s.players[s.attacker].out = true;
+      if (checkEnd(s)) break;
+      s.attacker = nextActive(s, s.attacker);
+      s.defender = nextActive(s, s.attacker);
+      s.defenderHandAtStart = s.players[s.defender].hand.length;
+      continue;
+    }
+    const legal = legalActions(s, actor).filter(a => a.type !== 'surrender');
+    if (legal.length > 0) break;
+    // No legal move: resolve the bout in the only rules-consistent way.
+    if (s.phase === 'defense') { s.phase = 'take-throw'; s.passed = []; maybeAutoTake(s); continue; }
+    if (s.phase === 'throw') { resolveBito(s); continue; }
+    if (s.phase === 'take-throw') { resolveTake(s); continue; }
+    break;
   }
   return s;
 }

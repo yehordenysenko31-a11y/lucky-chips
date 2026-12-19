@@ -56,6 +56,26 @@ export function hiloStep(currentRank: number, nextRank: number, choice: HiloChoi
   return choice === 'higher' ? nextRank > currentRank : nextRank < currentRank;
 }
 
+/**
+ * Transparent rounding policy (canonical; app3.ts settles exactly this and
+ * the client previews exactly this before the move):
+ *   payout = floor(bet * cumulativeMultiplier) — whole chips only.
+ * The nominal step multiplier must never be presented as guaranteed profit:
+ * bet 10 at x1.03 pays floor(10.3) = 10, i.e. zero profit on that step, and
+ * the UI says so. The fractional remainder is NOT discarded between steps —
+ * it stays inside the cumulative multiplier, so previews must be computed
+ * from (bet, cumulativeMultiplier, stepMultiplier), never as
+ * floor(currentPayout * stepMultiplier), which would understate later steps.
+ */
+export function hiloPayout(bet: number, cumulativeMultiplier: number): number {
+  return Math.floor(bet * cumulativeMultiplier);
+}
+
+/** Exact payout if the next step (nominal `stepMultiplier`) wins. */
+export function hiloNextPayout(bet: number, cumulativeMultiplier: number, stepMultiplier: number): number {
+  return hiloPayout(bet, cumulativeMultiplier * stepMultiplier);
+}
+
 // ============================ KENO ============================
 // 7.0 format (owner spec): field 80, player picks 1..10 numbers, server
 // draws exactly 20 balls. One paytable for all picks (config.ts KENO.table),

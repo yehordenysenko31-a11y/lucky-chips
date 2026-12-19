@@ -10,6 +10,25 @@ import { ChatPanel } from './Social';
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+export type PokerBotSpeed = 'normal' | 'fast' | 'instant';
+const BOT_SPEED_KEY = 'lc-poker-bot-speed';
+export const BOT_SPEEDS: [PokerBotSpeed, string][] = [
+  ['normal', 'Обычная'], ['fast', 'Быстрая'], ['instant', 'Мгновенная'],
+];
+function loadBotSpeed(): PokerBotSpeed {
+  try {
+    const v = localStorage.getItem(BOT_SPEED_KEY);
+    if (v === 'fast' || v === 'instant' || v === 'normal') return v;
+  } catch { /* private mode */ }
+  return 'normal';
+}
+/** Пауза между ходами ботов; instant = 0 (только соло-стол, онлайн не трогает). */
+function botDelay(speed: PokerBotSpeed): number {
+  if (speed === 'instant') return 0;
+  if (speed === 'fast') return 160 + Math.random() * 200;
+  return 750 + Math.random() * 1200;
+}
+
 /** Короткие плашки действий: длинные «Большой блайнд» не влезают в место
  *  игрока на 360px и налезали на банк. */
 export function shortAction(a?: string | null): string {
@@ -99,8 +118,18 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   const [history, setHistory] = useState<any[]>([]);
   const [tableTheme, setTableTheme] = useState('emerald');
   const [message, setMessage] = useState('');
+  const [botSpeed, setBotSpeedState] = useState<PokerBotSpeed>(loadBotSpeed);
+  const [leaving, setLeaving] = useState(false);
   const playingSteps = useRef(false);
   const busyRef = useRef(false); // синхронная защита от двойного клика
+  const botSpeedRef = useRef(botSpeed);
+  const leavingRef = useRef(false); // возврат стека — ровно один раз
+  const leftSessionRef = useRef<any>(null); // id уже закрытой сессии
+  const stepsToken = useRef(0); // отменяет проигрывание ходов при выходе
+  const setBotSpeed = (v: PokerBotSpeed) => {
+    botSpeedRef.current = v; setBotSpeedState(v);
+    try { localStorage.setItem(BOT_SPEED_KEY, v); } catch { /* ignore */ }
+  };
 
   useEffect(() => {
     api.get('/api/games/poker/active').then(r => {
@@ -111,17 +140,22 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   }, []);
 
   const playSteps = async (steps: any[], finalTable: any) => {
+    const token = stepsToken.current;
+    // Мгновенная скорость (соло): промежуточные состояния не рисуем вообще.
+    if (botSpeedRef.current === 'instant') { setTable(finalTable); return; }
     playingSteps.current = true;
     for (let i = 0; i < steps.length; i++) {
+      if (stepsToken.current !== token) { playingSteps.current = false; return; }
       const step = steps[i];
       setTable(step.table);
       const last = i === steps.length - 1;
       if (step.player !== 0 && !last) {
         audio.chip();
-        await wait(750 + Math.random() * 1200);
+        await wait(botDelay(botSpeedRef.current)); // смена скорости — на лету
       }
       // ход игрока и последний шаг — без паузы: кнопки активны сразу
     }
+    if (stepsToken.current !== token) { playingSteps.current = false; return; }
     setTable(finalTable);
     playingSteps.current = false;
   };
@@ -171,18 +205,33 @@ export function Poker({ ctx }: { ctx: Ctx }) {
     finally { busyRef.current = false; setBusy(false); }
   };
 
+  // Выход доступен всегда (в т.ч. пока боты «думают»): busy его не блокирует.
+  // Стек возвращается ровно один раз: leavingRef + leftSessionRef режут
+  // повторные клики/повторный вызов для той же сессии до запроса на сервер.
   const leave = async () => {
-    if (busy || busyRef.current || !session) return;
-    busyRef.current = true;
-    setBusy(true);
+    if (!session || leavingRef.current || leftSessionRef.current === session.sessionId) return;
+    leavingRef.current = true;
+    setLeaving(true);
+    stepsToken.current++; // остановить проигрывание ходов ботов
+    playingSteps.current = false;
     try {
       const r = await api.post('/api/games/poker/leave', { sessionId: session.sessionId });
+      leftSessionRef.current = session.sessionId;
       setMessage(`Вы покинули стол: забрали ${fmt(r.cashedOut)} фишек (бай-ин ${fmt(r.buyIn)}, итог ${r.net >= 0 ? '+' : ''}${fmt(r.net)})`);
       setSession(null); setTable(null); setConfirmLeave(false);
       audio.chipStack();
       await ctx.refresh();
-    } catch (e: any) { ctx.toast(e.message); }
-    finally { busyRef.current = false; setBusy(false); }
+    } catch (e: any) {
+      if (/не найдена|not found/i.test(String(e?.message ?? ''))) {
+        // Сессия уже закрыта сервером — стек уже возвращён, второй раз не платим.
+        leftSessionRef.current = session.sessionId;
+        setMessage('Сессия уже была закрыта — стек возвращён на кошелёк ранее.');
+        setSession(null); setTable(null); setConfirmLeave(false);
+        await ctx.refresh();
+      } else {
+        ctx.toast(e.message); // сеть/сервер: разрешить повторную попытку
+      }
+    } finally { leavingRef.current = false; setLeaving(false); busyRef.current = false; setBusy(false); }
   };
 
   const legal = table?.legalActions;
@@ -220,6 +269,12 @@ export function Poker({ ctx }: { ctx: Ctx }) {
           <div className="cat-row">
             {[['easy', 'Лёгкая'], ['normal', 'Обычная'], ['hard', 'Сложная']].map(([id, name]) => (
               <button key={id} className={`cat-chip ${difficulty === id ? 'active' : ''}`} onClick={() => setDifficulty(id)}>{name}</button>
+            ))}
+          </div>
+          <div className="muted">Скорость ботов</div>
+          <div className="cat-row">
+            {BOT_SPEEDS.map(([id, name]) => (
+              <button key={id} className={`cat-chip ${botSpeed === id ? 'active' : ''}`} onClick={() => setBotSpeed(id)}>{name}</button>
             ))}
           </div>
           <div className="muted">Блайнды (малый / большой)</div>
@@ -261,6 +316,28 @@ export function Poker({ ctx }: { ctx: Ctx }) {
 
       {session && table && (
         <>
+          <div className="cat-row" style={{ alignItems: 'center', marginTop: 10 }}>
+            <span className="muted" style={{ fontWeight: 800 }}>Скорость ботов:</span>
+            {BOT_SPEEDS.map(([id, name]) => (
+              <button key={id} className={`cat-chip ${botSpeed === id ? 'active' : ''}`} onClick={() => setBotSpeed(id)}>{name}</button>
+            ))}
+          </div>
+          {/* Деньги раздельно: кошелёк ≠ стек ≠ банк ≠ мои ставки ≠ итог сессии */}
+          <div className="stat-grid" style={{ marginTop: 4 }}>
+            <div className="stat-box"><b>{fmt(ctx.me.wallet?.chips ?? 0)}</b><span>кошелёк</span></div>
+            <div className="stat-box"><b>{fmt(me?.stack ?? 0)}</b><span>стек за столом</span></div>
+            <div className="stat-box"><b>{fmt(table.pot ?? 0)}</b><span>банк</span></div>
+            <div className="stat-box"><b>{fmt(me?.totalBet ?? 0)}</b><span>мои ставки в раздаче</span></div>
+            <div className="stat-box"><b>{fmt(me?.betThisRound ?? 0)}</b><span>моя ставка в раунде</span></div>
+            <div className="stat-box">
+              <b style={{ color: (me?.stack ?? 0) - (session.buyIn ?? buyIn) >= 0 ? '#2ee6a8' : '#ff8a8e' }}>
+                {(me?.stack ?? 0) - (session.buyIn ?? buyIn) >= 0 ? '+' : ''}{fmt((me?.stack ?? 0) - (session.buyIn ?? buyIn))}
+              </b><span>итог сессии (стек − бай-ин {fmt(session.buyIn ?? buyIn)})</span>
+            </div>
+          </div>
+          <div className="muted" style={{ fontSize: 12 }}>
+            Ставки в банке уже не входят в стек: при выходе посреди раздачи возвращается только стек.
+          </div>
           <div className="poker-table" style={{ aspectRatio: '1 / 1.18', ...(tableTheme === 'burgundy' ? { filter: 'hue-rotate(-55deg) saturate(1.1)' } : tableTheme === 'sapphire' ? { filter: 'hue-rotate(65deg)' } : tableTheme === 'black' ? { filter: 'saturate(.35) brightness(.75)' } : {}) }} data-theme={tableTheme}>
             {/* Фиксированная зона банка в центре: фон-плашка, поверх мест (z 6),
                 места игроков по геометрии до неё не достают. */}
@@ -360,7 +437,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                 )}
                 <div className="btn-row" style={{ marginTop: 12 }}>
                   <button className="btn btn-gold" disabled={busy || (me?.stack ?? 0) <= 0} onClick={next}>Следующая раздача</button>
-                  <button className="btn btn-ghost" disabled={busy} onClick={leave}>Покинуть стол</button>
+                  <button className="btn btn-ghost" disabled={leaving} onClick={leave}>{leaving ? 'Выходим…' : 'Покинуть стол'}</button>
                 </div>
                 {(me?.stack ?? 0) <= 0 && <div className="muted" style={{ marginTop: 8 }}>Стек закончился — докупите фишки ниже или покиньте стол.</div>}
               </motion.div>
@@ -405,13 +482,23 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               Ход: {table.players[table.currentPlayer]?.name}…
             </div>
           )}
-          <button className="btn btn-red" style={{ marginTop: 12 }}
-            onClick={() => handOver ? leave() : setConfirmLeave(true)}>
-            Покинуть стол
-          </button>
+          {/* Липкая панель выхода: выше bottomnav, правая полоса 68px свободна
+              под фиксированную кнопку чата — выход не перекрыт и всегда активен. */}
+          <div style={{
+            position: 'sticky', bottom: 'calc(92px + env(safe-area-inset-bottom))', zIndex: 30,
+            marginTop: 12, paddingRight: 68,
+          }}>
+            <button className="btn btn-red" disabled={leaving}
+              style={{ width: '100%', boxShadow: '0 8px 24px rgba(0,0,0,.55)' }}
+              onClick={() => handOver ? leave() : setConfirmLeave(true)}>
+              {leaving ? 'Выходим и возвращаем стек…' : `Покинуть стол · забрать стек ${fmt(me?.stack ?? 0)}`}
+            </button>
+          </div>
           {handOver && (me?.stack ?? 0) <= 0 && (
             <button className="btn btn-gold" disabled={busy} style={{ marginTop: 10 }}
               onClick={async () => {
+                if (busyRef.current || leavingRef.current) return;
+                busyRef.current = true;
                 setBusy(true);
                 try {
                   const r = await api.post('/api/games/poker/rebuy', { sessionId: session.sessionId, amount: buyIn });
@@ -433,13 +520,14 @@ export function Poker({ ctx }: { ctx: Ctx }) {
             <h2>Покинуть стол?</h2>
             <p className="muted">Вы действительно хотите покинуть стол? Текущая рука будет сброшена. Фишки, уже внесённые в банк, останутся в раздаче.</p>
             <div className="btn-row">
-              <button className="btn btn-red" disabled={busy} onClick={leave}>Покинуть стол</button>
-              <button className="btn btn-ghost" onClick={() => setConfirmLeave(false)}>Остаться</button>
+              <button className="btn btn-red" disabled={leaving} onClick={leave}>{leaving ? 'Выходим…' : 'Покинуть стол'}</button>
+              <button className="btn btn-ghost" disabled={leaving} onClick={() => setConfirmLeave(false)}>Остаться</button>
             </div>
           </div>
         </div>
       )}
-      <button className="btn btn-ghost" style={{ marginTop: 14 }} onClick={() => setShowCombos(s => !s)}>
+      <div style={{ height: 56 }} aria-hidden />
+      <button className="btn btn-ghost" style={{ marginTop: 14, width: 'calc(100% - 68px)' }} onClick={() => setShowCombos(s => !s)}>
         {showCombos ? 'Скрыть комбинации' : 'Справочник комбинаций'}
       </button>
       {showCombos && (

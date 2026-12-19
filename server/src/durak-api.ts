@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { ApiError, applyTx, wallet, type DB, type UserRow } from './db.js';
 import {
-  newGame, applyAction, legalActions, currentActor, botAction, publicView,
+  newGame, applyAction, legalActions, currentActor, botAction, publicView, ensurePlayable,
   validateConfig, parseCard, type DurakState, type DurakConfig, type Difficulty, type DurakAction,
 } from './durak.js';
 
@@ -66,7 +66,7 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
       const seat = seatsOf(g)[actor];
       if (!seat || seat.userId !== null) break;
       const action = botAction(publicView(state), state.players[actor].hand, actor, seat.difficulty);
-      applyAction(state, actor, action);
+      try { applyAction(state, actor, action); } catch { ensurePlayable(state); break; }
     }
   }
   function applyTimeout(g: GameRow, state: DurakState) {
@@ -126,6 +126,19 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
     };
     if (!g.state) return base;
     const state: DurakState = JSON.parse(g.state);
+    if (state.phase === 'finished' || g.status === 'finished') {
+      base.finished = true;
+      const res = base.result;
+      if (res && yourSeat >= 0 && g.bet > 0) {
+        if (res.draw) base.net = 0;
+        else if (res.loserSeat === yourSeat) base.net = -g.bet;
+        else {
+          const humans = seats.filter(s => s.userId !== null).length;
+          const winners = Math.max(1, (res.results ?? []).filter((r: any) => r.won).length);
+          base.net = Math.floor((g.bet * humans) / winners) - g.bet;
+        }
+      } else base.net = 0;
+    }
     base.state = {
       phase: state.phase, bout: state.bout,
       trumpSuit: state.trumpSuit, trumpCard: state.trumpCard,
@@ -226,6 +239,7 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
     if (g.state && g.status === 'playing') {
       const state: DurakState = JSON.parse(g.state);
       const before = JSON.stringify(state);
+      ensurePlayable(state); // recover a stuck saved game after reconnect
       applyTimeout(g, state); runBots(g, state);
       if (JSON.stringify(state) !== before) {
         const result = finishIfDone(g, state);
@@ -239,11 +253,15 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
   app.post('/api/durak/action', async (req: any) => {
     const user = req.user as UserRow; const b = body(req);
     const g = mustGame(Math.floor(b.gameId));
+    // Surrender/leave after the game already finished is a no-op success,
+    // so a stale client screen never traps the player.
+    if ((b.type === 'surrender' || b.type === 'leave') && g.status === 'finished') return view(g, user);
     if (g.status !== 'playing' || !g.state) throw new ApiError(409, 'Игра не идёт');
     const seats = seatsOf(g);
     const seat = seats.findIndex(s => s.userId === user.id);
     if (seat < 0) throw new ApiError(403, 'Вы не участник этой игры');
     const state: DurakState = JSON.parse(g.state);
+    ensurePlayable(state);
     applyTimeout(g, state); runBots(g, state);
     if (b.type === 'leave') {
       if (state.phase !== 'finished') applyAction(state, seat, { type: 'surrender' });

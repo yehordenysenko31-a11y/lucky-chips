@@ -82,19 +82,22 @@ function normState(r: any) {
 
 const GOLD = '#d4af37';
 const segBtn = (active: boolean): React.CSSProperties => ({
-  flex: 1, padding: '9px 4px', borderRadius: 12, fontWeight: 800, fontSize: 13.5,
+  flex: 1, padding: '8px 4px', minWidth: 0, borderRadius: 12, fontWeight: 800, fontSize: 13.5,
   border: `1px solid ${active ? GOLD : 'var(--border)'}`,
   background: active ? 'rgba(212,175,55,.18)' : 'rgba(255,255,255,.05)',
   color: active ? '#ffd76a' : 'var(--text)',
 });
-const label: React.CSSProperties = { fontSize: 12.5, fontWeight: 800, letterSpacing: .6, textTransform: 'uppercase', color: 'var(--muted)', margin: '14px 0 7px' };
+const label: React.CSSProperties = { fontSize: 12.5, fontWeight: 800, letterSpacing: .6, textTransform: 'uppercase', color: 'var(--muted)', margin: '10px 0 6px' };
 
 export function BilliardGame({ ctx }: { ctx: Ctx }) {
   const [screen, setScreen] = useState<'setup' | 'table'>('setup');
   const [mode, setMode] = useState<'8ball' | '9ball'>('8ball');
   const [opponent, setOpponent] = useState<'bot' | 'online' | 'training'>('bot');
   const [difficulty, setDifficulty] = useState('amateur');
-  const [bet, setBet] = useState(100);
+  const [bet, setBetState] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('lc-bet-billiard')); return [0,50,100,250,500].includes(v) ? v : 0; } catch { return 0; }
+  });
+  const setBet = (v: number) => { setBetState(v); try { localStorage.setItem('lc-bet-billiard', String(v)); } catch { /* noop */ } };
   const [isPrivate, setPrivate] = useState(false);
   const [ranked, setRanked] = useState(false);
   const [guides, setGuides] = useState(true);
@@ -112,7 +115,19 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   const [showRules, setShowRules] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState({ w: 360, h: 560 });
+  const [box, setBox] = useState({ w: 360, h: 480 });
+  const [viewport, setViewport] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 390,
+    h: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  const landscape = viewport.w > viewport.h;
+  const compact = landscape || viewport.h < 720;
+  useEffect(() => {
+    const on = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', on);
+    window.addEventListener('orientationchange', on);
+    return () => { window.removeEventListener('resize', on); window.removeEventListener('orientationchange', on); };
+  }, []);
   const gameIdRef = useRef<any>(null);
   const ballsRef = useRef<Ball[]>([]);
   ballsRef.current = balls;
@@ -124,8 +139,8 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   useEffect(() => {
     const el = wrapRef.current; if (!el) return;
     const ro = new ResizeObserver(() => {
-      const w = el.clientWidth;
-      setBox({ w, h: Math.round(Math.min(window.innerHeight * 0.72, w * 1.85)) });
+      const w = el.clientWidth, h = el.clientHeight;
+      if (w > 40 && h > 40) setBox(prev => (prev.w === w && prev.h === h ? prev : { w, h }));
     });
     ro.observe(el); return () => ro.disconnect();
   }, [screen]);
@@ -478,8 +493,8 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   if (screen === 'setup') {
     return (
       <GameShell ctx={ctx} title="Бильярд">
-        <div className="card" style={{ padding: 16 }}>
-          <div style={label}>Режим</div>
+        <div className="card" style={{ padding: 14, position: 'relative', zIndex: 1 }}>
+          <div style={{ ...label, marginTop: 0 }}>Режим</div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button style={segBtn(mode === '8ball')} onClick={() => setMode('8ball')}>8 Ball</button>
             <button style={segBtn(mode === '9ball')} onClick={() => setMode('9ball')}>9 Ball</button>
@@ -518,8 +533,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
               {ranked ? 'Найти рейтинговый матч' : opponent === 'training' ? 'Свободная тренировка' : 'К столу'}
             </button>
           )}
-          <button className="btn btn-ghost" style={{ width: '100%', marginTop: 10 }} onClick={() => setShowRules(!showRules)}>Правила</button>
-          {showRules && <Rules mode={mode} />}
+          <button className="btn btn-ghost" style={{ width: 'calc(100% - 68px)', marginTop: 10 }} onClick={() => setShowRules(true)}>Правила</button>
         </div>
         <div className="card" style={{ padding: 16, marginTop: 14 }}>
           <div style={{ fontWeight: 900, fontSize: 16 }}>Открытые столы</div>
@@ -541,6 +555,9 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
               onClick={() => call(() => api.post('/api/billiard/join', { code: joinCode.trim() }))}>По коду</button>
           </div>
         </div>
+        {/* запас снизу: настройки/кнопки не уезжают под чат и нижнюю навигацию */}
+        <div style={{ height: 64 }} aria-hidden />
+        {showRules && <RulesOverlay mode={mode} onClose={() => setShowRules(false)} />}
       </GameShell>
     );
   }
@@ -548,12 +565,26 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   const solidsLeft = balls.filter(b => b.n >= 1 && b.n <= 7 && !b.pocketed).length;
   const stripesLeft = balls.filter(b => b.n >= 9 && !b.pocketed).length;
 
+  const statusLine = state?.foul ? `Фол: ${String(state.foul)}`
+    : state?.ballInHand && myTurn ? 'Биток с руки — перетащите белый шар'
+    : state?.needsCalledPocket && myTurn ? 'Закажите лузу для восьмёрки — тап по лузе'
+    : state?.message ? String(state.message)
+    : state?.code ? `Код стола: ${state.code}` : '';
   return (
     <GameShell ctx={ctx} title={`Бильярд · ${state?.mode === '9ball' ? '9 Ball' : '8 Ball'}`}>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+    {/* Весь стол+управление в одном экране: 100dvh минус шапка GameShell,
+        нижняя навигация и safe-area. Прокрутки страницы нет. */}
+    <div style={{
+      display: 'flex', flexDirection: 'column', overflow: 'hidden',
+      height: landscape
+        ? 'calc(100dvh - 108px - env(safe-area-inset-bottom))'
+        : 'calc(100dvh - 166px - env(safe-area-inset-top) - env(safe-area-inset-bottom))',
+      marginTop: landscape ? -56 : 0, minHeight: 0,
+    }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 6, paddingLeft: landscape ? 176 : 0, minHeight: landscape ? 52 : undefined, pointerEvents: landscape ? 'none' : undefined }}>
         {(state?.players ?? []).map((p: any) => (
           <div key={p.index} style={{
-            flex: 1, padding: '8px 10px', borderRadius: 14, textAlign: 'center',
+            flex: 1, minWidth: 0, padding: compact ? '5px 8px' : '8px 10px', borderRadius: 14, textAlign: 'center',
             background: state.turn === p.index ? 'rgba(212,175,55,.18)' : 'rgba(255,255,255,.05)',
             border: `1px solid ${state.turn === p.index ? GOLD : 'var(--border)'}`,
           }}>
@@ -567,13 +598,14 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
           </div>
         ))}
       </div>
-      {state?.message && <div style={{ textAlign: 'center', fontWeight: 800, color: '#ffd76a', marginBottom: 6 }}>{state.message}</div>}
-      {state?.foul && <div style={{ textAlign: 'center', fontWeight: 800, color: '#ff8a8e', marginBottom: 6 }}>Фол: {String(state.foul)}</div>}
-      {state?.ballInHand && myTurn && <div style={{ textAlign: 'center', fontWeight: 800, color: '#3ef0b2', marginBottom: 6 }}>Биток с руки — перетащите белый шар</div>}
-      {state?.needsCalledPocket && myTurn && <div style={{ textAlign: 'center', fontWeight: 800, color: '#ffd76a', marginBottom: 6 }}>Закажите лузу для восьмёрки — тап по лузе</div>}
-      {state?.code && <div className="muted" style={{ textAlign: 'center', fontSize: 12.5, marginBottom: 6 }}>Код стола: {state.code}</div>}
+      <div aria-live="polite" style={{
+        height: 20, flex: '0 0 20px', textAlign: 'center', fontWeight: 800, fontSize: 13,
+        color: state?.foul ? '#ff8a8e' : '#ffd76a',
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>{statusLine}</div>
 
-      <div ref={wrapRef} style={{ width: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: landscape ? 'row' : 'column', flex: 1, minHeight: 0, gap: 10 }}>
+      <div ref={wrapRef} style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <canvas ref={canvasRef} width={box.w} height={box.h}
           style={{ width: box.w, height: box.h, display: 'block', touchAction: 'none', borderRadius: 18 }}
           onPointerDown={onPointerDown} onPointerMove={onPointerMove}
@@ -581,22 +613,27 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
       </div>
 
       {state?.finished ? (
-        <div style={{ textAlign: 'center', marginTop: 14 }}>
+        <div style={{ textAlign: 'center', marginTop: landscape ? 0 : 8, flex: '0 0 auto', width: landscape ? 232 : undefined, alignSelf: 'center' }}>
           <div style={{ fontSize: 20, fontWeight: 900, color: '#ffd76a' }}>
             {state.winner === state.myIndex ? 'Победа!' : 'Матч завершён'}
           </div>
           {state.net !== null && <div style={{ fontWeight: 800, color: state.net >= 0 ? '#3ef0b2' : '#ff8a8e' }}>{state.net >= 0 ? '+' : ''}{fmt(state.net)} фишек</div>}
           {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}
-          <button className="btn btn-gold" style={{ marginTop: 12, width: '100%', padding: 14 }}
+          <button className="btn btn-gold" style={{ marginTop: 8, width: 'calc(100% - 68px)', padding: 12 }}
             onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>В лобби</button>
         </div>
       ) : (
-        <div style={{ display: 'flex', gap: 12, alignItems: 'stretch', marginTop: 12 }}>
+        <div style={{
+          display: 'flex', gap: 10, marginTop: landscape ? 0 : 8, flex: '0 0 auto',
+          flexDirection: landscape ? 'column' : 'row',
+          alignItems: landscape ? 'center' : 'stretch',
+          width: landscape ? 232 : undefined, justifyContent: 'center',
+        }}>
           {/* spin picker */}
           <div style={{ textAlign: 'center' }}>
             <div
               style={{
-                width: 74, height: 74, borderRadius: '50%', position: 'relative', cursor: 'crosshair', touchAction: 'none',
+                width: compact ? 56 : 74, height: compact ? 56 : 74, borderRadius: '50%', position: 'relative', cursor: 'crosshair', touchAction: 'none',
                 background: 'radial-gradient(circle at 35% 30%, #ffffff, #e8e2d2 55%, #b8b09a)',
                 boxShadow: '0 6px 16px rgba(0,0,0,.5)',
               }}
@@ -615,11 +652,11 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
                 boxShadow: '0 1px 4px rgba(0,0,0,.5)',
               }} />
             </div>
-            <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>Точка удара</div>
+            {!compact && <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>Точка удара</div>}
             <button className="btn btn-ghost" style={{ padding: '4px 10px', fontSize: 11.5, marginTop: 4 }} onClick={() => setSpin({ x: 0, y: 0 })}>Центр</button>
           </div>
           {/* power + shoot */}
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: compact ? 6 : 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <button className="btn btn-ghost" style={{ padding: '8px 12px' }} disabled={!myTurn}
                 onClick={() => setAngle(a => a - 0.004)}>◀</button>
@@ -647,15 +684,18 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
               <button className="btn btn-ghost" style={{ padding: '8px 12px' }} disabled={!myTurn}
                 onClick={() => setAngle(a => a + 0.004)}>▶</button>
             </div>
-            <button className="btn btn-gold" style={{ padding: 15, fontSize: 16.5 }}
+            <button className="btn btn-gold" style={{ padding: compact ? 11 : 15, fontSize: 16.5 }}
               disabled={!myTurn || busy || animating} onClick={shoot}>
               {animating ? 'Шары катятся…' : myTurn ? 'Удар' : 'Ход соперника…'}
             </button>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-ghost" style={{ flex: 1 }} onClick={() => setGuides(!guides)}>
+              <button className="btn btn-ghost" style={{ flex: 1, padding: compact ? '7px 4px' : undefined }} onClick={() => setGuides(!guides)}>
                 Прицел: {guides ? 'вкл' : 'выкл'}
               </button>
-              <button className="btn btn-ghost" style={{ flex: 1 }} disabled={busy || animating}
+              <button className="btn btn-ghost" style={{ flex: 1, padding: compact ? '7px 4px' : undefined }} onClick={() => setShowRules(true)}>
+                Правила
+              </button>
+              <button className="btn btn-ghost" style={{ flex: 1, padding: compact ? '7px 4px' : undefined }} disabled={busy || animating}
                 onClick={() => { if (window.confirm('Покинуть матч?')) { api.post('/api/billiard/leave', { gameId: gameIdRef.current }).catch(() => {}); setScreen('setup'); setState(null); } }}>
                 Покинуть матч
               </button>
@@ -663,8 +703,9 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       )}
-      <button className="btn btn-ghost" style={{ width: '100%', marginTop: 12 }} onClick={() => setShowRules(!showRules)}>Правила</button>
-      {showRules && <Rules mode={state?.mode ?? mode} />}
+      </div>
+    </div>
+    {showRules && <RulesOverlay mode={state?.mode ?? mode} onClose={() => setShowRules(false)} />}
     </GameShell>
   );
 }
@@ -689,9 +730,21 @@ function shade(hex: string, amt: number) {
   return `rgb(${r},${g},${b})`;
 }
 
+function RulesOverlay({ mode, onClose }: { mode: string; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}
+        style={{ maxHeight: 'calc(100dvh - 48px)', overflowY: 'auto', textAlign: 'left' }}>
+        <Rules mode={mode} />
+        <button className="btn btn-gold" style={{ width: '100%', marginTop: 12 }} onClick={onClose}>Понятно</button>
+      </div>
+    </div>
+  );
+}
+
 function Rules({ mode }: { mode: string }) {
   return (
-    <div className="card" style={{ padding: 16, marginTop: 12, lineHeight: 1.55, fontSize: 14 }}>
+    <div style={{ lineHeight: 1.55, fontSize: 14 }}>
       <div style={{ fontWeight: 900, marginBottom: 6 }}>Бильярд — {mode === '9ball' ? '9 Ball' : '8 Ball'}</div>
       {mode === '9ball' ? <>
         <p>На столе девять шаров ромбом. Первым касанием биток обязан попасть в шар с минимальным номером на столе.</p>

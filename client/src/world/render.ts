@@ -56,6 +56,7 @@ function shadow(ctx: CanvasRenderingContext2D, v: View, o: WorldObject) {
 // only objects near the player get a caption, nearest first, and any
 // caption that would overlap an already-placed one is dropped.
 let labelPlayer = { x: 52, y: 67 };
+let labelView = { w: 1200, h: 800 };
 let labelQueue: { x: number; y: number; text: string; size: number; color: string; dist: number }[] = [];
 let currentObj: WorldObject | null = null;
 function label(_ctx: CanvasRenderingContext2D, x: number, y: number, text: string, size: number, color = '#f5e7c1') {
@@ -70,7 +71,7 @@ function flushLabels(ctx: CanvasRenderingContext2D) {
   for (const l of labelQueue.slice(0, 7)) {
     ctx.font = `700 ${l.size}px Georgia, serif`;
     const w = ctx.measureText(l.text).width + 14, h = l.size * 1.75;
-    const rect = { x: l.x - w / 2, y: l.y - h / 2, w, h };
+    const rect = { x: Math.max(4, Math.min(labelView.w - w - 4, l.x - w / 2)), y: Math.max(4, l.y - h / 2), w, h };
     if (placed.some(r => rect.x < r.x + r.w + 4 && rect.x + rect.w + 4 > r.x && rect.y < r.y + r.h + 3 && rect.y + rect.h + 3 > r.y)) continue;
     placed.push(rect);
     ctx.save();
@@ -80,7 +81,7 @@ function flushLabels(ctx: CanvasRenderingContext2D) {
     ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
     ctx.strokeStyle = 'rgba(201,164,74,.55)'; ctx.lineWidth = 1; ctx.stroke();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = l.color; ctx.fillText(l.text, l.x, l.y + 1);
+    ctx.fillStyle = l.color; ctx.fillText(l.text, rect.x + w / 2, rect.y + h / 2 + 1);
     ctx.restore();
   }
   labelQueue = [];
@@ -262,7 +263,7 @@ export function drawFloors(ctx: CanvasRenderingContext2D, v: View) {
 }
 
 /* ---------------- walls ---------------- */
-export function drawWalls(ctx: CanvasRenderingContext2D, v: View, front: boolean, player: { x: number; y: number }) {
+export function drawWalls(ctx: CanvasRenderingContext2D, v: View, front: boolean, player: { x: number; y: number }, chars: { x: number; y: number }[] = []) {
   for (const r of ROOMS) {
     const edges: { x: number; y: number; w: number; h: number; back: boolean }[] = [
       { x: r.x, y: r.y - 0.45, w: r.w, h: 0.45, back: true },
@@ -293,10 +294,14 @@ export function drawWalls(ctx: CanvasRenderingContext2D, v: View, front: boolean
           }
           continue;
         }
-        const height = e.back ? 2.9 : 0.55;
-        const nearPlayer = !e.back && Math.abs(player.x - (px + 0.5)) < 3 && Math.abs(player.y - (py + 0.5)) < 3;
+        const height = e.back ? 2.9 : 0.34;
+        // front walls must never slice through a character (player or NPC):
+        // fade any segment close to a character standing behind it
+        const nearPlayer = !e.back && [player, ...chars].some(ch =>
+          Math.abs(ch.x - (px + 0.5)) < 2.6 && Math.abs(ch.y - (py + 0.5)) < 2.6 &&
+          ch.x + ch.y < px + py + 1.6);
         ctx.save();
-        if (nearPlayer) ctx.globalAlpha = 0.35;
+        if (nearPlayer) ctx.globalAlpha = 0.16;
         box(ctx, v, px, py, horiz ? 1 : 0.45, horiz ? 0.45 : 1, height,
           shade(r.wall, 1.35), shade(r.wall, 0.92), shade(r.wall, 0.72));
         if (e.back) {
@@ -760,7 +765,7 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
     }
     case 'column': {
       shadow(ctx, v, o);
-      const base = o.c1 ?? '#d8d0bc';
+      const base = o.c1 && o.c1 !== '#14141c' ? o.c1 : '#e9dfc8';
       const cx0 = o.x + o.w / 2, cy0 = o.y + o.h / 2;
       // stepped square plinth (iso boxes) + torus rings
       box(ctx, v, o.x - 0.22, o.y - 0.22, o.w + 0.44, o.h + 0.44, 0.20, shade(base, 0.95), shade(base, 0.72), shade(base, 0.58));
@@ -770,8 +775,8 @@ export function drawObject(ctx: CanvasRenderingContext2D, v: View, o: WorldObjec
       const topP = proj(v, cx0, cy0, topZ), botP = proj(v, cx0, cy0, botZ);
       // tapered shaft with cylindrical gradient + marble veins
       const g = ctx.createLinearGradient(p.x - wpx, 0, p.x + wpx, 0);
-      g.addColorStop(0, shade(base, 0.42)); g.addColorStop(0.32, shade(base, 1.14));
-      g.addColorStop(0.62, shade(base, 0.92)); g.addColorStop(1, shade(base, 0.38));
+      g.addColorStop(0, shade(base, 0.62)); g.addColorStop(0.32, shade(base, 1.22));
+      g.addColorStop(0.62, shade(base, 1.02)); g.addColorStop(1, shade(base, 0.58));
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.moveTo(p.x - wpx, botP.y);
@@ -1602,8 +1607,10 @@ export interface SceneEntity {
 
 /** Full scene: floors, back walls, depth-sorted objects+entities, front walls. */
 export function drawScene(ctx: CanvasRenderingContext2D, v: View, entities: SceneEntity[],
-  opts: { time: number; player: { x: number; y: number }; route?: { x: number; y: number }[] }) {
+  opts: { time: number; player: { x: number; y: number }; route?: { x: number; y: number }[];
+    selectedId?: string | null }) {
   labelPlayer = opts.player;
+  labelView = { w: v.w, h: v.h };
   labelQueue = [];
   drawFloors(ctx, v);
   drawWalls(ctx, v, false, opts.player);
@@ -1628,11 +1635,30 @@ export function drawScene(ctx: CanvasRenderingContext2D, v: View, entities: Scen
   const items: Item[] = [];
   for (const o of OBJECTS) {
     if (o.kind === 'rug') continue;
-    const depth = o.x + o.w / 2 + o.y + o.h / 2 + (o.kind === 'chandelier' || o.kind === 'lamp' ? 6 : 0);
+    // depth by the FRONT footprint corner for floor objects so characters
+    // behind a table are occluded by it and characters in front draw over it;
+    // centre depth made walls/tables slice through NPCs (owner report)
+    const wallDecor = o.tall && !o.solid;
+    const depth = (wallDecor ? o.x + o.w / 2 + o.y + o.h / 2 : o.x + o.w + o.y + o.h)
+      + (o.kind === 'chandelier' || o.kind === 'lamp' ? 6 : 0);
     // fade tall objects standing between camera and player
     const occludes = o.tall && (o.x + o.w / 2 + o.y + o.h / 2) > (opts.player.x + opts.player.y) &&
       Math.abs((o.x + o.w / 2) - opts.player.x) < 2.6 && Math.abs((o.y + o.h / 2) - opts.player.y) < 2.6;
-    items.push({ depth, fn: () => { currentObj = o; drawObjectCached(ctx, v, o, opts.time, occludes ? 0.32 : 1); currentObj = null; } });
+    items.push({ depth, fn: () => {
+      if (opts.selectedId && o.objectId === opts.selectedId) {
+        const c = proj(v, o.x + o.w / 2, o.y + o.h / 2);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,215,106,.95)';
+        ctx.lineWidth = Math.max(2, 3 * v.zoom);
+        ctx.setLineDash([8 * v.zoom, 6 * v.zoom]);
+        ctx.lineDashOffset = -opts.time * 30;
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y + 4 * v.zoom, (o.w * TW * 0.34 + 10) * v.zoom, (o.h * TH * 0.55 + 8) * v.zoom, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      currentObj = o; drawObjectCached(ctx, v, o, opts.time, occludes ? 0.32 : 1); currentObj = null;
+    } });
   }
   for (const e of entities) {
     const p = proj(v, e.x, e.y);
@@ -1641,7 +1667,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, v: View, entities: Scen
   items.sort((a, b) => a.depth - b.depth);
   for (const it of items) it.fn();
   drawLighting(ctx, v, opts.time);
-  drawWalls(ctx, v, true, opts.player);
+  drawWalls(ctx, v, true, opts.player, entities);
   flushLabels(ctx);
   // vignette
   const vg = ctx.createRadialGradient(v.w / 2, v.h / 2, Math.min(v.w, v.h) * 0.42, v.w / 2, v.h / 2, Math.max(v.w, v.h) * 0.78);

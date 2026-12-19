@@ -27,24 +27,172 @@ export const RARITY: Record<string, string> = {
 const RARITY_ORDER: Record<string, number> = { common: 0, uncommon: 1, rare: 2, epic: 3, legendary: 4, mythic: 5 };
 export const CATEGORY_NAMES: Record<string, string> = Object.fromEntries(CATEGORIES);
 
+/* ---------- Человеческие названия вместо технических id ----------
+ * Сервер/коллекции могут отдавать бонус как "frame:black_diamond",
+ * "title:Casino Legend", "background:midnight", "item:<id>", объект или
+ * мусор вроде "[object Object]"/"undefined". Пользователь этого видеть
+ * не должен — всё проходит через formatRewardLabel/itemDisplayName. */
+const CATEGORY_SINGULAR: Record<string, string> = {
+  frame: 'Рамка', title: 'Титул', background: 'Фон', avatar: 'Аватар',
+  card_back: 'Рубашка карт', chip_style: 'Стиль фишек', victory_anim: 'Анимация победы',
+  win_sound: 'Звук победы', clothing: 'Костюм', shoes: 'Обувь', glasses: 'Очки',
+  hat: 'Шляпа', mask: 'Маска', jewelry: 'Цепочка', watch: 'Часы', bag: 'Сумка',
+  gloves: 'Перчатки', accessory: 'Аксессуар', aura: 'Аура', emoji: 'Реакция',
+  cue: 'Кий', table: 'Стол бильярда', balls: 'Шары', case: 'Чехол для кия',
+  aim: 'Прицел', effect: 'Эффект бильярда', item: 'Предмет',
+};
+const TECHNICAL_RE = /^(\[object [^\]]*\]|undefined|null|nan)$/i;
+export function prettifyId(raw: string): string {
+  return raw.replace(/[_-]+/g, ' ').trim().split(/\s+/)
+    .map(w => w ? w[0].toUpperCase() + w.slice(1) : w).join(' ');
+}
+/** "frame:black_diamond" -> "Рамка Black Diamond"; объект/мусор -> fallback. */
+export function formatRewardLabel(raw: unknown, items?: Item[], fallback = 'Косметический бонус'): string {
+  if (raw == null) return fallback;
+  if (typeof raw === 'object') {
+    const o: any = raw;
+    const inner = o.name ?? o.title ?? o.label ?? o.id ?? o.itemId ?? o.bonus;
+    return inner == null || inner === raw ? fallback : formatRewardLabel(inner, items, fallback);
+  }
+  const str = String(raw).trim();
+  if (!str || TECHNICAL_RE.test(str)) return fallback;
+  const m = str.match(/^([a-z][a-z0-9_]*):(.+)$/i);
+  if (m) {
+    const [, kind, rest] = m;
+    if (kind === 'item') {
+      const found = items?.find(i => i.id === rest);
+      return found ? itemDisplayName(found) : prettifyId(rest);
+    }
+    const label = CATEGORY_SINGULAR[kind] ?? prettifyId(kind);
+    const found = items?.find(i => i.id === rest);
+    const name = found ? itemDisplayName(found).replace(new RegExp(`^${label}\\s+`, 'i'), '') : prettifyId(rest);
+    return `${label} ${name}`;
+  }
+  // голый snake_case id без пробелов — тоже технический
+  if (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(str)) return prettifyId(str);
+  return str;
+}
+export function itemDisplayName(item: Item): string {
+  const name = String(item?.name ?? '').trim();
+  if (name && !TECHNICAL_RE.test(name) && !/^[a-z][a-z0-9_]*:/.test(name)
+      && !/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(name)) return name;
+  if (name.includes(':')) return formatRewardLabel(name, undefined, '');
+  const label = CATEGORY_SINGULAR[item?.category] ?? 'Предмет';
+  const base = prettifyId(String(item?.id ?? '').replace(new RegExp(`^${item?.category}[_-]`, 'i'), ''));
+  return base ? `${label} ${base}` : label;
+}
+const CATEGORY_DESC: Record<string, string> = {
+  frame: 'Рамка вокруг аватара в профиле и за столами.',
+  title: 'Титул под ником — виден друзьям и соперникам.',
+  background: 'Фон профиля и стола.',
+  card_back: 'Рубашка карт в карточных играх.',
+  chip_style: 'Стиль ваших фишек на столах.',
+  victory_anim: 'Анимация при выигрыше.',
+  win_sound: 'Звук при выигрыше.',
+  cue: 'Кий для бильярда — только внешний вид.',
+  table: 'Сукно и оформление бильярдного стола.',
+  balls: 'Дизайн шаров для бильярда.',
+  case: 'Чехол для кия в профиле.',
+  aim: 'Стиль линии прицела в бильярде.',
+  effect: 'Эффект ударов в бильярде.',
+  aura: 'Свечение вокруг персонажа.',
+  avatar: 'Аватар персонажа.',
+};
+export function itemDescription(item: Item): string {
+  const own = String((item as any)?.description ?? (item as any)?.desc ?? '').trim();
+  if (own && !TECHNICAL_RE.test(own) && !/^[a-z][a-z0-9_]*:/.test(own)) return own;
+  const base = CATEGORY_DESC[item.category]
+    ?? `${(CATEGORY_NAMES[item.category] ?? 'Предмет').replace(/^\S+\s/, '')} для персонажа.`;
+  return `${base} Косметика: на шансы и выплаты не влияет.`;
+}
+export function safeText(raw: unknown, fallback = ''): string {
+  if (raw == null || typeof raw === 'object') return fallback;
+  const str = String(raw).trim();
+  return !str || TECHNICAL_RE.test(str) ? fallback : str;
+}
+
+/* ---------- Предпочтения ставок (localStorage) ----------
+ * Формат (игры читают именно это):
+ *   lc-bet-prefs = JSON {defaultBet, rememberLast, alwaysMin,
+ *                        confirmLarge, confirmThreshold}
+ *   lc-bet-<game> = последняя ставка игры, число строкой ("250"),
+ *                   пишется recordBet() при rememberLast.
+ * Серверный /api/settings произвольных полей не хранит (фиксированные
+ * колонки), поэтому источник правды — localStorage. */
+export interface BetPrefs {
+  defaultBet: number; rememberLast: boolean; alwaysMin: boolean;
+  confirmLarge: boolean; confirmThreshold: number;
+}
+export const BET_PREFS_KEY = 'lc-bet-prefs';
+export const DEFAULT_BET_PREFS: BetPrefs = {
+  defaultBet: 10, rememberLast: true, alwaysMin: false,
+  confirmLarge: false, confirmThreshold: 1000,
+};
+export function loadBetPrefs(): BetPrefs {
+  try {
+    const raw = localStorage.getItem(BET_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_BET_PREFS };
+    const o = JSON.parse(raw);
+    const num = (v: any, d: number) => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : d;
+    return {
+      defaultBet: num(o.defaultBet, DEFAULT_BET_PREFS.defaultBet),
+      rememberLast: o.rememberLast !== false,
+      alwaysMin: !!o.alwaysMin,
+      confirmLarge: !!o.confirmLarge,
+      confirmThreshold: num(o.confirmThreshold, DEFAULT_BET_PREFS.confirmThreshold),
+    };
+  } catch { return { ...DEFAULT_BET_PREFS }; }
+}
+export function saveBetPrefs(prefs: BetPrefs): BetPrefs {
+  const clean = { ...loadBetPrefs(), ...prefs };
+  try { localStorage.setItem(BET_PREFS_KEY, JSON.stringify(clean)); } catch { /* ignore */ }
+  return clean;
+}
+/** Стартовая ставка игры: alwaysMin > последняя (lc-bet-<game>) > defaultBet. */
+export function resolveInitialBet(game: string, min: number, max?: number): number {
+  const prefs = loadBetPrefs();
+  let bet = prefs.defaultBet;
+  if (prefs.alwaysMin) bet = min;
+  else if (prefs.rememberLast) {
+    try {
+      const last = Number(localStorage.getItem(`lc-bet-${game}`));
+      if (Number.isFinite(last) && last > 0) bet = last;
+    } catch { /* ignore */ }
+  }
+  bet = Math.max(min, Math.floor(bet) || min);
+  if (max !== undefined && max >= min) bet = Math.min(max, bet);
+  return bet;
+}
+export function recordBet(game: string, amount: number): void {
+  if (!loadBetPrefs().rememberLast || !(amount > 0)) return;
+  try { localStorage.setItem(`lc-bet-${game}`, String(Math.floor(amount))); } catch { /* ignore */ }
+}
+export function shouldConfirmBet(amount: number): boolean {
+  const prefs = loadBetPrefs();
+  return prefs.confirmLarge && amount >= prefs.confirmThreshold;
+}
+
 export function ItemPreview({ item, size = 64 }: { item: Item; size?: number }) {
-  const v = item.visual;
+  const v = item.visual ?? ({} as Item['visual']);
   const hue = v.hue ?? 45;
+  const gradId = `ip-${String(item.id).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+  const icon = safeText(v.icon, '✦');
+  const showIconText = icon.length > 2 && !/^[a-z0-9_:\s-]+$/i.test(icon);
   return (
-    <svg viewBox="0 0 100 100" width={size} height={size} role="img" aria-label={item.name}>
+    <svg viewBox="0 0 100 100" width={size} height={size} role="img" aria-label={itemDisplayName(item)}>
       <defs>
-        <radialGradient id={`ip-${item.id}`} cx="42%" cy="34%" r="80%">
-          <stop offset="0%" stopColor={v.c2} stopOpacity="0.55" />
-          <stop offset="60%" stopColor={v.c1} />
+        <radialGradient id={gradId} cx="42%" cy="34%" r="80%">
+          <stop offset="0%" stopColor={v.c2 ?? '#d4af37'} stopOpacity="0.55" />
+          <stop offset="60%" stopColor={v.c1 ?? '#1c1c26'} />
           <stop offset="100%" stopColor="#0a0a10" />
         </radialGradient>
       </defs>
-      <rect width="100" height="100" rx="16" fill={`url(#ip-${item.id})`} />
+      <rect width="100" height="100" rx="16" fill={`url(#${gradId})`} />
       <circle cx="50" cy="46" r="27" fill="none" stroke={`hsl(${hue} 85% 68%)`} strokeOpacity="0.5" strokeWidth="1.6" />
-      <text x="50" y="60" textAnchor="middle" fontSize="34">{v.icon.length <= 2 ? v.icon : '✦'}</text>
-      {v.icon.length > 2 && (
+      <text x="50" y="60" textAnchor="middle" fontSize="34">{icon.length <= 2 ? icon : '✦'}</text>
+      {showIconText && (
         <text x="50" y="88" textAnchor="middle" fontSize="10.5" fill="#f4ecd9" fontWeight="700">
-          {v.icon.slice(0, 12)}
+          {icon.slice(0, 12)}
         </text>
       )}
     </svg>
@@ -71,7 +219,7 @@ export function Shop({ ctx, items, initialCat }: { ctx: Ctx; items: Item[]; init
     let list = items.filter(i =>
       (cat === 'all' || i.category === cat) &&
       (rarityFilter === 'all' || i.rarity === rarityFilter) &&
-      i.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+      itemDisplayName(i).toLowerCase().includes(search.trim().toLowerCase()) &&
       (filter === 'all' ||
         (filter === 'chips' && i.priceChips > 0) ||
         (filter === 'pearls' && i.pricePearls > 0) ||
@@ -87,7 +235,7 @@ export function Shop({ ctx, items, initialCat }: { ctx: Ctx; items: Item[]; init
       rarity: (a, b) => RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity],
       level: (a, b) => a.levelReq - b.levelReq,
       new: (a, b) => items.indexOf(b) - items.indexOf(a),
-      name: (a, b) => a.name.localeCompare(b.name, 'ru'),
+      name: (a, b) => itemDisplayName(a).localeCompare(itemDisplayName(b), 'ru'),
       available: (a, b) => {
         const score = (i: Item) => owned.has(i.id) ? 2 : level < i.levelReq ? 1 : 0;
         return score(a) - score(b) || priceOf(a) - priceOf(b);
@@ -102,7 +250,7 @@ export function Shop({ ctx, items, initialCat }: { ctx: Ctx; items: Item[]; init
       await api.post('/api/shop/buy', { itemId: item.id });
       audio.purchase(); haptic('success');
       await api.post('/api/shop/equip', { itemId: item.id }).catch(() => {});
-      ctx.toast(`Куплено: ${item.name}`);
+      ctx.toast(`Куплено: ${itemDisplayName(item)}`);
       await ctx.refresh();
     } catch (e: any) { ctx.toast(e.message); }
     finally { setBusy(false); }
@@ -129,9 +277,10 @@ export function Shop({ ctx, items, initialCat }: { ctx: Ctx; items: Item[]; init
         <div style={{ flex: 1, minWidth: 0 }}>
           {preview ? (
             <>
-              <div style={{ fontWeight: 900 }}>{preview.name}</div>
-              <div className={`rarity-${preview.rarity}`} style={{ fontWeight: 800 }}>{RARITY[preview.rarity]}</div>
-              <div className="muted">{CATEGORY_NAMES[preview.category] ?? preview.category} · нужен уровень {preview.levelReq}</div>
+              <div style={{ fontWeight: 900 }}>{itemDisplayName(preview)}</div>
+              <div className={`rarity-${preview.rarity}`} style={{ fontWeight: 800 }}>{RARITY[preview.rarity] ?? 'Обычный'}</div>
+              <div className="muted">{itemDescription(preview)}</div>
+              <div className="muted">{CATEGORY_NAMES[preview.category] ?? CATEGORY_SINGULAR[preview.category] ?? 'Предмет'} · нужен уровень {preview.levelReq}</div>
               <div style={{ fontWeight: 800, margin: '4px 0' }}>
                 {preview.priceChips > 0 ? `🪙 ${fmt(preview.priceChips)}` : `💎 ${fmt(preview.pricePearls)}`}
               </div>
@@ -196,10 +345,14 @@ export function Shop({ ctx, items, initialCat }: { ctx: Ctx; items: Item[]; init
               <div className={`preview ${item.rarity === 'mythic' ? 'mythic-shine' : ''}`}>
                 <ItemPreview item={item} size={78} />
               </div>
-              <div style={{ fontWeight: 800, fontSize: 14 }}>{item.name}</div>
-              <div className={`rarity-${item.rarity}`} style={{ fontSize: 12.5, fontWeight: 800 }}>{RARITY[item.rarity]}</div>
+              <div style={{ fontWeight: 800, fontSize: 14 }}>{itemDisplayName(item)}</div>
+              <div className={`rarity-${item.rarity}`} style={{ fontSize: 12.5, fontWeight: 800 }}>{RARITY[item.rarity] ?? 'Обычный'}</div>
+              <div className="muted" style={{
+                fontSize: 11.5, lineHeight: 1.35, display: '-webkit-box',
+                WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+              }}>{itemDescription(item)}</div>
               <div className="muted" style={{ fontSize: 12 }}>
-                {CATEGORY_NAMES[item.category] ?? item.category} · ур. {item.levelReq}
+                {CATEGORY_NAMES[item.category] ?? CATEGORY_SINGULAR[item.category] ?? 'Предмет'} · ур. {item.levelReq}
               </div>
               <div style={{ fontWeight: 900, marginTop: 4 }}>
                 {isOwned ? (isOn ? '✓ Надето' : '✓ У вас есть')
@@ -289,7 +442,7 @@ export function Quests({ ctx }: { ctx: Ctx }) {
   const questRow = (q: any) => (
     <div className="quest-row" key={q.id}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontWeight: 700 }}>{q.name}</div>
+        <div style={{ fontWeight: 700 }}>{safeText(q.name, 'Задание')}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 }}>
           <div className="progress"><div style={{ width: `${Math.min(100, q.progress / q.target * 100)}%` }} /></div>
           <span className="muted">{fmt(q.progress)}/{fmt(q.target)}</span>
@@ -352,12 +505,12 @@ export function Path({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   const me = ctx.me;
   const rewards = me.levelRewards as any[];
   const available = rewards.filter(r => r.available);
-  const itemName = (id?: string) => items.find(i => i.id === id)?.name;
   const describe = (r: any) => [
     r.chips ? `🪙 ${fmt(r.chips)}` : '',
     r.pearls ? `💎 ${r.pearls}` : '',
-    r.itemId ? `🎁 ${itemName(r.itemId) ?? r.itemId}` : '',
-    r.title ? `👑 Титул «${r.title}»` : '',
+    r.itemId ? `🎁 ${formatRewardLabel(`item:${r.itemId}`, items)}` : '',
+    r.title ? `👑 ${formatRewardLabel(String(r.title).includes(':') ? r.title : `title:${r.title}`, items)}` : '',
+    r.bonus ? `🎁 ${formatRewardLabel(r.bonus, items)}` : '',
   ].filter(Boolean).join(' · ');
 
   const claim = async (level: number) => {
@@ -527,6 +680,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   const [fair, setFair] = useState({ game: 'mines', serverSeed: '', clientSeed: me.user.clientSeed, nonce: '', mines: 3 });
   const [fairResult, setFairResult] = useState<any>(null);
   const [outfitName, setOutfitName] = useState('');
+  const [betPrefs, setBetPrefs] = useState<BetPrefs>(loadBetPrefs);
+  const updateBetPrefs = (patch: Partial<BetPrefs>) => setBetPrefs(saveBetPrefs({ ...betPrefs, ...patch }));
   const ownedItems = items.filter(i => me.inventory.includes(i.id));
   const titles = ownedItems.filter(i => i.category === 'title');
 
@@ -567,7 +722,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
       <div className="card" style={{ textAlign: 'center' }}>
         <Character appearance={me.user.appearance} equipped={me.equipped} items={items} size={196} />
         <div style={{ fontWeight: 900, fontSize: 20, marginTop: 10 }}>{me.user.nickname}</div>
-        {s.title && <div style={{ color: 'var(--gold2)', fontWeight: 800 }}>👑 {s.title}</div>}
+        {safeText(s.title) && <div style={{ color: 'var(--gold2)', fontWeight: 800 }}>👑 {formatRewardLabel(String(s.title).includes(':') ? s.title : `title:${s.title}`, items).replace(/^Титул\s+/, '')}</div>}
         <div className="muted">
           Уровень {me.user.level} · {fmt(me.user.xp)} XP
           {me.user.createdAt ? ` · с нами с ${new Date(me.user.createdAt).toLocaleDateString('ru-RU')}` : ''}
@@ -592,8 +747,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           <div className="cat-row" style={{ justifyContent: 'center' }}>
             <button className={`cat-chip ${!s.title ? 'active' : ''}`} onClick={() => saveSettings({ title: '' })}>Без титула</button>
             {titles.map(t => (
-              <button key={t.id} className={`cat-chip ${s.title === t.name ? 'active' : ''}`}
-                onClick={() => saveSettings({ title: t.name })}>👑 {t.name}</button>
+              <button key={t.id} className={`cat-chip ${s.title === itemDisplayName(t) ? 'active' : ''}`}
+                onClick={() => saveSettings({ title: itemDisplayName(t) })}>👑 {itemDisplayName(t)}</button>
             ))}
           </div>
         )}
@@ -616,7 +771,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           <h3 style={{ marginTop: 0 }}>По играм</h3>
           {Object.entries(stats.perGame).map(([game, g]: any) => (
             <div key={game} className="lb-row">
-              <span>{GAME_NAMES[game] ?? game}</span>
+              <span>{GAME_NAMES[game] ?? prettifyId(String(game))}</span>
               <span className="muted">{fmt(g.rounds)} раундов · {fmt(g.wins)} побед</span>
             </div>
           ))}
@@ -629,8 +784,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           {ownedItems.map(item => (
             <button key={item.id} className={`cat-chip ${me.equipped[item.category] === item.id ? 'active' : ''}`}
-              onClick={() => equip(item)} title={`${item.name} · ${CATEGORY_NAMES[item.category] ?? item.category}`}>
-              {item.visual.icon.length <= 2 ? item.visual.icon : '✦'} {item.name}
+              onClick={() => equip(item)} title={`${itemDisplayName(item)} · ${itemDescription(item)}`}>
+              {safeText(item.visual?.icon, '✦').length <= 2 ? safeText(item.visual?.icon, '✦') : '✦'} {itemDisplayName(item)}
             </button>
           ))}
         </div>
@@ -653,7 +808,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           };
           return (
             <div key={i} className="lb-row">
-              <span>{o ? `👔 ${o.name}` : <span className="muted">Слот {i + 1} · пусто</span>}</span>
+              <span>{o ? `👔 ${safeText(o.name, `Образ ${i + 1}`)}` : <span className="muted">Слот {i + 1} · пусто</span>}</span>
               <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="cat-chip" onClick={saveToSlot}>{o ? 'Перезаписать' : 'Сохранить сюда'}</button>
                 {o && (
@@ -700,8 +855,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
               borderColor: `hsl(${hue} 80% 62% / .65)`,
               filter: a.unlocked ? undefined : 'grayscale(.75)',
             }}>{a.icon ?? '🏅'}</div>
-            <div style={{ fontWeight: 800, fontSize: 13.5 }}>{a.name}</div>
-            <div className="muted" style={{ fontSize: 12 }}>{a.desc}</div>
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>{safeText(a.name, 'Достижение')}</div>
+            <div className="muted" style={{ fontSize: 12 }}>{safeText(a.desc)}</div>
             <div className="progress" style={{ margin: '7px 0 4px' }}>
               <div style={{ width: `${Math.min(100, (a.progress ?? 0) / a.target * 100)}%` }} />
             </div>
@@ -719,16 +874,59 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           <div className="card">
             <h3 style={{ marginTop: 0 }}>По уровню</h3>
             {leaderboard.byLevel.slice(0, 10).map((r: any, i: number) => (
-              <div key={i} className="lb-row"><span>{i + 1}. {r.nickname}</span><span>ур. {r.level} · {fmt(r.xp)} XP</span></div>
+              <div key={i} className="lb-row"><span>{i + 1}. {safeText(r.nickname, 'Игрок')}</span><span>ур. {r.level} · {fmt(r.xp)} XP</span></div>
             ))}
             <h3>По максимальному множителю</h3>
             {leaderboard.byMultiplier.slice(0, 10).map((r: any, i: number) => (
-              <div key={i} className="lb-row"><span>{i + 1}. {r.nickname}</span><span>×{r.maxMultiplier}</span></div>
+              <div key={i} className="lb-row"><span>{i + 1}. {safeText(r.nickname, 'Игрок')}</span><span>×{r.maxMultiplier}</span></div>
             ))}
             <div className="muted">Лидерборда по балансу нет специально: фишки не имеют ценности.</div>
           </div>
         </>
       )}
+
+      <div className="section-title">Ставки</div>
+      <div className="card">
+        <div className="muted" style={{ marginBottom: 8 }}>
+          Как игры подставляют ставку при открытии. Хранится на этом устройстве.
+        </div>
+        <div style={{ fontWeight: 800, marginBottom: 6 }}>Ставка по умолчанию</div>
+        <div className="cat-row" style={{ marginTop: 0 }}>
+          {[10, 25, 50, 100, 250, 500, 1000].map(v => (
+            <button key={v} className={`cat-chip ${betPrefs.defaultBet === v ? 'active' : ''}`}
+              onClick={() => updateBetPrefs({ defaultBet: v })}>{fmt(v)}</button>
+          ))}
+          <input type="number" min={1} value={betPrefs.defaultBet} aria-label="Ставка по умолчанию"
+            style={{ width: 96, padding: '8px 10px', borderRadius: 12 }}
+            onChange={e => updateBetPrefs({ defaultBet: Math.max(1, Math.floor(Number(e.target.value)) || 1) })} />
+        </div>
+        <div className="setting-row">
+          <label>Запоминать последнюю ставку каждой игры</label>
+          <button className={`switch ${betPrefs.rememberLast ? 'on' : ''}`} aria-label="Запоминать последнюю ставку"
+            onClick={() => updateBetPrefs({ rememberLast: !betPrefs.rememberLast })} />
+        </div>
+        <div className="setting-row">
+          <label>Всегда начинать с минимальной ставки</label>
+          <button className={`switch ${betPrefs.alwaysMin ? 'on' : ''}`} aria-label="Всегда минимальная ставка"
+            onClick={() => updateBetPrefs({ alwaysMin: !betPrefs.alwaysMin })} />
+        </div>
+        <div className="setting-row">
+          <label>Подтверждать крупные ставки</label>
+          <button className={`switch ${betPrefs.confirmLarge ? 'on' : ''}`} aria-label="Подтверждать крупные ставки"
+            onClick={() => updateBetPrefs({ confirmLarge: !betPrefs.confirmLarge })} />
+        </div>
+        {betPrefs.confirmLarge && (
+          <div className="setting-row">
+            <label>Крупная ставка — от, фишек</label>
+            <input type="number" min={1} value={betPrefs.confirmThreshold} aria-label="Порог крупной ставки"
+              style={{ width: 110, padding: '8px 10px', borderRadius: 12 }}
+              onChange={e => updateBetPrefs({ confirmThreshold: Math.max(1, Math.floor(Number(e.target.value)) || 1) })} />
+          </div>
+        )}
+        <div className="muted" style={{ fontSize: 12 }}>
+          Порядок: «всегда минимальная» важнее запомненной, запомненная — важнее ставки по умолчанию.
+        </div>
+      </div>
 
       <div className="section-title">Звук и музыка</div>
       <div className="card">
@@ -898,7 +1096,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           <div className="card">
             {history.slice(0, 15).map((r: any) => (
               <div key={r.id} className="lb-row">
-                <span>{GAME_NAMES[r.game] ?? r.game}</span>
+                <span>{GAME_NAMES[r.game] ?? prettifyId(String(r.game ?? 'игра'))}</span>
                 <span className="muted">ставка {fmt(r.bet)} · ×{r.multiplier}</span>
                 <span style={{ color: r.payout > r.bet ? 'var(--emerald)' : '#ff8a8e', fontWeight: 800 }}>
                   {r.payout - r.bet >= 0 ? '+' : ''}{fmt(r.payout - r.bet)}

@@ -90,6 +90,104 @@ describe('durak: rules units', () => {
   });
 });
 
+describe('durak: regression — defended, attacked, passed, hand empty', () => {
+  // Build a state with every card accounted for: named hands/table/deck,
+  // everything else in discard.
+  function craftedState(hands: Card[][], deckCards: Card[], attacker: number): DurakState {
+    const s = newGame({ players: hands.length, deck: 36, mode: 'podkidnoy' }, seededRng(1));
+    const used = new Set([...hands.flat(), ...deckCards].map(c => `${c.suit}:${c.rank}`));
+    const rest: Card[] = [];
+    for (const suit of [0, 1, 2, 3] as const) for (let rank = 6; rank <= 14; rank++)
+      if (!used.has(`${suit}:${rank}`)) rest.push({ suit, rank });
+    s.players = hands.map(hand => ({ hand: [...hand], out: false, place: null }));
+    s.deck = [...deckCards]; s.discard = rest; s.table = []; s.passed = [];
+    s.trumpSuit = 1; s.trumpCard = { suit: 1, rank: 6 };
+    s.attacker = attacker; s.defender = (attacker + 1) % hands.length;
+    s.phase = 'attack'; s.defenderHandAtStart = hands[s.defender].length;
+    s.loser = null; s.draw = false; s.surrendered = null;
+    return s;
+  }
+
+  it('empty hand after pass with non-empty deck draws back up to 6', () => {
+    const deckCards: Card[] = [6, 7, 8, 9, 10, 11, 12, 13].map(rank => ({ suit: 2, rank }));
+    const s = craftedState(
+      [[{ suit: 0, rank: 6 }], [{ suit: 0, rank: 7 }, { suit: 3, rank: 8 }, { suit: 3, rank: 9 }]],
+      deckCards, 0);
+    applyAction(s, 0, { type: 'attack', card: { suit: 0, rank: 6 } });
+    expect(s.players[0].hand.length).toBe(0);
+    applyAction(s, 1, { type: 'defend', card: { suit: 0, rank: 7 }, targetIndex: 0 });
+    expect(s.phase).toBe('throw');
+    expect(legalActions(s, 0).some(a => a.type === 'pass')).toBe(true);
+    applyAction(s, 0, { type: 'pass' }); // бито
+    expect(s.phase).toBe('attack');
+    expect(s.players[0].hand.length).toBe(6); // добор, карты не исчезли
+    expect(s.players[0].out).toBe(false);
+    expect(checkInvariants(s)).toBeNull();
+  });
+
+  it('empty hand after pass with empty deck exits and finishes the game', () => {
+    const s = craftedState(
+      [[{ suit: 0, rank: 6 }], [{ suit: 0, rank: 7 }, { suit: 3, rank: 8 }]], [], 0);
+    applyAction(s, 0, { type: 'attack', card: { suit: 0, rank: 6 } });
+    applyAction(s, 1, { type: 'defend', card: { suit: 0, rank: 7 }, targetIndex: 0 });
+    applyAction(s, 0, { type: 'pass' });
+    expect(s.phase).toBe('finished');
+    expect(s.players[0].out).toBe(true);
+    expect(s.loser).toBe(1);
+    expect(checkInvariants(s)).toBeNull();
+  });
+
+  it('surrender works for a non-actor at any stage', () => {
+    const s = craftedState(
+      [[{ suit: 0, rank: 6 }, { suit: 0, rank: 8 }], [{ suit: 0, rank: 7 }, { suit: 3, rank: 8 }],
+       [{ suit: 2, rank: 9 }, { suit: 3, rank: 10 }]],
+      [{ suit: 2, rank: 6 }, { suit: 2, rank: 7 }, { suit: 2, rank: 8 }], 0);
+    expect(currentActor(s)).toBe(0);
+    applyAction(s, 2, { type: 'surrender' }); // не его ход
+    expect(s.players[2].out).toBe(true);
+    expect(s.phase).not.toBe('finished');
+    const actor = currentActor(s)!;
+    expect(s.players[actor].out).toBe(false);
+    expect(legalActions(s, actor).filter(a => a.type !== 'surrender').length).toBeGreaterThan(0);
+    expect(checkInvariants(s)).toBeNull();
+  });
+
+  it('surrender does not leave an out player as attacker (deadlock)', () => {
+    const s = craftedState(
+      [[], [{ suit: 0, rank: 7 }], [{ suit: 3, rank: 8 }], [{ suit: 2, rank: 9 }]], [], 1);
+    applyAction(s, 3, { type: 'surrender' });
+    expect(s.phase).not.toBe('finished');
+    const actor = currentActor(s)!;
+    expect(actor).not.toBeNull();
+    expect(s.players[actor].out).toBe(false);
+    expect(legalActions(s, actor).filter(a => a.type !== 'surrender').length).toBeGreaterThan(0);
+    expect(checkInvariants(s)).toBeNull();
+  });
+
+  it('1,000 full games: actor always has a legal move, cards preserved', () => {
+    const decks = [24, 36, 52] as const;
+    for (let i = 0; i < 1000; i++) {
+      const deck = decks[i % 3];
+      const players = deck === 24 ? 2 + (i % 2) : deck === 36 ? 2 + (i % 4) : 2 + (i % 5);
+      const s = newGame({ players, deck, mode: i % 5 === 0 ? 'perevodnoy' : 'podkidnoy' }, seededRng(i * 104729 + 7));
+      let guard = 0;
+      while (s.phase !== 'finished') {
+        if (++guard > 20000) throw new Error(`game ${i} did not finish`);
+        const actor = currentActor(s);
+        expect(actor).not.toBeNull();
+        expect(s.players[actor!].out).toBe(false);
+        const legal = legalActions(s, actor!).filter(a => a.type !== 'surrender');
+        expect(legal.length).toBeGreaterThan(0);
+        // empty hand is only possible mid-bout or with an empty deck
+        if (s.players[actor!].hand.length === 0 && s.phase === 'attack')
+          expect(s.deck.length).toBe(0);
+        applyAction(s, actor!, legal[guard % legal.length]);
+        expect(checkInvariants(s)).toBeNull();
+      }
+    }
+  }, 120000);
+});
+
 let app: any, db: DB;
 beforeAll(async () => {
   db = openDb(':memory:');

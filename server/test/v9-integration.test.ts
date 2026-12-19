@@ -44,8 +44,8 @@ describe('9.0 integration', () => {
     expect(game.bet).toBe(0);
     expect(JSON.parse(game.seats).every((s: any) => s.userId !== null)).toBe(true);
 
-    // Whoever must move surrenders (first attacker is random by deal);
-    // surrender is only legal for the current actor.
+    // Audit fix: surrender is legal for any active player at any stage
+    // (previously only the current actor, which trapped players).
     let act = await call('POST', '/api/durak/action', bob, { gameId: ref.gameId, type: 'surrender' });
     if (act.status !== 200)
       act = await call('POST', '/api/durak/action', alice, { gameId: ref.gameId, type: 'surrender' });
@@ -61,10 +61,11 @@ describe('9.0 integration', () => {
     // Active-rated claims released: both can queue again.
     expect(db.prepare('SELECT COUNT(*) c FROM active_rated').get().c).toBe(0);
 
-    // Re-finishing / repeat hook path cannot double-apply: game already
-    // finished, further actions are rejected and rating is unchanged.
+    // Re-finishing / repeat hook path cannot double-apply. Audit fix made
+    // surrender-after-finish an idempotent success (200, no state change)
+    // instead of 409; the invariant that matters is rating applied once.
     const again = await call('POST', '/api/durak/action', bob, { gameId: ref.gameId, type: 'surrender' });
-    expect(again.status).toBe(409);
+    expect(again.status).toBe(200);
     const after = db.prepare("SELECT * FROM ratings WHERE game='durak' ORDER BY rating DESC").all() as any[];
     expect(after.map(r => r.rating)).toEqual(ratings.map(r => r.rating));
     expect(db.prepare('SELECT COUNT(*) c FROM rated_matches').get().c).toBe(1);

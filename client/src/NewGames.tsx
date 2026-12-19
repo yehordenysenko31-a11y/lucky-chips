@@ -4,7 +4,7 @@ import { api, fmt, roundSnapshot } from './api';
 import { audio } from './audio';
 import { haptic } from './telegram';
 import { PlayingCard } from './art';
-import { BetBox, GameShell, type Ctx } from './Games';
+import { BetBox, GameShell, useStoredBet, type Ctx } from './Games';
 
 /**
  * NewGames (3.0/4.0): Hi-Lo, Keno, скретч-карты, колесо фортуны.
@@ -35,6 +35,28 @@ const multFmt = (m: unknown) => {
   return Number.isFinite(n) && n > 0 ? `×${n.toFixed(2)}` : '—';
 };
 
+/**
+ * Ставки (Hi-Lo / скретч): первая ставка — минимальная, дальше запоминается
+ * последняя ВЫБРАННАЯ игроком ставка в localStorage `lc-bet-<game>`.
+ * Номиналы 10/25/50/100/250/500/1000 и ручной ввод даёт BetBox (Games.tsx);
+ * у скретча цена билета фиксирована каталогом, запоминается она же.
+ * После проигрыша ставка НЕ повышается автоматически — остаётся прежней.
+ */
+const MIN_BET = 10;
+function loadStoredBet(game: string, min: number): number | null {
+  try {
+    const n = Math.floor(Number(localStorage.getItem(`lc-bet-${game}`)));
+    return Number.isFinite(n) && n >= min && n <= 25000 ? n : null;
+  } catch { return null; }
+}
+function storeBet(game: string, value: number) {
+  try {
+    if (Number.isFinite(value) && value >= MIN_BET) {
+      localStorage.setItem(`lc-bet-${game}`, String(Math.min(25000, Math.floor(value))));
+    }
+  } catch { /* storage недоступен — игра не ломается */ }
+}
+
 async function call(ctx: Ctx, fn: () => Promise<any>): Promise<any | null> {
   try {
     return await fn();
@@ -49,14 +71,87 @@ async function call(ctx: Ctx, fn: () => Promise<any>): Promise<any | null> {
 
 interface HiloCard { rank: number; suit: string }
 
+/**
+ * Прозрачное округление Hi-Lo (каноническая формула — server/src/games2.ts
+ * hiloPayout/hiloNextPayout, сервер в app3.ts считает так же):
+ *   выплата = floor(ставка × накопленный множитель), фишки только целые.
+ * До хода игроку показывается ИМЕННО эта фактическая выплата и фактическая
+ * прибыль шага (выплата после − выплата сейчас), а номинальный множитель —
+ * только как подпись «номинальный ×…». Пример: ставка 10, шаг ×1.03 →
+ * floor(10 × 1.03) = 10, прибыли на шаге нет, и кнопка честно говорит об
+ * этом вместо обещания «×1.03». Дробная часть не сгорает навсегда: она
+ * остаётся в накопленном множителе сервера и может дать целую фишку на
+ * следующих шагах — поэтому превью считается от ставки и накопленного
+ * множителя, а НЕ как floor(текущая выплата × множитель шага) (последнее
+ * занижало бы выплату на поздних шагах).
+ */
+const hiloStepMult = (p: number) => (p > 0 ? Math.round((0.97 / p) * 10000) / 10000 : 0);
+
+/** Накопленный множитель восстанавливается из истории: каждый переход в
+ *  активном раунде был выигрышным, значит выбор известен по направлению. */
+function hiloCumMultFromHistory(history: HiloCard[]): number {
+  let cum = 1;
+  for (let i = 1; i < history.length; i++) {
+    const seen = history.slice(0, i);
+    const cur = history[i - 1].rank;
+    const remaining = Math.max(1, 52 - seen.length);
+    let hi = 0, lo = 0;
+    for (let rank = 2; rank <= 14; rank++) {
+      const left = 4 - seen.filter(c => c.rank === rank).length;
+      if (rank > cur) hi += left; else if (rank < cur) lo += left;
+    }
+    const p = (history[i].rank > cur ? hi : lo) / remaining;
+    const m = hiloStepMult(p);
+    if (m > 0) cum *= m;
+  }
+  return cum;
+}
+
+interface HiloPreview { nextPayout: number; profit: number; exact: boolean }
+function hiloPreview(
+  roundBet: number | null, cumMult: number | null, payout: number, stepMult: number,
+): HiloPreview | null {
+  if (!(stepMult > 0)) return null;
+  if (roundBet !== null && cumMult !== null) {
+    const nextPayout = Math.floor(roundBet * cumMult * stepMult);
+    return { nextPayout, profit: nextPayout - payout, exact: true };
+  }
+  if (cumMult !== null && payout > 0) {
+    // Ставка неизвестна (раунд восстановлен без снимка), но выплата =
+    // floor(ставка × cumMult): перебираем все ставки-кандидаты. Если все
+    // дают одну выплату шага — она точная; иначе показываем минимум
+    // («не менее …»), никогда не обещая больше фактического.
+    const eps = 1e-9;
+    const loBet = Math.max(MIN_BET, Math.ceil(payout / cumMult - eps));
+    const hiBet = Math.floor((payout + 1) / cumMult - eps);
+    const values = new Set<number>();
+    for (let b = loBet; b <= Math.min(hiBet, loBet + 64); b++) {
+      values.add(Math.floor(b * cumMult * stepMult));
+    }
+    if (values.size > 0) {
+      const nextPayout = Math.min(...values);
+      return { nextPayout, profit: nextPayout - payout, exact: values.size === 1 };
+    }
+  }
+  const nextPayout = Math.floor(payout * stepMult);
+  return { nextPayout, profit: nextPayout - payout, exact: false };
+}
+
 export function Hilo({ ctx }: { ctx: Ctx }) {
-  const [bet, setBet] = useState(100);
+  // Первая ставка — минимальная (10); дальше — последняя выбранная игроком.
+  const [bet, setBetState] = useState(() => loadStoredBet('hilo', MIN_BET) ?? MIN_BET);
+  const setBet = useCallback((n: number) => {
+    setBetState(n);
+    if (Number.isInteger(n) && n >= MIN_BET) storeBet('hilo', n);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [roundId, setRoundId] = useState<number | string | null>(null);
   const [card, setCard] = useState<HiloCard | null>(null);
   const [history, setHistory] = useState<HiloCard[]>([]);
   const [streak, setStreak] = useState(0);
   const [payout, setPayout] = useState(0); // текущая сумма, которую можно забрать
+  const [roundBet, setRoundBet] = useState<number | null>(null); // ставка активного раунда
+  const [cumMult, setCumMult] = useState<number | null>(null); // накопленный множитель сервера
   const [odds, setOdds] = useState<{ multHigher: number; multLower: number; probHigher: number; probLower: number } | null>(null);
   const [banner, setBanner] = useState<{ kind: 'win' | 'lose' | ''; text: string }>({ kind: '', text: '' });
   const [flipKey, setFlipKey] = useState(0);
@@ -71,13 +166,25 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
       if (!entry) { roundSnapshot.clear('hilo'); return; }
       const src = snap?.roundId === entry.roundId ? snap : entry.view;
       if (!src) return;
-      setRoundId(entry.roundId); setCard(src.card); setHistory(src.history ?? []);
-      setStreak(src.streak ?? 0); setPayout(src.payout ?? 0); setOdds(src.odds?.probHigher || src.odds?.probLower ? src.odds : oddsFrom(src, src.card, src.history));
-      if (src.bet) setBet(src.bet);
+      const hist: HiloCard[] = src.history ?? (src.card ? [src.card] : []);
+      const serverPayout = Number(entry.view?.payout ?? src.payout) || 0;
+      // Накопленный множитель: из снимка, если он сходится с выплатой
+      // сервера, иначе пересчитывается из истории карт.
+      let cum = Number(src.cumMult) > 0 ? Number(src.cumMult) : null;
+      const snapBet = Number(src.bet) >= MIN_BET ? Math.floor(Number(src.bet)) : null;
+      if (cum === null || (snapBet !== null && Math.floor(snapBet * cum) !== serverPayout)) {
+        cum = hiloCumMultFromHistory(hist);
+      }
+      setRoundId(entry.roundId); setCard(src.card); setHistory(hist);
+      setStreak(src.streak ?? 0); setPayout(serverPayout);
+      setCumMult(cum); setRoundBet(snapBet);
+      setOdds(src.odds?.probHigher || src.odds?.probLower ? src.odds : oddsFrom(src, src.card, hist));
+      if (snapBet) setBet(snapBet);
     }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const saveSnap = (patch: any) => roundSnapshot.save('hilo', {
-    roundId, card, history, streak, payout, odds, bet, ...patch,
+    roundId, card, history, streak, payout, odds, bet: roundBet ?? bet, cumMult, ...patch,
   });
 
   // Сервер отдаёт вероятности как higher/lower (не probHigher/probLower!) —
@@ -101,10 +208,9 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
       }
       probHigher = hi / remaining; probLower = lo / remaining;
     }
-    const mult = (p: number) => (p > 0 ? Math.round((0.97 / p) * 10000) / 10000 : 0);
     return {
-      multHigher: Number(r?.multHigher) || mult(probHigher),
-      multLower: Number(r?.multLower) || mult(probLower),
+      multHigher: Number(r?.multHigher) || hiloStepMult(probHigher),
+      multLower: Number(r?.multLower) || hiloStepMult(probLower),
       probHigher: Number.isFinite(probHigher) ? probHigher : 0,
       probLower: Number.isFinite(probLower) ? probLower : 0,
     };
@@ -117,80 +223,157 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
 
   const start = async () => {
     if (busy || busyRef.current || active) return;
+    const placedBet = Math.max(MIN_BET, Math.floor(bet) || MIN_BET);
     busyRef.current = true;
     setBusy(true);
     setBanner({ kind: '', text: '' });
     audio.shuffle();
-    const r = await call(ctx, () => api.post('/api/games/hilo/start', { bet }));
-    busyRef.current = false;
-    setBusy(false);
-    if (!r) return;
-    roundSnapshot.save('hilo', { roundId: r.roundId, card: r.card, history: r.card ? [r.card] : [], streak: Number(r.streak) || 0, payout: Number(r.payout) || bet, bet, odds: oddsFrom(r) });
-    setRoundId(r.roundId);
-    setCard(r.card);
-    setHistory(r.card ? [r.card] : []);
-    setStreak(Number(r.streak) || 0);
-    setPayout(Number(r.payout) || bet);
-    applyOdds(r);
-    setFlipKey(k => k + 1);
-    audio.card();
-    haptic('light');
-    await ctx.refresh();
+    try {
+      const r = await call(ctx, () => api.post('/api/games/hilo/start', { bet: placedBet }));
+      if (!r) return;
+      storeBet('hilo', placedBet);
+      roundSnapshot.save('hilo', {
+        roundId: r.roundId, card: r.card, history: r.card ? [r.card] : [],
+        streak: Number(r.streak) || 0, payout: Number(r.payout) || placedBet,
+        bet: placedBet, cumMult: 1, odds: oddsFrom(r),
+      });
+      setRoundId(r.roundId);
+      setCard(r.card);
+      setHistory(r.card ? [r.card] : []);
+      setStreak(Number(r.streak) || 0);
+      setPayout(Number(r.payout) || placedBet);
+      setRoundBet(placedBet);
+      setCumMult(1);
+      applyOdds(r);
+      setFlipKey(k => k + 1);
+      audio.card();
+      haptic('light');
+      await ctx.refresh().catch(() => {});
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   const guess = async (choice: 'higher' | 'lower') => {
     if (busy || busyRef.current || !active) return;
+    const stepMult = odds ? (choice === 'higher' ? odds.multHigher : odds.multLower) : 0;
     busyRef.current = true;
     setBusy(true);
-    const r = await call(ctx, () => api.post('/api/games/hilo/guess', { roundId, choice }));
-    busyRef.current = false;
-    setBusy(false);
-    if (!r) return;
-    if (r.card) {
-      setCard(r.card);
-      setFlipKey(k => k + 1);
-      audio.card();
+    try {
+      const r = await call(ctx, () => api.post('/api/games/hilo/guess', { roundId, choice }));
+      if (!r) return;
+      if (r.card) {
+        setCard(r.card);
+        setFlipKey(k => k + 1);
+        audio.card();
+      }
+      const nextHistory: HiloCard[] = Array.isArray(r.history) && r.history.length
+        ? r.history : r.card ? [...history, r.card] : history;
+      setHistory(nextHistory);
+      setStreak(Number(r.streak) || 0);
+      if (!r.win) {
+        // проигрыш (включая равенство рангов): раунд закрыт сервером.
+        // Ставка для следующего раунда остаётся той же — не повышаем.
+        roundSnapshot.clear('hilo');
+        setRoundId(null);
+        setPayout(0);
+        setOdds(null);
+        setRoundBet(null);
+        setCumMult(null);
+        if (roundBet !== null) setBet(roundBet);
+        setBanner({ kind: 'lose', text: `Не угадали — ставка ${fmt(roundBet ?? bet)} фишек сгорела` });
+        audio.lose();
+        haptic('error');
+      } else if (r.finished) {
+        // колода исчерпана: сервер сам выплатил floor(ставка × множитель)
+        roundSnapshot.clear('hilo');
+        const got = Number(r.payout) || 0;
+        setRoundId(null);
+        setOdds(null);
+        setPayout(0);
+        setRoundBet(null);
+        setCumMult(null);
+        if (roundBet !== null) setBet(roundBet);
+        setBanner({ kind: 'win', text: `Колода закончилась · выплачено ${fmt(got)} фишек · серия ${Number(r.streak) || 0}` });
+        audio.win(roundBet !== null && got >= roundBet * 5);
+        haptic('success');
+      } else {
+        const nextCum = cumMult !== null && stepMult > 0
+          ? cumMult * stepMult
+          : hiloCumMultFromHistory(nextHistory);
+        setCumMult(nextCum);
+        setPayout(Number(r.payout) || 0);
+        applyOdds(r);
+        saveSnap({
+          card: r.card, history: nextHistory, streak: Number(r.streak) || 0,
+          payout: Number(r.payout) || 0, cumMult: nextCum, odds: oddsFrom(r),
+        });
+        setBanner({ kind: 'win', text: `Верно! Серия ${Number(r.streak) || 0} · можно забрать ${fmt(Number(r.payout) || 0)}` });
+        audio.safe();
+        haptic('success');
+      }
+      await ctx.refresh().catch(() => {});
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    if (Array.isArray(r.history) && r.history.length) setHistory(r.history);
-    else if (r.card) setHistory(h => [...h, r.card]);
-    setStreak(Number(r.streak) || 0);
-    if (r.finished || !r.win) {
-      // проигрыш (включая равенство рангов): раунд закрыт сервером
-      roundSnapshot.clear('hilo');
-      setRoundId(null);
-      setPayout(0);
-      setOdds(null);
-      setBanner({ kind: 'lose', text: `Не угадали — ставка ${fmt(bet)} фишек сгорела` });
-      audio.lose();
-      haptic('error');
-    } else {
-      setPayout(Number(r.payout) || 0);
-      applyOdds(r);
-      saveSnap({ card: r.card, history: Array.isArray(r.history) && r.history.length ? r.history : [...history, r.card], streak: Number(r.streak) || 0, payout: Number(r.payout) || 0, odds: oddsFrom(r) });
-      setBanner({ kind: 'win', text: `Верно! Серия ${Number(r.streak) || 0} · можно забрать ${fmt(Number(r.payout) || 0)}` });
-      audio.safe();
-      haptic('success');
-    }
-    await ctx.refresh();
   };
 
   const cashout = async () => {
     if (busy || busyRef.current || !active) return;
     busyRef.current = true;
     setBusy(true);
-    const r = await call(ctx, () => api.post('/api/games/hilo/cashout', { roundId }));
-    busyRef.current = false;
-    setBusy(false);
-    if (!r) return;
-    roundSnapshot.clear('hilo');
-    const got = Number(r.payout) || payout;
-    setRoundId(null);
-    setOdds(null);
-    setPayout(0);
-    setBanner({ kind: 'win', text: `Забрали ${fmt(got)} фишек · серия ${streak}` });
-    audio.win(got >= bet * 5);
-    haptic('success');
-    await ctx.refresh();
+    try {
+      const r = await call(ctx, () => api.post('/api/games/hilo/cashout', { roundId }));
+      if (!r) return;
+      roundSnapshot.clear('hilo');
+      const got = Number(r.payout) || payout;
+      setRoundId(null);
+      setOdds(null);
+      setPayout(0);
+      setRoundBet(null);
+      setCumMult(null);
+      if (roundBet !== null) setBet(roundBet); // ставка не меняется сама
+      setBanner({ kind: 'win', text: `Забрали ${fmt(got)} фишек · серия ${streak}` });
+      audio.win(roundBet !== null && got >= roundBet * 5);
+      haptic('success');
+      await ctx.refresh().catch(() => {});
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  // Кнопка хода: главная цифра — фактическая выплата после округления вниз
+  // и фактическая прибыль шага; номинальный множитель — только подпись.
+  const guessButton = (choice: 'higher' | 'lower') => {
+    const isHigher = choice === 'higher';
+    const stepMult = odds ? (isHigher ? odds.multHigher : odds.multLower) : 0;
+    const prob = odds ? (isHigher ? odds.probHigher : odds.probLower) : 0;
+    const preview = hiloPreview(roundBet, cumMult, payout, stepMult);
+    const noProfit = preview !== null && preview.exact && preview.profit <= 0;
+    return (
+      <button className={`btn ${isHigher ? 'btn-emerald' : 'btn-red'}`}
+        disabled={busy || stepMult <= 0}
+        onClick={() => guess(choice)} style={{ padding: '14px 8px', flexDirection: 'column', gap: 2 }}>
+        <span style={{ fontSize: 17 }}>
+          {isHigher ? '▲ Выше' : '▼ Ниже'}
+          {preview ? ` · выплата ${preview.exact ? '' : 'не менее '}${fmt(preview.nextPayout)}` : ''}
+        </span>
+        <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
+          шанс {pct(prob)} · номинальный {multFmt(stepMult)}
+          {preview && !noProfit
+            ? ` · прибыль ${preview.exact ? '' : 'не менее '}+${fmt(preview.profit)}`
+            : ''}
+        </span>
+        {noProfit && (
+          <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.95 }}>
+            прибыли на этом шаге нет: {multFmt(stepMult)} округляется вниз до целых фишек
+          </span>
+        )}
+      </button>
+    );
   };
 
   return (
@@ -235,20 +418,8 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
         {active && odds ? (
           <>
             <div className="btn-row">
-              <button className="btn btn-emerald" disabled={busy || odds.multHigher <= 0}
-                onClick={() => guess('higher')} style={{ padding: '14px 8px', flexDirection: 'column', gap: 2 }}>
-                <span style={{ fontSize: 17 }}>▲ Выше {multFmt(odds.multHigher)}</span>
-                <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
-                  шанс {pct(odds.probHigher)} · выплата {fmt(Math.floor(payout * odds.multHigher))}
-                </span>
-              </button>
-              <button className="btn btn-red" disabled={busy || odds.multLower <= 0}
-                onClick={() => guess('lower')} style={{ padding: '14px 8px', flexDirection: 'column', gap: 2 }}>
-                <span style={{ fontSize: 17 }}>▼ Ниже {multFmt(odds.multLower)}</span>
-                <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
-                  шанс {pct(odds.probLower)} · выплата {fmt(Math.floor(payout * odds.multLower))}
-                </span>
-              </button>
+              {guessButton('higher')}
+              {guessButton('lower')}
             </div>
             <button className="btn btn-gold" disabled={busy} onClick={cashout}
               style={{ width: '100%', marginTop: 10, padding: 14 }}>
@@ -268,7 +439,10 @@ export function Hilo({ ctx }: { ctx: Ctx }) {
       <p className="muted" style={{ marginTop: 10, lineHeight: 1.5 }}>
         Правила: туз — старшая карта. Следующая карта должна быть строго выше или строго ниже текущей;
         карта того же ранга считается проигрышем. Множитель каждого выбора рассчитывается из его вероятности,
-        выигрыш можно забрать в любой момент после первого верного ответа.
+        выигрыш можно забрать в любой момент после первого верного ответа. Выплата всегда округляется вниз
+        до целых фишек: на кнопках до хода показана фактическая выплата и фактическая прибыль шага, поэтому
+        при ставке 10 и номинальном ×1.03 выплата останется 10 — прибыли на таком шаге нет, дробная часть
+        сохраняется в накопленном множителе для следующих шагов.
       </p>
     </GameShell>
   );
@@ -295,7 +469,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
   const field = Number(kenoCfg.field) || 80;
   const tables = kenoCfg.tables ?? {};
 
-  const [bet, setBet] = useState(50);
+  const [bet, setBet] = useStoredBet('keno', 10);
   const [picks, setPicks] = useState<number[]>([]);
   const [risk, setRisk] = useState<KenoRisk>('med');
   const [busy, setBusy] = useState(false);
@@ -538,9 +712,42 @@ interface ScratchActive {
   ticketId: string | number;
   cells: ScratchCellData[];
   payoutChips?: number;
+  payoutPearls?: number;
+  payoutXp?: number;
+  price?: number;
+  createdAt?: number | string;
   claimed?: boolean;
   scratched?: number[];
   totalProgress?: number;
+}
+
+/** Общий прогресс билета: totalProgress, иначе среднее legacy-массива. */
+function scratchProgressOf(t: ScratchActive | null | undefined): number {
+  if (!t) return 0;
+  if (t.totalProgress !== undefined && t.totalProgress !== null) {
+    return clamp01(Number(t.totalProgress) || 0);
+  }
+  const legacy = Array.isArray(t.scratched) && t.scratched.length
+    ? t.scratched.reduce((a, v) => a + clamp01(Number(v) || 0), 0) / t.scratched.length
+    : 0;
+  return clamp01(legacy);
+}
+
+/** Завершить билет по правилам: >=70% единого поля или legacy (все 8 ячеек >=55%). */
+function scratchClaimable(t: ScratchActive | null | undefined): boolean {
+  if (!t || t.claimed) return false;
+  if (scratchProgressOf(t) >= CLAIM_AT) return true;
+  return Array.isArray(t.scratched)
+    && t.scratched.filter(v => clamp01(Number(v) || 0) >= 0.55).length >= 8;
+}
+
+function scratchDateLabel(createdAt: number | string | undefined): string {
+  if (createdAt === undefined || createdAt === null || createdAt === '') return 'дата покупки не указана';
+  const d = new Date(typeof createdAt === 'number' ? createdAt : Date.parse(String(createdAt)));
+  if (Number.isNaN(d.getTime())) return 'дата покупки не указана';
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
 }
 
 /** Дизайны шести билетов — по порядку каталога (от дешёвого к дорогому). */
@@ -659,10 +866,23 @@ function ScratchField({ cells, seed, initialProgress, onProgress }: {
     paintCoating(c);
     const stored = clamp01(initialProgress);
     if (stored > 0) {
+      // Восстанавливаем РОВНО сохранённую долю, а не «примерно с запасом»:
+      // раньше stored*340 случайных кругов при сохранённых 70-90% стирали
+      // визуально почти всё поле (~99%), и билет выглядел авто-открытым.
+      // Теперь стираем порциями и замеряем фактическую долю, останавливаясь
+      // на сохранённом значении (финальные круги мельче — точнее попадание).
       const rand = seededRand(seed * 7919 + 17);
-      const strokes = Math.round(stored * 340);
-      for (let i = 0; i < strokes; i++) {
-        eraseCircle(c, rand() * SCRATCH_W, rand() * SCRATCH_H, BRUSH_R * (0.8 + rand() * 0.5));
+      let measured = 0;
+      let guard = 0;
+      while (measured < stored && guard < 900) {
+        const remaining = stored - measured;
+        const batch = remaining > 0.25 ? 14 : remaining > 0.1 ? 6 : remaining > 0.04 ? 3 : 1;
+        const scale = remaining > 0.1 ? 0.8 + rand() * 0.5 : remaining > 0.04 ? 0.65 : 0.45;
+        for (let i = 0; i < batch; i++) {
+          eraseCircle(c, rand() * SCRATCH_W, rand() * SCRATCH_H, BRUSH_R * scale);
+          guard++;
+        }
+        measured = erasedFraction(canvas);
       }
     }
     baseRef.current = { stored, measuredAtRestore: erasedFraction(canvas) };
@@ -779,24 +999,29 @@ function ScratchField({ cells, seed, initialProgress, onProgress }: {
 export function Scratch({ ctx }: { ctx: Ctx }) {
   const [tickets, setTickets] = useState<ScratchTicketDef[]>([]);
   const [active, setActive] = useState<ScratchActive | null>(null);
+  // Незавершённый билет с сервера НЕ открывается сам: он ждёт в окне
+  // продолжения, пока игрок явно не выберет «Продолжить»/«Завершить».
+  const [pending, setPending] = useState<ScratchActive | null>(null);
   const [history, setHistory] = useState<ScratchActive[]>([]);
   const [progress, setProgress] = useState(0); // общий прогресс поля 0..1
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [claimedResult, setClaimedResult] = useState<{ chips: number; pearls: number; xp: number } | null>(null);
+  // Выбранный билет: первая покупка — самый дешёвый, дальше последняя
+  // выбранная цена (lc-bet-scratch). После проигрыша выбор не дорожает сам.
+  const [selectedId, setSelectedId] = useState<string | number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const progressRef = useRef(0);
   const activeIdRef = useRef<string | number | null>(null);
+  const busyRef = useRef(false); // защита от двойного клика buy/claim
+  const claimedIdsRef = useRef<Set<string>>(new Set()); // claim строго один раз
 
   const openTicket = useCallback((t: ScratchActive | null) => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     activeIdRef.current = t && !t.claimed ? t.id : null;
     setActive(t);
     setClaimedResult(null);
-    // общий прогресс: totalProgress, иначе среднее legacy-массива scratched
-    const legacy = Array.isArray(t?.scratched) && t.scratched.length
-      ? t.scratched.reduce((a, v) => a + clamp01(Number(v) || 0), 0) / t.scratched.length
-      : 0;
-    const p = clamp01(Number(t?.totalProgress ?? legacy) || 0);
+    const p = scratchProgressOf(t);
     progressRef.current = p;
     setProgress(p);
   }, []);
@@ -805,12 +1030,28 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
     const r = await call(ctx, () => api.get('/api/scratch/tickets'));
     setLoading(false);
     if (!r) return;
-    setTickets(Array.isArray(r.tickets) ? r.tickets : []);
+    const catalog: ScratchTicketDef[] = Array.isArray(r.tickets) ? r.tickets : [];
+    setTickets(catalog);
+    if (catalog.length) {
+      setSelectedId(prev => {
+        if (prev !== null && catalog.some(t => String(t.id) === String(prev))) return prev;
+        const storedPrice = loadStoredBet('scratch', MIN_BET);
+        const remembered = storedPrice !== null
+          ? catalog.find(t => t.price === storedPrice) : undefined;
+        const cheapest = [...catalog].sort((a, b) => a.price - b.price)[0];
+        return (remembered ?? cheapest).id;
+      });
+    }
     const act: ScratchActive[] = Array.isArray(r.active) ? r.active : [];
     setHistory(act.filter(t => t.claimed));
     const open = act.find(t => !t.claimed) ?? null;
-    openTicket(open);
-  }, [ctx, openTicket]);
+    // Ключевое исправление: раньше здесь был openTicket(open) — устаревший
+    // билет сам открывался уже стёртым на сохранённые ~90%. Теперь только
+    // окно продолжения; поле монтируется после явного «Продолжить».
+    setActive(null);
+    activeIdRef.current = null;
+    setPending(open);
+  }, [ctx]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => () => { if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current); }, []);
@@ -821,20 +1062,33 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
   };
   const defFor = (ticketId: string | number) => tickets.find(t => String(t.id) === String(ticketId));
 
-  const scratchRef = useRef(false);
   const buy = async (def: ScratchTicketDef) => {
-    if (busy || scratchRef.current) return;
-    scratchRef.current = true;
+    if (busy || busyRef.current || pending || active) return;
+    busyRef.current = true;
     setBusy(true);
-    const r = await call(ctx, () => api.post('/api/scratch/buy', { ticketId: def.id }));
-    scratchRef.current = false;
-    setBusy(false);
-    if (!r) return;
-    audio.purchase();
-    haptic('success');
-    const ticket: ScratchActive = r.ticket ?? r.active ?? r;
-    openTicket(ticket);
-    await ctx.refresh();
+    try {
+      const r = await call(ctx, () => api.post('/api/scratch/buy', { ticketId: def.id }));
+      if (!r) return;
+      audio.purchase();
+      haptic('success');
+      setSelectedId(def.id);
+      storeBet('scratch', def.price);
+      const raw: ScratchActive = r.ticket ?? r.active ?? r;
+      const ticket: ScratchActive = {
+        ...raw,
+        price: raw.price ?? def.price,
+        createdAt: raw.createdAt ?? Date.now(),
+      };
+      // Баланс обновляем сразу после покупки, до открытия свежего билета;
+      // busy не сбрасываем до конца — второй клик не купит второй билет.
+      await ctx.refresh().catch(() => {
+        ctx.toast('Билет куплен; баланс обновится при следующем обновлении');
+      });
+      openTicket(ticket);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   const handleProgress = useCallback((fraction: number) => {
@@ -855,37 +1109,75 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
     }, 800);
   }, []);
 
-  const canClaim = !!active && progress >= CLAIM_AT;
+  const canClaim = !!active && !active.claimed
+    && (progress >= CLAIM_AT || scratchClaimable(active));
 
-  const claim = async () => {
-    if (!active || busy || scratchRef.current || !canClaim) return;
-    scratchRef.current = true;
+  /**
+   * Claim ровно один раз: in-flight флаг + множество уже забранных id +
+   * серверный claimed/409. Работает и с открытого поля, и из окна
+   * продолжения («Завершить по правилам», если стёрто >=70%).
+   */
+  const claimTicket = async (ticket: ScratchActive, progressValue: number) => {
+    const key = String(ticket.id);
+    if (busy || busyRef.current || ticket.claimed || claimedIdsRef.current.has(key)) return;
+    if (!scratchClaimable({ ...ticket, totalProgress: Math.max(progressValue, scratchProgressOf(ticket)) })) {
+      ctx.toast(`Сначала сотрите не менее ${Math.round(CLAIM_AT * 100)}% покрытия билета`);
+      return;
+    }
+    busyRef.current = true;
     setBusy(true);
-    // сначала фиксируем финальный прогресс, затем забираем выплату ровно один раз
-    await api.post('/api/scratch/progress', {
-      id: active.id,
-      scratched: Array(8).fill(progressRef.current),
-      totalProgress: progressRef.current,
-    }).catch(() => {});
-    const r = await call(ctx, () => api.post('/api/scratch/claim', {
-      id: active.id,
-      scratched: Array(8).fill(progressRef.current),
-      totalProgress: progressRef.current,
-    }));
-    scratchRef.current = false;
-    setBusy(false);
-    if (!r) return;
-    const res = {
-      chips: Number(r.payoutChips) || 0,
-      pearls: Number(r.payoutPearls) || 0,
-      xp: Number(r.payoutXp) || 0,
-    };
-    setClaimedResult(res);
-    activeIdRef.current = null;
-    setActive(a => (a ? { ...a, claimed: true } : a));
-    if (res.chips > 0 || res.pearls > 0) { audio.win(res.chips >= 1000); haptic('success'); }
-    else haptic('light');
-    await ctx.refresh();
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    try {
+      // сначала фиксируем финальный прогресс, затем забираем выплату один раз
+      await api.post('/api/scratch/progress', {
+        id: ticket.id,
+        scratched: Array(8).fill(progressValue),
+        totalProgress: progressValue,
+      }).catch(() => {});
+      const r = await call(ctx, () => api.post('/api/scratch/claim', {
+        id: ticket.id,
+        scratched: Array(8).fill(progressValue),
+        totalProgress: progressValue,
+      }));
+      if (!r) return; // не помечаем claimed: можно повторить после ошибки сети
+      claimedIdsRef.current.add(key);
+      const res = {
+        chips: Number(r.payoutChips) || 0,
+        pearls: Number(r.payoutPearls) || 0,
+        xp: Number(r.payoutXp) || 0,
+      };
+      setClaimedResult(res);
+      activeIdRef.current = null;
+      setPending(null);
+      const claimedTicket: ScratchActive = {
+        ...ticket, claimed: true, totalProgress: progressValue,
+        payoutChips: res.chips, payoutPearls: res.pearls, payoutXp: res.xp,
+      };
+      setActive(claimedTicket);
+      progressRef.current = progressValue;
+      setProgress(progressValue);
+      setHistory(h => [claimedTicket, ...h.filter(t => String(t.id) !== key)]);
+      if (res.chips > 0 || res.pearls > 0) { audio.win(res.chips >= 1000); haptic('success'); }
+      else haptic('light');
+      // Баланс — сразу после начисления, busy держим до конца обновления.
+      await ctx.refresh().catch(() => {
+        ctx.toast('Выигрыш начислен; баланс обновится при следующем обновлении');
+      });
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const claim = () => {
+    if (active && canClaim) void claimTicket(active, progressRef.current);
+  };
+
+  const continuePending = () => {
+    if (!pending || busy) return;
+    const ticket = pending;
+    setPending(null);
+    openTicket(ticket); // поле откроется с сохранённой долей, без добавок
   };
 
   if (loading) {
@@ -898,6 +1190,11 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
 
   const activeDef = active ? defFor(active.ticketId) : undefined;
   const activeTheme = active ? themeFor(active.ticketId) : SCRATCH_THEMES[0];
+  const pendingDef = pending ? defFor(pending.ticketId) : undefined;
+  const pendingTheme = pending ? themeFor(pending.ticketId) : SCRATCH_THEMES[0];
+  const pendingProgress = scratchProgressOf(pending);
+  const pendingClaimable = scratchClaimable(pending);
+  const pendingPrice = pendingDef?.price ?? pending?.price;
 
   return (
     <GameShell ctx={ctx} title="Скретч-карты">
@@ -924,7 +1221,7 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
             <div className="ng-wheel-progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
           <div className="muted" style={{ marginTop: 4, fontSize: 12.5 }}>
-            {progress >= CLAIM_AT
+            {canClaim || active.claimed
               ? 'Покрытие стёрто достаточно — можно забирать выигрыш (остатки можно дотереть).'
               : `Забрать выигрыш можно после стирания ${Math.round(CLAIM_AT * 100)}% поля.`}
           </div>
@@ -955,6 +1252,11 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
             </motion.div>
           )}
         </div>
+      ) : pending ? (
+        <div className="card" style={{ marginTop: 12, textAlign: 'center' }}>
+          У вас есть незавершённый билет — он не открывается автоматически.
+          Выберите в окне продолжения: продолжить стирать или завершить по правилам.
+        </div>
       ) : (
         <>
           <p className="muted" style={{ marginTop: 10, lineHeight: 1.5 }}>
@@ -964,12 +1266,23 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
           <div className="ng-scratch-catalog">
             {tickets.map((def, i) => {
               const theme = SCRATCH_THEMES[i % SCRATCH_THEMES.length];
+              const selected = selectedId !== null && String(selectedId) === String(def.id);
               return (
-                <div key={String(def.id)} className="ng-scratch-card" style={{ background: theme.bg, borderColor: theme.accent }}>
+                <div key={String(def.id)} className="ng-scratch-card"
+                  style={{
+                    background: theme.bg, borderColor: theme.accent,
+                    outline: selected ? `2px solid ${theme.accent}` : undefined,
+                    outlineOffset: selected ? 2 : undefined,
+                  }}>
                   <div style={{ fontWeight: 900, fontSize: 17, color: theme.accent }}>{def.name}</div>
+                  {selected && (
+                    <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                      Выбран · ставка {fmt(def.price)} фишек
+                    </div>
+                  )}
                   <div style={{ fontSize: 22, letterSpacing: 3, margin: '6px 0' }}>★ ★ ★ ★</div>
                   {def.rulesRu && <p className="muted" style={{ margin: 0, lineHeight: 1.45, fontSize: 12.5 }}>{def.rulesRu}</p>}
-                  <button className="btn btn-gold" disabled={busy} onClick={() => buy(def)}
+                  <button className="btn btn-gold" disabled={busy || !!pending} onClick={() => buy(def)}
                     style={{ width: '100%', marginTop: 10, padding: 12 }}>
                     Купить · {fmt(def.price)} фишек
                   </button>
@@ -979,6 +1292,59 @@ export function Scratch({ ctx }: { ctx: Ctx }) {
           </div>
           {tickets.length === 0 && <div className="card" style={{ textAlign: 'center' }}>Билеты временно недоступны</div>}
         </>
+      )}
+
+      {pending && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Незавершённый билет">
+          <div className="modal" style={{ borderColor: pendingTheme.accent }}>
+            <div style={{ fontWeight: 900, fontSize: 20, color: pendingTheme.accent }}>
+              Незавершённый билет
+            </div>
+            <p className="muted" style={{ lineHeight: 1.5, margin: '8px 0' }}>
+              Билет не открыт автоматически и покрытие не стёрто за вас.
+              Продолжите стирать вручную или завершите по правилам, если стёрто достаточно.
+            </p>
+            <div style={{ display: 'grid', gap: 6, margin: '12px 0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <span className="muted">Билет</span>
+                <b>{pendingDef?.name ?? pendingTheme.name}</b>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <span className="muted">Ставка (цена билета)</span>
+                <b>{pendingPrice !== undefined ? `${fmt(pendingPrice)} фишек` : '—'}</b>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <span className="muted">Дата покупки</span>
+                <b>{scratchDateLabel(pending.createdAt)}</b>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <span className="muted">Состояние</span>
+                <b>
+                  не завершён · стёрто {Math.round(pendingProgress * 100)}%
+                  {pendingClaimable ? ' · можно завершить' : ` · нужно ${Math.round(CLAIM_AT * 100)}%`}
+                </b>
+              </div>
+            </div>
+            <div className="ng-wheel-progress" aria-hidden>
+              <div className="ng-wheel-progress-fill" style={{ width: `${Math.round(pendingProgress * 100)}%` }} />
+            </div>
+            <button className="btn btn-gold" disabled={busy} onClick={continuePending}
+              style={{ width: '100%', padding: 14, marginTop: 14 }}>
+              Продолжить
+            </button>
+            <button className="btn btn-ghost" disabled={busy || !pendingClaimable}
+              onClick={() => void claimTicket(pending, pendingProgress)}
+              style={{ width: '100%', padding: 14, marginTop: 8 }}>
+              {busy ? 'Начисляем…' : 'Завершить по правилам'}
+            </button>
+            {!pendingClaimable && (
+              <p className="muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 8 }}>
+                Завершить можно после стирания не менее {Math.round(CLAIM_AT * 100)}% покрытия вручную —
+                сейчас {Math.round(pendingProgress * 100)}%, поэтому сначала нажмите «Продолжить».
+              </p>
+            )}
+          </div>
+        </div>
       )}
 
       {history.length > 0 && (

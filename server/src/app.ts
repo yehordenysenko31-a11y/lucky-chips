@@ -19,7 +19,7 @@ import {
 import { newServerSeed, hashSeed, minePositionsFromSeed, plinkoPathFromSeed } from './rng.js';
 import { createTable, startHand, applyAction, botDecide, publicView, type PokerTable, type PokerAction } from './poker.js';
 import { registerApp3 } from './app3.js';
-import { KENO_TABLE, KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MIN_PICKS, KENO_MAX_PICKS, kenoExactRtp, kenoWinChance, kenoProfitChance } from './games2.js';
+import { KENO_TABLE, KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MIN_PICKS, KENO_MAX_PICKS, kenoExactRtp, kenoWinChance, kenoProfitChance, SCRATCH_TICKETS } from './games2.js';
 import { HALLS } from './config.js';
 import { registerAdmin8, checkBanMute, isGameEnabled, getItemOverrides, recordServerError, isAdminUser } from './admin8.js';
 import { registerDurak } from './durak-api.js';
@@ -341,6 +341,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     db.prepare(`INSERT INTO daily_bonus_claims(user_id,day,cycle_day,reward,pearls,claimed_at)
       VALUES (?,?,?,?,?,?)`).run(user.id, day, cycleDay, reward, pearls, Date.now());
     applyTx(db, user.id, 'chips', reward, 'daily_bonus', `claim:${day}`);
+    notify(db, user.id, 'reward', `+${reward} фишек · Ежедневный бонус`, `День ${cycleDay} серии`, { chips: reward, pearls, link: 'bonus' });
     if (pearls) applyTx(db, user.id, 'pearls', pearls, 'daily_bonus', `claim:${day}:cycle7`);
     checkAchievements(db, user.id);
     const state = dailyBonusState(db, user.id);
@@ -359,7 +360,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     if (wallet(db, user.id).chips >= CONFIG.limits.minBet) throw new ApiError(409, 'Помощь доступна при балансе ниже минимальной ставки');
     if (Date.now() - fresh.last_rescue_at < CONFIG.rescueCooldownHours * 3600000) throw new ApiError(409, 'Помощь казино доступна раз в 6 часов');
     db.prepare('UPDATE users SET last_rescue_at=? WHERE id=?').run(Date.now(), user.id);
-    applyTx(db, user.id, 'chips', CONFIG.rescueChips, 'rescue', null);
+    applyTx(db, user.id, 'chips', CONFIG.rescueChips, 'rescue', 'casino_help');
+    notify(db, user.id, 'reward', `+${CONFIG.rescueChips} фишек · Помощь казино`, 'Баланс был ниже минимальной ставки', { chips: CONFIG.rescueChips, link: 'bonus' });
     return { amount: CONFIG.rescueChips, wallet: wallet(db, user.id) };
   }));
 
@@ -382,7 +384,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     db.prepare('UPDATE quests SET claimed=1 WHERE id=?').run(row.id);
     if (def.rewardChips) applyTx(db, user.id, 'chips', def.rewardChips, 'quest', def.id);
     if (def.rewardPearls) applyTx(db, user.id, 'pearls', def.rewardPearls, 'quest', def.id);
-    notify(db, user.id, 'reward', 'Награда за квест', def.name, { questId: def.id, chips: def.rewardChips, pearls: def.rewardPearls, link: 'quests' });
+    notify(db, user.id, 'reward', `+${def.rewardChips} фишек · Награда за квест`, def.name, { questId: def.id, chips: def.rewardChips, pearls: def.rewardPearls, link: 'quests' });
     return { rewardChips: def.rewardChips, rewardPearls: def.rewardPearls, wallet: wallet(db, user.id) };
   }));
 
@@ -398,6 +400,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     if (reward.chips) applyTx(db, user.id, 'chips', reward.chips, 'level_reward', `level:${level}`);
     if (reward.pearls) applyTx(db, user.id, 'pearls', reward.pearls, 'level_reward', `level:${level}`);
     if (reward.itemId) db.prepare('INSERT OR IGNORE INTO inventory VALUES (?,?,?)').run(user.id, reward.itemId, Date.now());
+    notify(db, user.id, 'reward', `+${reward.chips ?? 0} фишек · Награда за уровень ${level}`, '', { chips: reward.chips ?? 0, pearls: reward.pearls ?? 0, level, link: 'path' });
     checkAchievements(db, user.id);
     return { reward, wallet: wallet(db, user.id) };
   }));
@@ -619,7 +622,14 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args, limit, (page - 1) * limit) as any[];
     return {
       page, limit, total, pages: Math.max(1, Math.ceil(total / limit)), wallet: wallet(db, req.user!.id),
-      operations: rows.map(r => ({ id: r.id, currency: r.currency, amount: r.amount, balanceAfter: r.balance_after, type: r.type, ref: r.ref, createdAt: r.created_at })),
+      operations: rows.map(r => {
+        const ref = String(r.ref ?? '');
+        const m = ref.match(/^([a-z0-9_-]+)[:#](\d+)$/i) || ref.match(/^(?:round|session|room|durak|billiard)[:#](\d+)$/i);
+        const SOURCE: Record<string,string> = { rescue:'Помощь казино', daily_bonus:'Ежедневный бонус', quest:'Награда за квест', level_reward:'Награда за уровень', achievement:'Достижение', bet:'Ставка', payout:'Выигрыш', start_bonus:'Стартовый бонус', shop:'Магазин', wheel:'Колесо фортуны', wheel_compensation:'Компенсация колеса', tournament_prize:'Приз турнира', tournament_entry:'Взнос в турнир', referral:'Реферальная награда', referral_bonus:'Реферальная награда', promocode:'Промокод', admin_grant:'Компенсация администрации', scratch_buy:'Покупка скретч-билета', scratch_payout:'Выигрыш скретч-билета', poker_buyin:'Бай-ин покера', poker_rebuy:'Докупка покера', poker_cashout:'Возврат стека покера', poker_room_buyin:'Бай-ин онлайн-покера', poker_room_cashout:'Возврат стека онлайн-покера', durak_bet:'Ставка в дураке', durak_win:'Выигрыш в дураке', durak_refund:'Возврат ставки дурака', billiard_bet:'Ставка в бильярде', billiard_payout:'Выигрыш в бильярде', billiard_refund:'Возврат ставки бильярда', world_drink:'Напиток в баре', vip_pass:'VIP-пропуск', nickname:'Смена никнейма', collection_bonus:'Бонус коллекции', crash_removed_refund:'Возврат за удалённую игру' };
+        return { id: r.id, currency: r.currency, amount: r.amount, balanceBefore: r.balance_after - r.amount, balanceAfter: r.balance_after,
+          type: r.type, ref: r.ref, game: m && !/^(round|session|room)$/.test(m[1]) ? m[1] : (r.type === 'bet' ? ref : null),
+          roundId: m ? Number(m[m.length - 1]) : null, source: SOURCE[r.type] ?? r.type, createdAt: r.created_at };
+      }),
     };
   });
   app.get('/api/notifications', async (req) => {
@@ -982,9 +992,19 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   // reload mid-round restores blackjack/mines/hilo without losing chips.
   // Private data (shoe, deck, mine positions, dealer hole card) never leaks.
   app.get('/api/games/active', async (req) => {
-    const rows = db.prepare(`SELECT id,game,state FROM game_rounds WHERE user_id=? AND status='active' ORDER BY id DESC LIMIT 10`).all(req.user!.id) as any[];
+    const rows = db.prepare(`SELECT id,game,bet,state,created_at FROM game_rounds WHERE user_id=? AND status='active' ORDER BY id DESC LIMIT 10`).all(req.user!.id) as any[];
+    let scratch: any[] = [];
+    try {
+      scratch = (db.prepare('SELECT id,ticket_id,scratched,created_at FROM scratch_tickets WHERE user_id=? AND claimed=0 ORDER BY id DESC LIMIT 5').all(req.user!.id) as any[])
+        .map(r => {
+          const t = SCRATCH_TICKETS.find(x => x.id === r.ticket_id);
+          let progress = 0; try { progress = Number(JSON.parse(r.scratched)?.totalProgress) || 0; } catch { /* legacy */ }
+          return { roundId: r.id, game: 'scratch', bet: t?.price ?? null, ticketId: r.ticket_id, ticketName: t?.name ?? r.ticket_id,
+            status: 'active', createdAt: r.created_at, resumable: true, view: { totalProgress: progress } };
+        });
+    } catch { /* table may not exist yet */ }
     return {
-      active: rows.map(r => {
+      active: [...scratch, ...rows.map(r => {
         const st = JSON.parse(r.state);
         let view: any = null;
         if (r.game === 'blackjack') view = bjView(r.id, st);
@@ -993,10 +1013,57 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
           roundId: r.id, game: 'hilo', finished: false, card: st.current,
           history: st.history, streak: st.streak, payout: Math.floor(st.bet * st.mult),
         };
-        return { roundId: r.id, game: r.game, view };
-      }),
+        return { roundId: r.id, game: r.game, bet: r.bet, status: 'active', createdAt: r.created_at, resumable: true, view };
+      })],
     };
   });
+
+  // Audit: finish own unfinished round by the rules from the resume
+  // dialog. Blackjack stands (settled normally), mines/hilo cash out when
+  // eligible, otherwise the round is forfeited (bet already deducted at
+  // start, never charged again). Scratch claims when eligible, else the
+  // ticket is closed without payout. Foreign rounds are invisible (404).
+  app.post('/api/games/active/finish', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
+    const user = req.user!;
+    const { roundId, game } = body(req);
+    if (game === 'scratch') {
+      const row = db.prepare('SELECT * FROM scratch_tickets WHERE id=? AND user_id=? AND claimed=0').get(roundId, user.id) as any;
+      if (!row) throw new ApiError(404, 'Билет не найден');
+      let progress = 0; try { progress = Number(JSON.parse(row.scratched)?.totalProgress) || 0; } catch { /* legacy */ }
+      db.prepare('UPDATE scratch_tickets SET claimed=1 WHERE id=?').run(row.id);
+      if (progress >= 0.70) {
+        if (row.payout_chips > 0) applyTx(db, user.id, 'chips', row.payout_chips, 'scratch_payout', row.ticket_id);
+        if (row.payout_pearls > 0) applyTx(db, user.id, 'pearls', row.payout_pearls, 'scratch_payout', row.ticket_id);
+        if (row.payout_xp > 0) db.prepare('UPDATE users SET xp=xp+? WHERE id=?').run(row.payout_xp, user.id);
+        return { finished: true, game, payout: row.payout_chips, wallet: wallet(db, user.id) };
+      }
+      return { finished: true, game, payout: 0, forfeited: true, wallet: wallet(db, user.id) };
+    }
+    const round = db.prepare("SELECT * FROM game_rounds WHERE id=? AND user_id=? AND status='active'").get(roundId, user.id) as any;
+    if (!round) throw new ApiError(404, 'Активный раунд не найден');
+    const st = JSON.parse(round.state);
+    if (round.game === 'blackjack') {
+      // stand on every remaining hand, then settle normally
+      for (const h of st.hands) h.done = true;
+      st.active = st.hands.length;
+      return { finished: true, game: round.game, ...bjSettle(user, round.id, st) };
+    }
+    if (round.game === 'mines' && Array.isArray(st.revealed) && st.revealed.length > 0) {
+      st.finished = true;
+      const payout = Math.floor(st.bet * minesMultiplier(st.mines, st.revealed.length));
+      const fin = finishRound(db, round.id, payout, st);
+      return { finished: true, game: round.game, payout, wallet: wallet(db, user.id), ...fin };
+    }
+    if (round.game === 'hilo' && st.streak >= 1) {
+      const payout = Math.floor(st.bet * st.mult);
+      st.finished = true;
+      const fin = finishRound(db, round.id, payout, { ...st, deck: [] });
+      return { finished: true, game: round.game, payout, wallet: wallet(db, user.id), ...fin };
+    }
+    st.finished = true;
+    const fin = finishRound(db, round.id, 0, { ...st, deck: undefined, shoe: undefined });
+    return { finished: true, game: round.game, payout: 0, forfeited: true, wallet: wallet(db, user.id), ...fin };
+  }));
 
   // ---------- Poker vs bots (session stack, cash out on leave) ----------
   interface PokerSession { table: PokerTable; buyIn: number; handStartStack: number; handRecorded: boolean }

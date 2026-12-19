@@ -20,7 +20,9 @@ export type ObjKind =
   | 'fountain' | 'chandelier' | 'bar-counter' | 'bar-stool' | 'cafe-table'
   | 'vitrine' | 'mannequin' | 'wheel' | 'screen' | 'painting' | 'desk'
   | 'cue-rack' | 'lamp' | 'rug' | 'rope' | 'trophy' | 'window' | 'neon'
-  | 'barber-chair' | 'tattoo-bed' | 'shelf' | 'piano';
+  | 'barber-chair' | 'tattoo-bed' | 'shelf' | 'piano'
+  | 'glass-door' | 'statue' | 'clock' | 'clothes-rack' | 'shoe-shelf'
+  | 'watch-case' | 'mirror' | 'fitting-room' | 'signpost' | 'waiter-tray';
 
 export interface WorldObject {
   id: string; kind: ObjKind; room: RoomId;
@@ -46,15 +48,15 @@ export const MAP_W = 108;
 export const MAP_H = 76;
 
 export const ROOMS: Room[] = [
-  { id: 'poker',    name: 'Покерный зал',      x: 4,  y: 4,  w: 30, h: 20, floor: 'carpet-red',    wall: '#3a1620', accent: '#c9a44a' },
-  { id: 'slots',    name: 'Зал автоматов',     x: 34, y: 4,  w: 36, h: 20, floor: 'carpet-purple', wall: '#241433', accent: '#e879f9' },
-  { id: 'billiard', name: 'Бильярдная',        x: 70, y: 4,  w: 34, h: 20, floor: 'wood',          wall: '#2c1d12', accent: '#1d7a44' },
-  { id: 'gaming',   name: 'Главный игровой зал', x: 4, y: 24, w: 30, h: 24, floor: 'carpet-green', wall: '#12291e', accent: '#d4af37' },
-  { id: 'hall',     name: 'Центральный холл',  x: 34, y: 24, w: 36, h: 24, floor: 'marble',        wall: '#2a2118', accent: '#d4af37' },
-  { id: 'bar',      name: 'Бар и лаунж',       x: 70, y: 24, w: 34, h: 24, floor: 'wood',          wall: '#1d1a2e', accent: '#7dd3fc' },
-  { id: 'gallery',  name: 'Торговая галерея',  x: 4,  y: 48, w: 30, h: 24, floor: 'marble',        wall: '#26202a', accent: '#f0c75e' },
-  { id: 'entrance', name: 'Главный вход',      x: 34, y: 48, w: 36, h: 24, floor: 'marble',        wall: '#2a2118', accent: '#d4af37' },
-  { id: 'vip',      name: 'VIP · Black Room',  x: 70, y: 48, w: 34, h: 24, floor: 'black-marble',  wall: '#0c0c10', accent: '#d4af37' },
+  { id: 'poker',    name: 'Покерный зал',      x: 4,  y: 4,  w: 30, h: 20, floor: 'carpet-red',    wall: '#2a1018', accent: '#c9a44a' },
+  { id: 'slots',    name: 'Зал автоматов',     x: 34, y: 4,  w: 36, h: 20, floor: 'carpet-purple', wall: '#1a0f2a', accent: '#e879f9' },
+  { id: 'billiard', name: 'Бильярдная',        x: 70, y: 4,  w: 34, h: 20, floor: 'wood',          wall: '#20150c', accent: '#1d7a44' },
+  { id: 'gaming',   name: 'Главный игровой зал', x: 4, y: 24, w: 30, h: 24, floor: 'carpet-green', wall: '#0c2016', accent: '#d4af37' },
+  { id: 'hall',     name: 'Центральный холл',  x: 34, y: 24, w: 36, h: 24, floor: 'marble',        wall: '#1e1810', accent: '#d4af37' },
+  { id: 'bar',      name: 'Бар и лаунж',       x: 70, y: 24, w: 34, h: 24, floor: 'wood',          wall: '#141222', accent: '#7dd3fc' },
+  { id: 'gallery',  name: 'Торговая галерея',  x: 4,  y: 48, w: 30, h: 24, floor: 'marble',        wall: '#1a1620', accent: '#f0c75e' },
+  { id: 'entrance', name: 'Главный вход',      x: 34, y: 48, w: 36, h: 24, floor: 'marble',        wall: '#1e1810', accent: '#d4af37' },
+  { id: 'vip',      name: 'VIP · Black Room',  x: 70, y: 48, w: 34, h: 24, floor: 'black-marble',  wall: '#08080c', accent: '#d4af37' },
 ];
 
 export const roomAt = (x: number, y: number): Room | null =>
@@ -109,7 +111,8 @@ add('sofa', 'entrance', 62.6, 62, 3.4, 1.4, { c1: '#5c1220', action: { type: 'si
 
 /* ---------------- Центральный холл ---------------- */
 add('fountain', 'hall', 49, 33, 6, 6, { label: 'Фонтан' });
-add('chandelier', 'hall', 50.5, 34.5, 3, 3, { solid: false, tall: true });
+add('chandelier', 'hall', 40.5, 28.5, 3, 3, { solid: false, tall: true });
+add('chandelier', 'hall', 60.5, 28.5, 3, 3, { solid: false, tall: true });
 add('rug', 'hall', 45, 30, 14, 12, { solid: false, c1: '#5c1220', c2: '#d4af37' });
 add('wheel', 'hall', 37, 27, 3, 2.4, { label: 'Колесо фортуны', action: game('wheel', 'Колесо фортуны') });
 add('screen', 'hall', 58, 25.4, 8, 0.6, { label: 'ЛИДЕРЫ', c1: '#0e2a1e', solid: false, tall: true, action: { type: 'leaders', target: '', hint: 'Доска лидеров' } });
@@ -127,36 +130,41 @@ add('painting', 'hall', 47, 25.3, 3, 0.5, { c1: '#14532d', solid: false, tall: t
 add('neon', 'hall', 46, 45.8, 12, 0.6, { label: 'GRAND CASINO', c1: '#7dd3fc', solid: false, tall: true });
 
 /* ---------------- Главный игровой зал ---------------- */
+// Sectors with generous aisles: roulette west, blackjack south-west,
+// dice/Hi-Lo centre, durak east column. Tables never closer than ~3 tiles.
 const felt = ['#0d5c3a', '#7f1d2d', '#123a5c', '#3d0a4a'];
 for (let i = 0; i < 4; i++)
-  add('roulette', 'gaming', 7 + (i % 2) * 13, 27 + Math.floor(i / 2) * 8, 5.4, 3.4,
+  add('roulette', 'gaming', 6 + (i % 2) * 9.8, 27.5 + Math.floor(i / 2) * 9, 5.6, 3.4,
     { label: `Рулетка №${i + 1}`, c1: felt[i], seats: 6, action: game('roulette', `Сесть за рулетку №${i + 1}`) });
 for (let i = 0; i < 4; i++)
-  add('blackjack', 'gaming', 7 + (i % 2) * 13, 43 + Math.floor(i / 2) * 0, 5.4, 3,
+  add('blackjack', 'gaming', 6 + (i % 2) * 10.5, 45.2 - Math.floor(i / 2) * 0 + (i > 1 ? 0 : 0), 5.6, 3,
     { label: `Блэкджек №${i + 1}`, c1: '#0d5c3a', seats: 5, action: game('blackjack', `Сесть за блэкджек №${i + 1}`) });
-// move two blackjack tables to second row properly
-objs.filter(o => o.kind === 'blackjack').forEach((o, i) => { o.y = 40 + Math.floor(i / 2) * 4.6; });
+// two blackjack rows south, clear of roulette sector
+objs.filter(o => o.kind === 'blackjack').forEach((o, i) => { o.x = 6 + (i % 2) * 9.8; o.y = i < 2 ? 41.4 : 44.9; o.h = 2.6; });
 for (let i = 0; i < 3; i++)
-  add('durak', 'gaming', 25.5, 27 + i * 6.4, 3.6, 3.6,
+  add('durak', 'gaming', 27.8, 27.5 + i * 7.2, 3.8, 3.8,
     { label: `Дурак №${i + 1}`, c1: '#14532d', seats: 4, action: game('durak', `Стол дурака №${i + 1}`) });
 for (let i = 0; i < 2; i++)
-  add('dice', 'gaming', 7 + i * 13, 35.2, 5.4, 3,
+  add('dice', 'gaming', 21.9, 30.5 + i * 8.5, 4.6, 3,
     { label: `Кости №${i + 1}`, c1: '#123a5c', seats: 6, action: game('dice', `Кости №${i + 1}`) });
 for (let i = 0; i < 2; i++)
-  add('hilo', 'gaming', 20 + i * 7, 43.5, 3.6, 3,
+  add('hilo', 'gaming', 22.1 + i * 0, 37.8 + i * 8.5, 3.8, 2.8,
     { label: `Hi-Lo №${i + 1}`, c1: '#3d0a4a', seats: 4, action: game('hilo', `Hi-Lo №${i + 1}`) });
-add('lamp', 'gaming', 9.5, 28.5, 1, 1, { solid: false, tall: true });
-add('lamp', 'gaming', 22.5, 28.5, 1, 1, { solid: false, tall: true });
-add('plant', 'gaming', 5.5, 25.5, 1.4, 1.4); add('plant', 'gaming', 31, 45, 1.4, 1.4);
-add('screen', 'gaming', 12, 25.4, 8, 0.6, { label: 'JACKPOT', c1: '#3a2a08', solid: false, tall: true });
+objs.filter(o => o.kind === 'hilo').forEach((o, i) => { o.y = i === 0 ? 35.2 : 43.8; });
+add('lamp', 'gaming', 8.5, 28.6, 1, 1, { solid: false, tall: true });
+add('lamp', 'gaming', 19, 28.6, 1, 1, { solid: false, tall: true });
+add('lamp', 'gaming', 8.5, 42.6, 1, 1, { solid: false, tall: true });
+add('plant', 'gaming', 5.3, 25.3, 1.4, 1.4); add('plant', 'gaming', 31.2, 45.4, 1.4, 1.4);
+add('screen', 'gaming', 11, 25.3, 8, 0.6, { label: 'JACKPOT', c1: '#3a2a08', solid: false, tall: true });
+add('signpost', 'gaming', 20.6, 25.6, 1, 1, { label: 'Рулетка · Блэкджек · Дурак' });
 
 /* ---------------- Покерный зал ---------------- */
 for (let i = 0; i < 4; i++)
   add('poker-table', 'poker', 7 + (i % 2) * 14, 8 + Math.floor(i / 2) * 8, 6.4, 3.8,
     { label: `Покер №${i + 1}`, c1: i % 2 ? '#5c1220' : '#0d5c3a', seats: 6, action: game('poker', `Покерный стол №${i + 1}`) });
 add('desk', 'poker', 24, 5.6, 6, 1.6, { label: 'Регистрация турниров', action: { type: 'npc', target: 'oliver', hint: 'Организатор турниров' } });
-add('screen', 'poker', 8, 5.4, 9, 0.6, { label: 'ТУРНИРЫ', c1: '#1d1a2e', solid: false, tall: true });
-add('sofa', 'poker', 26, 18, 3.4, 1.4, { c1: '#3a1620', action: { type: 'sit', target: '', hint: 'Сесть на диван' } });
+add('screen', 'poker', 8, 5.4, 9, 0.6, { label: 'ТУРНИРЫ', c1: '#141222', solid: false, tall: true });
+add('sofa', 'poker', 26, 18, 3.4, 1.4, { c1: '#2a1018', action: { type: 'sit', target: '', hint: 'Сесть на диван' } });
 add('lamp', 'poker', 9.8, 9.4, 1, 1, { solid: false, tall: true });
 add('lamp', 'poker', 23.8, 9.4, 1, 1, { solid: false, tall: true });
 add('lamp', 'poker', 9.8, 17.4, 1, 1, { solid: false, tall: true });
@@ -225,7 +233,7 @@ for (const s of shops) {
 }
 add('barber-chair', 'gallery', 17.5, 66.5, 1.4, 1.4, { action: shop('barber', 'Барбершоп') });
 add('tattoo-bed', 'gallery', 26, 66.5, 2.6, 1.4, { action: shop('tattoo', 'Тату-салон') });
-add('rug', 'gallery', 12, 56, 10, 5, { solid: false, c1: '#3a1620', c2: '#d4af37' });
+add('rug', 'gallery', 12, 56, 10, 5, { solid: false, c1: '#2a1018', c2: '#d4af37' });
 add('plant', 'gallery', 5.5, 57, 1.4, 1.4); add('plant', 'gallery', 31, 57, 1.4, 1.4);
 add('sofa', 'gallery', 15.3, 57.4, 3.4, 1.4, { c1: '#4a2c4a', action: { type: 'sit', target: '', hint: 'Сесть на диван' } });
 
@@ -234,7 +242,7 @@ add('rug', 'vip', 78, 54, 18, 12, { solid: false, c1: '#14141c', c2: '#d4af37' }
 add('roulette', 'vip', 75, 53, 5.4, 3.4, { label: 'VIP Рулетка', c1: '#14141c', seats: 6, action: game('roulette', 'VIP рулетка') });
 add('blackjack', 'vip', 94, 53, 5.4, 3, { label: 'VIP Блэкджек', c1: '#14141c', seats: 5, action: game('blackjack', 'VIP блэкджек') });
 add('poker-table', 'vip', 84, 62, 6.4, 3.8, { label: 'VIP Покер', c1: '#14141c', seats: 6, action: game('poker', 'VIP покер') });
-add('bar-counter', 'vip', 73, 66, 10, 2, { label: 'VIP бар', c1: '#0c0c10', action: { type: 'bar', target: '', hint: 'VIP бар' } });
+add('bar-counter', 'vip', 73, 66, 10, 2, { label: 'VIP бар', c1: '#08080c', action: { type: 'bar', target: '', hint: 'VIP бар' } });
 add('sofa', 'vip', 96, 63, 4.4, 1.6, { c1: '#101014', action: { type: 'sit', target: '', hint: 'Сесть на диван' } });
 add('sofa', 'vip', 96, 67, 4.4, 1.6, { c1: '#101014', action: { type: 'sit', target: '', hint: 'Сесть на диван' } });
 add('chandelier', 'vip', 85.5, 57, 3, 3, { solid: false, tall: true });
@@ -245,8 +253,48 @@ add('column', 'vip', 76, 58, 1.2, 1.2, { tall: true, c1: '#14141c' });
 add('column', 'vip', 97, 58, 1.2, 1.2, { tall: true, c1: '#14141c' });
 add('plant', 'vip', 71.5, 50, 1.4, 1.4);
 
+/* ---------------- 10.1 Remaster dressing ---------------- */
+// Entrance: glass doors with gold frames at south wall, waiting zones, signs
+add('glass-door', 'entrance', 47, 70.6, 10, 1.2, { label: 'LUCKY CHIPS', solid: false, tall: true });
+add('signpost', 'entrance', 45.6, 64, 1, 1, { label: 'Холл · Игры · Бар' });
+add('signpost', 'entrance', 57.6, 64, 1, 1, { label: 'Галерея · VIP' });
+add('armchair', 'entrance', 38.6, 64.6, 1.3, 1.3, { c1: '#5c1220', action: { type: 'sit', target: '', hint: 'Сесть в кресло' } });
+add('armchair', 'entrance', 64.2, 64.6, 1.3, 1.3, { c1: '#5c1220', action: { type: 'sit', target: '', hint: 'Сесть в кресло' } });
+add('cafe-table', 'entrance', 39.8, 62.2, 1.1, 1.1, { c1: '#e8e0cc' });
+add('cafe-table', 'entrance', 63.2, 62.2, 1.1, 1.1, { c1: '#e8e0cc' });
+add('painting', 'entrance', 44, 49.3, 3.4, 0.5, { c1: '#7c2d12', solid: false, tall: true });
+add('painting', 'entrance', 57, 49.3, 3.4, 0.5, { c1: '#123a5c', solid: false, tall: true });
+add('clock', 'entrance', 51.4, 49.3, 1.2, 0.6, { solid: false, tall: true });
+// Hall: statues flanking fountain, clock, wall of fame, rest zones
+add('statue', 'hall', 45.6, 34.6, 1.3, 1.3, { tall: true });
+add('statue', 'hall', 57.2, 34.6, 1.3, 1.3, { tall: true });
+add('clock', 'hall', 51.4, 25.3, 1.2, 0.6, { solid: false, tall: true });
+add('screen', 'hall', 36, 25.3, 6, 0.6, { label: 'СТЕНА СЛАВЫ', c1: '#2a1a08', solid: false, tall: true, action: { type: 'leaders', target: '', hint: 'Стена славы' } });
+add('armchair', 'hall', 44.6, 43.6, 1.3, 1.3, { c1: '#274156', action: { type: 'sit', target: '', hint: 'Сесть в кресло' } });
+add('armchair', 'hall', 58.2, 43.6, 1.3, 1.3, { c1: '#274156', action: { type: 'sit', target: '', hint: 'Сесть в кресло' } });
+add('signpost', 'hall', 51.6, 44.6, 1, 1, { label: 'Игры ← · Бар → · Вход ↓' });
+// Boutique: clothes racks with garments, shoe shelves, watch cases, mirrors, fitting rooms, till
+for (const [x, y, cat, c] of [[6, 54.6, 'clothing', '#2b3a55'], [15, 54.6, 'clothing', '#5c1220'], [24, 54.6, 'accessory', '#3d0a4a']] as const)
+  add('clothes-rack', 'gallery', x, y, 7, 1.1, { c1: c, action: shop(cat, 'Вешалка с одеждой') });
+add('shoe-shelf', 'gallery', 6, 65.8, 7, 1.1, { action: shop('clothing', 'Обувь') });
+add('watch-case', 'gallery', 15, 65.8, 7, 1.1, { action: shop('jewelry', 'Часы и украшения') });
+add('mirror', 'gallery', 31.6, 52, 0.8, 3.4, { solid: false, tall: true });
+add('mirror', 'gallery', 31.6, 63, 0.8, 3.4, { solid: false, tall: true });
+add('fitting-room', 'gallery', 5.4, 68.4, 3.2, 2.6, { label: 'Примерочная', tall: true });
+add('fitting-room', 'gallery', 9.2, 68.4, 3.2, 2.6, { label: 'Примерочная', tall: true });
+add('desk', 'gallery', 26, 68.6, 5, 1.6, { label: 'Касса бутика', action: shop('clothing', 'Касса') });
+add('armchair', 'gallery', 20.4, 68.8, 1.3, 1.3, { c1: '#4a2c4a', action: { type: 'sit', target: '', hint: 'Сесть в кресло' } });
+// Bar / poker / slots / billiard / VIP details
+add('painting', 'bar', 92, 25.3, 3.4, 0.5, { c1: '#14532d', solid: false, tall: true });
+add('clock', 'poker', 15.4, 5.3, 1.2, 0.6, { solid: false, tall: true });
+add('statue', 'vip', 72.4, 50.6, 1.3, 1.3, { tall: true, c1: '#14141c' });
+add('statue', 'vip', 100.2, 50.6, 1.3, 1.3, { tall: true, c1: '#14141c' });
+add('signpost', 'slots', 51.6, 21.6, 1, 1, { label: 'Gold Seven · Plinko · Кено' });
+add('signpost', 'billiard', 86.6, 21.6, 1, 1, { label: '8 Ball · 9 Ball' });
+
+
 export const OBJECTS = objs;
-export const SPAWN = { x: 52, y: 69 };
+export const SPAWN = { x: 52, y: 67.5 };
 
 /** Walls as blocked segments derived from room perimeters minus doors. */
 export interface WallSeg { x: number; y: number; w: number; h: number; room: RoomId }
@@ -360,6 +408,47 @@ export const NPCS: NpcDef[] = [
     appearance: ap('f', 8, 16, '#e8dcc0', 3, { makeup: 3, bust: 2 }), outfit: 'vip_black_gold',
     greeting: 'Аурелия. В Black Room вечера длятся дольше.',
     topics: [{ label: 'О зале', text: 'Чёрный мрамор, золото и панорама. Никаких преимуществ в шансах — только атмосфера.' }] },
+  { id: 'guard1', name: 'Роман Кейн', role: 'Охрана', room: 'entrance', x: 45.8, y: 68.8, dir: 2,
+    appearance: ap('m', 4, 0, '#101010', 6), outfit: 'tuxedo',
+    greeting: 'Добро пожаловать. Гардероб слева, холл прямо.',
+    topics: [{ label: 'Где холл?', text: 'По красной дорожке на север.', goto: 'hall' }] },
+  { id: 'guard2', name: 'Игорь Савин', role: 'Охрана', room: 'entrance', x: 58.2, y: 68.8, dir: 2,
+    appearance: ap('m', 6, 1, '#1a1a1a', 6, { beard: 2 }), outfit: 'tuxedo',
+    greeting: 'Вечер добрый. VIP-зона — по уровню доступа.',
+    topics: [{ label: 'Где VIP?', text: 'Восточное крыло, за галереей входа.', goto: 'vip' }] },
+  { id: 'waiter1', name: 'Лука Ферро', role: 'Официант', room: 'bar', x: 88, y: 33.4, dir: 2,
+    appearance: ap('m', 2, 3, '#241207', 4), outfit: 'suit_white',
+    greeting: 'Лука, к вашим услугам. Напитки — у Даниэля за стойкой.',
+    topics: [{ label: 'Меню бара', text: 'Кофе 25, Royal Cocktail 250, Golden Special 500.', goto: 'bar' }] },
+  { id: 'waiter2', name: 'Мира Соколова', role: 'Официантка', room: 'hall', x: 47.6, y: 41.8, dir: 1,
+    appearance: ap('f', 1, 14, '#3a2113', 3, { makeup: 1 }), outfit: 'dress_casual',
+    greeting: 'Мира. Отдыхаете у фонтана? Могу подсказать дорогу.',
+    topics: [{ label: 'Где игры?', text: 'Западное крыло холла.', goto: 'gaming' }] },
+  { id: 'dealer1', name: 'Жан Дюпон', role: 'Крупье рулетки', room: 'gaming', x: 20.2, y: 26.4, dir: 2,
+    appearance: ap('m', 0, 2, '#4a4a4a', 4), outfit: 'suit',
+    greeting: 'Жан. Рулетка не про удачу, а про дисциплину.',
+    topics: [{ label: 'Совет', text: 'Ставь на то, что готов потерять.' }] },
+  { id: 'dealer2', name: 'Сара Линд', role: 'Дилер покера', room: 'poker', x: 16.6, y: 7.2, dir: 2,
+    appearance: ap('f', 0, 12, '#c98a3a', 3, { makeup: 2 }), outfit: 'suit',
+    greeting: 'Сара. За столом все равны — до ривера.',
+    topics: [{ label: 'Турниры', text: 'Оливер у стойки регистрации всё расскажет.', goto: 'poker' }] },
+  { id: 'seller1', name: 'Анна Верса', role: 'Продавец бутика', room: 'gallery', x: 12.6, y: 57.6, dir: 2,
+    appearance: ap('f', 2, 18, '#8a2b3f', 3, { makeup: 2, bust: 2 }), outfit: 'dress_couture',
+    greeting: 'Анна. Костюмы слева, платья справа, примерочные в глубине.',
+    topics: [{ label: 'Что нового?', text: 'Коллекция Black Room — чёрное с золотом.', goto: 'gallery' }] },
+  { id: 'seller2', name: 'Тимур Алиев', role: 'Консультант', room: 'gallery', x: 27.6, y: 57.6, dir: 2,
+    appearance: ap('m', 3, 5, '#101010', 4, { beard: 1 }), outfit: 'blazer',
+    greeting: 'Тимур. Часы и аксессуары — моя территория.',
+    topics: [{ label: 'Часы', text: 'Витрина у южной стены галереи.', goto: 'gallery' }] },
+  { id: 'cleaner', name: 'Ольга Миронова', role: 'Служба зала', room: 'slots', x: 40, y: 21.4, dir: 1,
+    appearance: ap('f', 1, 16, '#6e4423', 4), outfit: 'shirt_casual',
+    greeting: 'Ольга. Слежу, чтобы зал сиял.',
+    topics: [{ label: 'Спасибо', text: 'Хорошего вечера!' }] },
+  { id: 'vipmanager', name: 'Себастьян Ро', role: 'VIP-менеджер', room: 'vip', x: 92, y: 60.4, dir: 3,
+    appearance: ap('m', 2, 2, '#1a1a1a', 5), outfit: 'tuxedo_gold',
+    greeting: 'Себастьян. В Black Room всё уже подготовлено.',
+    topics: [{ label: 'О зале', text: 'Тишина, панорама и персональные столы.' }] },
+
 ];
 
 export const DRINKS = [

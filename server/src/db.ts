@@ -179,7 +179,7 @@ export class ApiError extends Error { constructor(public status: number, message
 
 // Bump when migrate()/seed() gain new DDL or catalog changes that existing
 // databases must pick up; cold starts skip migrate/seed when it matches.
-const SCHEMA_VERSION = '9.0-games-1';
+const SCHEMA_VERSION = '10.0-world-1';
 
 export interface OpenDbOptions {
   /** Explicit Turso config; `null` forces local. Default: read from env. */
@@ -533,6 +533,7 @@ function seed(db: DB) {
   addS8('showcase_outfit', "showcase_outfit TEXT NOT NULL DEFAULT ''");
   addS8('notification_prefs', "notification_prefs TEXT NOT NULL DEFAULT '{}'");
   addS8('bot_memory_cleared_at', 'bot_memory_cleared_at INTEGER NOT NULL DEFAULT 0');
+  addS8('start_mode', "start_mode TEXT NOT NULL DEFAULT 'menu'");
   const r8 = db.prepare(`PRAGMA table_info(game_rounds)`).all() as any[];
   if (!r8.some(c => c.name === 'balance_before')) tryAlter('ALTER TABLE game_rounds ADD COLUMN balance_before INTEGER');
   if (!r8.some(c => c.name === 'balance_after')) tryAlter('ALTER TABLE game_rounds ADD COLUMN balance_after INTEGER');

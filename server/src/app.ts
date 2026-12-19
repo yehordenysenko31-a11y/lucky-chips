@@ -31,6 +31,7 @@ import {
   NEW_ACHIEVEMENTS, BILLIARD_ITEMS, type RatedGame,
 } from './ratings.js';
 import { randomBytes as randBytes9 } from 'node:crypto';
+import { registerWorld, WORLD_ACHIEVEMENTS, worldMetrics } from './world.js';
 
 // 9.0: billiard shop items merge into the shared catalog (cosmetic only).
 const ALL_ITEMS = [...ITEMS, ...BILLIARD_ITEMS.filter(b => !ITEMS.some(i => i.id === b.id))];
@@ -111,6 +112,7 @@ const GAME_START_PATHS: Record<string, string> = {
   '/api/durak/create': 'durak',
   '/api/billiard/create': 'billiard',
   '/api/ranked/queue': 'ranked',
+  '/api/world/enter': 'world',
 };
 
 export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyInstance; db: DB }> {
@@ -191,7 +193,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
         s.muted, s.notifications, s.chat_enabled, s.daily_loss_limit, s.vip_until,
         s.favorites, s.recent_games, s.title, s.pinned_achievements, s.outfits,
         s.language AS s_language, s.bot_chat_enabled, s.hide_status, s.hide_feed,
-        s.invite_policy, s.hall, s.showcase_achievements, s.showcase_items, s.showcase_background, s.showcase_outfit, s.notification_prefs,
+        s.invite_policy, s.hall, s.start_mode, s.showcase_achievements, s.showcase_items, s.showcase_background, s.showcase_outfit, s.notification_prefs,
         b.last_claim_day AS bonus_last_claim_day, b.streak AS bonus_streak
       FROM users u
       LEFT JOIN wallets w ON w.user_id=u.id
@@ -215,7 +217,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       items: inventory.length, streak: row.bonus_streak ?? 0,
       xp: fresh.xp, maxMultiplier: fresh.max_multiplier,
     });
-    const metrics = achievementMetrics(db, user.id, stats);
+    const metrics = { ...achievementMetrics(db, user.id, stats), ...(() => { try { return worldMetrics(db, user.id); } catch { return {}; } })() };
     // 8.0: admin flag, moderation state and the referral link for the
     // profile/bot. +3 cheap queries, still far under the /api/me budget.
     const mod = checkBanMute(db, user.id);
@@ -246,7 +248,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       referral,
       user: { id: fresh.id, gameId: fresh.game_id, nickname: fresh.nickname, country: fresh.country, language: row.u_language, appearance: JSON.parse(fresh.appearance || '{}'), registered: !!fresh.registered, favoriteGame: fresh.favorite_game, xp: fresh.xp, level, createdAt: fresh.created_at, xpForNext: CONFIG.xp.levelXp(level + 1), xpForLevel: CONFIG.xp.levelXp(level), maxMultiplier: fresh.max_multiplier, clientSeed: fresh.client_seed },
       wallet: w,
-      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || row.u_language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze', showcase: { achievements: JSON.parse(s.showcase_achievements || '[]'), items: JSON.parse(s.showcase_items || '[]'), background: s.showcase_background || '', outfit: s.showcase_outfit || '', title: s.title || '' }, notificationPrefs: JSON.parse(s.notification_prefs || '{}') },
+      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || row.u_language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze', showcase: { achievements: JSON.parse(s.showcase_achievements || '[]'), items: JSON.parse(s.showcase_items || '[]'), background: s.showcase_background || '', outfit: s.showcase_outfit || '', title: s.title || '' }, notificationPrefs: JSON.parse(s.notification_prefs || '{}'), startMode: s.start_mode === 'world' ? 'world' : 'menu' },
       equipped: Object.fromEntries(equippedRows.map(r => [r.k, r.v])),
       inventory,
       // 6.1: once per calendar day (server UTC), consecutive-day streak,
@@ -254,7 +256,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       dailyBonus: dailyBonusState(db, user.id, new Date(), { last_claim_day: row.bonus_last_claim_day, streak: row.bonus_streak ?? 0 }),
       rescue: { available: w.chips < CONFIG.limits.minBet && Date.now() - fresh.last_rescue_at > CONFIG.rescueCooldownHours * 3600000, amount: CONFIG.rescueChips },
       quests: questView(db, user.id),
-      achievements: [...ACHIEVEMENTS_V2, ...NEW_ACHIEVEMENTS.filter(a => !ACHIEVEMENTS_V2.some(x => x.id === a.id))]
+      achievements: [...ACHIEVEMENTS_V2, ...NEW_ACHIEVEMENTS.filter(a => !ACHIEVEMENTS_V2.some(x => x.id === a.id)), ...WORLD_ACHIEVEMENTS.filter(a => !ACHIEVEMENTS_V2.some(x => x.id === a.id) && !NEW_ACHIEVEMENTS.some(x => x.id === a.id))]
         .map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(metrics[a.metric] ?? 0, a.target) })),
       levelRewards: LEVEL_REWARDS.map(r => ({ ...r, claimed: claimedLevels.has(r.level), available: level >= r.level && !claimedLevels.has(r.level) })),
       stats,
@@ -511,6 +513,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
         ['all','friends','none'].includes(b.invitePolicy) ? b.invitePolicy : (s.invite_policy || 'friends'),
         HALLS.some(h => h.id === b.hall) ? b.hall : (s.hall || 'bronze'),
         user.id);
+    if (b.startMode === 'world' || b.startMode === 'menu')
+      db.prepare('UPDATE settings SET start_mode=? WHERE user_id=?').run(b.startMode, user.id);
     if (b.notificationPrefs && typeof b.notificationPrefs === 'object')
       db.prepare('UPDATE settings SET notification_prefs=? WHERE user_id=?')
         .run(JSON.stringify(Object.fromEntries(Object.entries(b.notificationPrefs).slice(0, 20).map(([k, v]) => [String(k).slice(0, 32), !!v]))), user.id);
@@ -1220,6 +1224,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       return JSON.stringify({ game, gameId: Number(r.lastInsertRowid) });
     },
   });
+  registerWorld(app, db);
   // Client aliases for the ranked queue (Durak.tsx/Billiard.tsx poll these).
   app.get('/api/ranked/status', async (req) => {
     const q = db.prepare('SELECT * FROM ranked_queue WHERE user_id=?').get(req.user!.id) as any;

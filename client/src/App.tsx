@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { api, fmt } from './api';
 import { audio } from './audio';
@@ -40,6 +40,8 @@ const CATS = [
   ['lottery', 'Лотереи'], ['online', 'Онлайн'],
 ] as const;
 type Tab = 'games' | 'shop' | 'character' | 'friends' | 'activities';
+// 10.0: world engine is a separate lazy chunk — the quick menu never loads it.
+const CasinoWorld = lazy(() => import('./world/World'));
 
 export default function App() {
   const [me, setMe] = useState<any>(null);
@@ -60,6 +62,9 @@ export default function App() {
   const [profileSection, setProfileSection] = useState<ProfileSection>('card');
   const [publicProfileId, setPublicProfileId] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
+  const [inWorld, setInWorld] = useState(false);
+  const [fromWorld, setFromWorld] = useState(false);
+  const [shopCat, setShopCat] = useState<string | undefined>(undefined);
   const [bootAttempt, setBootAttempt] = useState(0);
   const [localFavOrder, setLocalFavOrder] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('lc-fav-order') ?? '[]'); } catch { return []; }
@@ -67,6 +72,7 @@ export default function App() {
   const toastTimer = useRef<number>();
   const gameRef = useRef<string | null>(null);
   gameRef.current = game;
+  const fromWorldRef = useRef(false);
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
@@ -82,6 +88,7 @@ export default function App() {
     audio.setUiVolume(data.settings.uiVolume ?? 0.5);
     audio.setMusicEnabled(!!data.settings.musicEnabled);
     if (data.settings.musicVolume) audio.setMusicVolume(data.settings.musicVolume);
+    return data;
   }, []);
 
   const setLang = useCallback(async (l: Lang) => {
@@ -97,7 +104,13 @@ export default function App() {
         const boot = (async () => {
           const [cfg, shop] = await Promise.all([api.get('/api/config'), api.get('/api/shop')]);
           setConfig(cfg); setItems(shop.items);
-          await refresh();
+          const meData = await refresh();
+          // 10.0: start mode — open the virtual world right away if chosen
+          // (server setting wins, localStorage is the instant fallback).
+          const startParam0 = (tg as any)?.initDataUnsafe?.start_param as string | undefined;
+          let startMode = meData?.settings?.startMode;
+          if (!startMode) { try { startMode = localStorage.getItem('lc-start-mode') ?? undefined; } catch { /* noop */ } }
+          if (startMode === 'world' && meData?.user?.registered && !startParam0) setInWorld(true);
         })();
         await Promise.race([boot, new Promise((_, reject) =>
           window.setTimeout(() => reject(new Error('Сервер отвечает дольше обычного. Проверьте соединение и нажмите «Повторить».')), 12000))]);
@@ -165,7 +178,10 @@ export default function App() {
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
     const bb = (tg as any)?.BackButton;
-    const onBack = () => { setGame(null); setOnlineRoom(null); setShowRooms(null); };
+    const onBack = () => {
+      setGame(null); setOnlineRoom(null); setShowRooms(null);
+      if (fromWorldRef.current) { fromWorldRef.current = false; setFromWorld(false); setInWorld(true); }
+    };
     try { bb?.onClick?.(onBack); } catch { /* noop */ }
     return () => {
       window.removeEventListener('pointerdown', startAudio);
@@ -213,7 +229,11 @@ export default function App() {
     <motion.div animate={{ rotate: [0, 10, -10, 0] }} transition={{ repeat: Infinity, duration: 1.6 }} style={{ fontSize: 56 }}>🍀</motion.div>
     <div className="muted">Загружаем Lucky Chips…</div></div>;
 
-  const ctx: Ctx = { me, config, refresh, toast, back: () => { setGame(null); setOnlineRoom(null); setShowRooms(null); } };
+  const backToWorld = () => { setGame(null); setOnlineRoom(null); setShowRooms(null); setFromWorld(false); fromWorldRef.current = false; setInWorld(true); };
+  const ctx: Ctx = { me, config, refresh, toast, back: () => {
+    if (fromWorld) { backToWorld(); return; }
+    setGame(null); setOnlineRoom(null); setShowRooms(null);
+  } };
   const xpPct = Math.min(100, (me.user.xp - me.user.xpForLevel) / Math.max(1, me.user.xpForNext - me.user.xpForLevel) * 100);
   const favorites: string[] = (me.settings.favorites ?? []).filter((id: string) => GAME_LIST.some(g => g.id === id));
   const recent: string[] = (me.settings.recentGames ?? []).filter((id: string) => GAME_LIST.some(g => g.id === id));
@@ -246,6 +266,25 @@ export default function App() {
       status: 'online', game: id,
       active: document.visibilityState === 'visible' && document.hasFocus(),
     }).catch(() => {});
+  };
+  // 10.0: virtual world entry / exits. Games and shops opened from the
+  // world return to the same spot (World keeps position in sessionStorage).
+  const enterWorld = () => {
+    if ((config?.disabledGames ?? []).includes('world')) { toast('Виртуальный мир временно на обслуживании'); return; }
+    audio.click(); haptic('light'); setFromWorld(false); setInWorld(true);
+  };
+  const worldOpenGame = (id: string) => {
+    setInWorld(false); setFromWorld(true); fromWorldRef.current = true;
+    if (id === 'wheel') { setTab('activities'); setActivityView('wheel'); setGame(null); return; }
+    setTab('games'); openGame(id);
+  };
+  const worldOpenShop = (category: string) => {
+    const map: Record<string, string> = {
+      clothing: 'clothing', accessory: 'accessory', jewelry: 'jewelry',
+      barber: 'hat', tattoo: 'aura', cue: 'cue',
+    };
+    setInWorld(false); setFromWorld(true); fromWorldRef.current = true;
+    setShopCat(map[category] ?? 'all'); setTab('shop'); setGame(null);
   };
   const favOrder = [...localFavOrder.filter(id => favorites.includes(id)),
     ...favorites.filter(id => !localFavOrder.includes(id))];
@@ -327,6 +366,17 @@ export default function App() {
           exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
           {tab === 'games' && !game && (
             <div>
+              <button onClick={enterWorld} style={{
+                width: '100%', textAlign: 'left', marginTop: 10, padding: '18px 16px', borderRadius: 18,
+                border: '1px solid rgba(212,175,55,.75)', cursor: 'pointer', color: '#f5e7c1',
+                background: 'linear-gradient(120deg,#1a0f2e 0%,#3d0a1e 45%,#0d2b1f 100%)',
+                boxShadow: '0 10px 30px rgba(0,0,0,.45)',
+              }}>
+                <div style={{ fontSize: 20, fontWeight: 900, letterSpacing: .3 }}>🏛 Виртуальный мир · Grand Casino</div>
+                <div style={{ fontSize: 13, opacity: .85, marginTop: 4 }}>
+                  Ходите по казино своим персонажем: столы, автоматы, бильярдная, бар, магазины, NPC и другие игроки ›
+                </div>
+              </button>
               {/* бонус раз в день: баннер показывает состояние с сервера */}
               <button className="card" style={{ width: '100%', textAlign: 'left', marginTop: 10, borderColor: 'rgba(212,175,55,.55)' }}
                 onClick={() => { setTab('activities'); setActivityView('quests'); }}>
@@ -434,7 +484,7 @@ export default function App() {
           {tab === 'games' && game === 'durak' && <DurakGame ctx={ctx} />}
           {tab === 'games' && game === 'billiard' && <BilliardGame ctx={ctx} />}
 
-          {tab === 'shop' && <Shop ctx={ctx} items={items} />}
+          {tab === 'shop' && <Shop ctx={ctx} items={items} initialCat={shopCat} />}
           {tab === 'character' && (
             <div>
               <div className="cat-row" style={{ marginTop: 10 }}>
@@ -497,6 +547,24 @@ export default function App() {
           )}
         </motion.main>
       </AnimatePresence>
+
+      {fromWorld && !inWorld && (
+        <button onClick={backToWorld} style={{
+          position: 'fixed', left: 12, bottom: 118, zIndex: 60, padding: '10px 14px', borderRadius: 14,
+          border: '1px solid rgba(212,175,55,.8)', background: 'rgba(16,13,24,.92)', color: '#f5e7c1',
+          fontWeight: 900, fontSize: 13.5, cursor: 'pointer', boxShadow: '0 8px 24px rgba(0,0,0,.5)',
+        }}>🏛 Вернуться в Grand Casino</button>
+      )}
+      {inWorld && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 70, background: '#0a0812' }}>
+          <Suspense fallback={<div style={{ textAlign: 'center', marginTop: '40vh', color: '#f5e7c1' }}>
+            <div style={{ fontSize: 44 }}>🏛</div>Открываем Grand Casino…</div>}>
+            <CasinoWorld ctx={ctx} me={me}
+              onExit={() => { setInWorld(false); setFromWorld(false); fromWorldRef.current = false; refresh().catch(() => {}); }}
+              onOpenGame={worldOpenGame} onOpenShop={worldOpenShop} />
+          </Suspense>
+        </div>
+      )}
 
       {/* 6.0: постоянная плашка на всех экранах, включая игры */}
       <div className="responsible">{t(lang, 'responsible.disclaimer')}</div>

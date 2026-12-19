@@ -51,8 +51,9 @@ export function ItemPreview({ item, size = 64 }: { item: Item; size?: number }) 
   );
 }
 
-export function Shop({ ctx, items }: { ctx: Ctx; items: Item[] }) {
-  const [cat, setCat] = useState('all');
+export function Shop({ ctx, items, initialCat }: { ctx: Ctx; items: Item[]; initialCat?: string }) {
+  const [cat, setCat] = useState(initialCat ?? 'all');
+  useEffect(() => { if (initialCat) setCat(initialCat); }, [initialCat]);
   const [preview, setPreview] = useState<Item | null>(null);
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
@@ -776,6 +777,17 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           <label>Уведомления бота (макс. 1 в день)</label>
           <button className={`switch ${s.notifications ? 'on' : ''}`} aria-label="Уведомления"
             onClick={() => saveSettings({ notifications: !s.notifications })} />
+        </div>
+      </div>
+
+      <div className="section-title">Стартовый режим</div>
+      <div className="card">
+        <div className="muted" style={{ marginBottom: 8 }}>Что открывать при запуске Lucky Chips</div>
+        <div className="cat-row">
+          <button className={`cat-chip ${(s.startMode ?? 'menu') === 'menu' ? 'active' : ''}`}
+            onClick={() => { try { localStorage.setItem('lc-start-mode', 'menu'); } catch { /* noop */ } saveSettings({ startMode: 'menu' }); }}>🎰 Быстрое меню</button>
+          <button className={`cat-chip ${s.startMode === 'world' ? 'active' : ''}`}
+            onClick={() => { try { localStorage.setItem('lc-start-mode', 'world'); } catch { /* noop */ } saveSettings({ startMode: 'world' }); }}>🏛 Виртуальный мир</button>
         </div>
       </div>
 

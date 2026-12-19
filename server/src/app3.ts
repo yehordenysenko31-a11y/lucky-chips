@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  wallet, applyTx, idempotent, ApiError, today, checkAchievements, recordExternalRound,
+  wallet, applyTx, idempotent, ApiError, today, notify, checkAchievements, recordExternalRound,
   createRound, finishRound, updateRoundState, type DB, type UserRow,
 } from './db.js';
 import { CONFIG, HALLS, levelFromXp } from './config.js';
@@ -146,7 +146,13 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
         (SELECT COUNT(*) FROM game_rounds WHERE user_id=? AND status='finished') rounds,
         (SELECT SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) FROM game_rounds WHERE user_id=? AND status='finished') wins,
         (SELECT COUNT(*) FROM user_achievements WHERE user_id=?) ach`).get(u.id, u.id, u.id) as any;
-      return { profile: { ...publicUser(u), rounds: stats.rounds, wins: stats.wins ?? 0, achievements: stats.ach } };
+      const sc = db.prepare('SELECT title, showcase_achievements, showcase_items, showcase_background, showcase_outfit FROM settings WHERE user_id=?').get(u.id) as any;
+      return { profile: { ...publicUser(u), rounds: stats.rounds, wins: stats.wins ?? 0,
+        losses: Math.max(0, stats.rounds - (stats.wins ?? 0)),
+        winRate: stats.rounds ? Math.round(((stats.wins ?? 0) / stats.rounds) * 1000) / 10 : 0,
+        achievements: stats.ach,
+        showcase: { achievements: JSON.parse(sc?.showcase_achievements || '[]'), items: JSON.parse(sc?.showcase_items || '[]'),
+          background: sc?.showcase_background || '', outfit: sc?.showcase_outfit || '', title: sc?.title || '' } } };
     }
     const botRow = db.prepare('SELECT id FROM bot_profiles WHERE game_id=?').get(gid) as any;
     if (botRow) return { profile: botPublic(botById(db, botRow.id)!) };
@@ -284,14 +290,19 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     if (existing === 'friends') throw new ApiError(409, 'Вы уже друзья');
     if (existing === 'incoming') { // accept mutual
       db.prepare("UPDATE friends SET status='accepted' WHERE user_id=? AND friend_id=?").run(other, me);
+      notify(db, other, 'friend_accepted', 'Заявка принята', `${fresh(me).nickname} теперь ваш друг`, { userId: me, link: 'friends' });
       return { relation: 'friends' };
     }
-    db.prepare('INSERT OR IGNORE INTO friends VALUES (?,?,?,?)').run(me, other, 'pending', Date.now());
+    const ins = db.prepare('INSERT OR IGNORE INTO friends VALUES (?,?,?,?)').run(me, other, 'pending', Date.now());
+    if (ins.changes) notify(db, other, 'friend_request', 'Заявка в друзья', `${fresh(me).nickname} хочет добавить вас в друзья`, { userId: me, link: 'friends' });
     return { relation: 'outgoing' };
   });
   app.post('/api/friends/respond', async (req) => {
     const me = req.user!.id; const other = Number(body(req).userId); const accept = !!body(req).accept;
-    if (accept) db.prepare("UPDATE friends SET status='accepted' WHERE user_id=? AND friend_id=? AND status='pending'").run(other, me);
+    if (accept) {
+      const upd = db.prepare("UPDATE friends SET status='accepted' WHERE user_id=? AND friend_id=? AND status='pending'").run(other, me);
+      if (upd.changes) notify(db, other, 'friend_accepted', 'Заявка принята', `${fresh(me).nickname} теперь ваш друг`, { userId: me, link: 'friends' });
+    }
     else db.prepare('DELETE FROM friends WHERE user_id=? AND friend_id=?').run(other, me);
     return { ok: true };
   });
@@ -350,6 +361,9 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       player: { balance: w.chips, pearls: w.pearls, level: level(user.id) },
       today: roundStats(user.id, 'за сегодня во всех играх',
         "AND date(created_at/1000,'unixepoch')=?", [today()]),
+      todayByGame: Object.fromEntries((db.prepare(`SELECT game, COUNT(*) rounds, COALESCE(SUM(payout-bet),0) net
+        FROM game_rounds WHERE user_id=? AND status='finished' AND date(created_at/1000,'unixepoch')=?
+        GROUP BY game`).all(user.id, today()) as any[]).map(r => [r.game, { rounds: r.rounds, net: r.net }])),
     };
     let game: string | undefined = typeof b.game === 'string' ? b.game : undefined;
     const rawScopeId = String(b.scopeId ?? scopeId ?? '');
@@ -463,6 +477,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       if (!member) throw new ApiError(403, 'Вы не в этой комнате');
     }
     const id = postChat(scope, scopeId, user.id, fresh(user.id).nickname, text, b.kind === 'reaction' ? 'reaction' : 'text', b.replyTo ?? null);
+    if (scope === 'dm') notify(db, Number(b.scopeId), 'message', `Сообщение от ${fresh(user.id).nickname}`, text.slice(0, 120), { userId: user.id, link: 'friends' });
     // Bot reply: ONLY bots present in this room/table (4.0 bugfix), or addressed bot in solo chat
     let botMessage: any = null;
     if (s.bot_chat_enabled !== 0 && b.kind !== 'reaction') {
@@ -488,13 +503,18 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       const bot = addressed ?? (candidates.length && (scope === 'room' || candidates.length > 1 ? Math.random() < 0.85 : true)
         ? candidates[Math.floor(Math.random() * candidates.length)] : null);
       if (bot) {
-        const history = chatList(scope, scopeId).slice(-16).map(m => ({ author: m.authorName, text: m.text }));
+        const clearedAt = settings(user.id)?.bot_memory_cleared_at ?? 0;
+        const history = chatList(scope, scopeId).filter(m => m.at > clearedAt).slice(-16).map(m => ({ author: m.authorName, text: m.text }));
         const reply = botReply(bot, text, buildBotContext(user, bot, scope, scopeId, b, history));
         const bid = postChat(scope, scopeId, -bot.id, `${bot.name} · BOT`, reply);
         botMessage = { id: bid, authorId: -bot.id, authorName: `${bot.name} · BOT`, text: reply, kind: 'text', at: Date.now(), bot: botPublic(bot) };
       }
     }
     return { id, botMessage };
+  });
+  app.post('/api/chat/clear-memory', async (req) => {
+    db.prepare('UPDATE settings SET bot_memory_cleared_at=? WHERE user_id=?').run(Date.now(), req.user!.id);
+    return { ok: true };
   });
   app.get('/api/bots', async (req) => {
     const n = Math.min(12, Math.max(1, Number((req.query as any).n) || 6));
@@ -734,7 +754,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
       hall: room.hall, allowBots: !!room.allow_bots, status: room.status,
       members, bots, freeSeats: room.max_players - members.length - bots.length,
       inviteLink: `https://t.me/meta_instaaa_bot?startapp=room_${room.code}`,
-      phase: state.phase ?? 'lobby',
+      phase: state.phase ?? 'lobby', version: room.updated_at,
     };
   }
   app.get('/api/rooms', async (req) => {
@@ -934,8 +954,42 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     saveRoom(room, state);
     return roomPokerView(room, state, user.id);
   }));
+  app.post('/api/rooms/invite', async (req) => {
+    const user = req.user!; const b = body(req);
+    const room = loadRoom(b.roomId ?? b.code);
+    if (!db.prepare('SELECT 1 FROM room_members WHERE room_id=? AND user_id=?').get(room.id, user.id))
+      throw new ApiError(403, 'Приглашать могут только участники комнаты');
+    const friendId = Number(b.userId);
+    const isFriend = db.prepare(`SELECT 1 FROM friends WHERE status='accepted' AND
+      ((user_id=? AND friend_id=?) OR (user_id=? AND friend_id=?))`).get(user.id, friendId, friendId, user.id);
+    if (!isFriend) throw new ApiError(403, 'Пригласить можно только друга');
+    notify(db, friendId, 'room_invite', 'Приглашение за стол',
+      `${fresh(user.id).nickname} приглашает в комнату «${room.name}» (${room.game})`,
+      { roomId: room.id, code: room.code, game: room.game, link: 'rooms' });
+    return { ok: true, code: room.code, inviteLink: `https://t.me/meta_instaaa_bot?startapp=room_${room.code}` };
+  });
+  app.post('/api/rooms/bots', async (req) => {
+    const user = req.user!; const b = body(req);
+    const room = loadRoom(b.roomId ?? b.code);
+    if (room.host_id !== user.id) throw new ApiError(403, 'Ботов добавляет хозяин комнаты');
+    if (!room.allow_bots) throw new ApiError(403, 'В этой комнате боты запрещены');
+    const state = JSON.parse(room.state);
+    const members = (db.prepare('SELECT COUNT(*) c FROM room_members WHERE room_id=?').get(room.id) as any).c;
+    const free = room.max_players - members - (state.botIds?.length ?? 0);
+    const add = Math.min(free, Math.max(0, Math.floor(Number(b.count) || 1)));
+    if (add > 0) {
+      const bots = randomBots(db, add, state.botIds ?? []);
+      state.botIds = [...(state.botIds ?? []), ...bots.map(x => x.id)];
+      saveRoom(room, state);
+      room.state = JSON.stringify(state); room.updated_at = Date.now();
+    }
+    return { room: roomView(room, user.id), added: add };
+  });
   app.get('/api/rooms/state', async (req) => {
     const room = loadRoom((req.query as any).roomId);
+    const since = Number((req.query as any).since) || 0;
+    if (since && room.updated_at <= since && room.game !== 'roulette')
+      return { unchanged: true, version: room.updated_at };
     const state = JSON.parse(room.state);
     // turn timeout: auto-fold idle human
     if (room.game === 'poker' && state.table && state.turnDeadline && Date.now() > state.turnDeadline) {
@@ -1107,9 +1161,16 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     return {
       id: t.id, kind: t.kind, game: t.game, entry: t.entry, startsAt: t.starts_at, endsAt: t.ends_at,
       status: Date.now() > t.ends_at ? 'finished' : t.status, code: t.code,
-      participants: table.length, table, yourChips: mine?.chips ?? null, joined: !!mine, claimed: !!mine?.claimed,
+      participants: table.length, table, podium: table.slice(0, 3), yourChips: mine?.chips ?? null, joined: !!mine, claimed: !!mine?.claimed,
     };
   }
+  app.get('/api/tournaments/history', async (req) => {
+    // Finished tournaments the player entered; does NOT ensure/create any.
+    const rows = db.prepare(`SELECT t.*, e.chips AS your_chips, e.claimed AS your_claimed
+      FROM tournaments t JOIN tournament_entries e ON e.tournament_id=t.id AND e.user_id=?
+      WHERE t.ends_at<=? ORDER BY t.ends_at DESC LIMIT 20`).all(req.user!.id, Date.now()) as any[];
+    return { tournaments: rows.map(t => ({ ...tournamentView(t, req.user!.id), yourChips: t.your_chips, claimed: !!t.your_claimed })) };
+  });
   app.get('/api/tournaments', async (req) => {
     ensureTournaments();
     const rows = db.prepare("SELECT * FROM tournaments WHERE status='open' ORDER BY ends_at LIMIT 10").all() as any[];
@@ -1171,6 +1232,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     };
     const prize = prizes[place] ?? { pearls: 2 };
     applyTx(db, user.id, 'pearls', prize.pearls, 'tournament_prize', `${t.kind}:place${place}`);
+    notify(db, user.id, 'tournament', `Турнир завершён: место ${place}`, `Награда: ${prize.pearls} жемчужин`, { tournamentId: t.id, place, link: 'tournaments' });
     if (place === 1) feed(user.id, 'tournament', `${fresh(user.id).nickname} выиграл турнир (${t.kind})`);
     return { place, prize, wallet: wallet(db, user.id) };
   }));

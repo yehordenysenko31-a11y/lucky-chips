@@ -25,7 +25,7 @@ export const CONFIG = {
     levelXp: (level: number) => Math.round(60 * Math.pow(Math.max(0, level - 1), 1.65)),
     pearlsPerLevel: (level: number) => level * 2,
   },
-  rateLimitPerMinute: 120,
+  rateLimitPerMinute: 600, // plinko multi-ball = request per ball + presence
   breakReminderMinutes: 45,
   games: {
     blackjack: { name: 'Блэкджек', rtp: 97.0, decks: 6, blackjackPays: 1.5 },

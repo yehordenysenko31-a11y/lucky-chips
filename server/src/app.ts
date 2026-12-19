@@ -1,12 +1,12 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   openDb, getOrCreateUser, wallet, applyTx, idempotent, ApiError, today, dayOffset, dailyBonusState,
-  questView, userStats, finishRound, createRound, updateRoundState, checkAchievements, achievementMetrics, recordExternalRound, type DB, type UserRow,
+  questView, userStats, finishRound, notify, createRound, updateRoundState, checkAchievements, achievementMetrics, recordExternalRound, type DB, type UserRow,
 } from './db.js';
 import { CONFIG, levelFromXp, maxBetForLevel } from './config.js';
 import { ITEMS, QUEST_POOL } from './catalog.js';
@@ -21,6 +21,7 @@ import { createTable, startHand, applyAction, botDecide, publicView, type PokerT
 import { registerApp3 } from './app3.js';
 import { KENO_TABLE, KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MIN_PICKS, KENO_MAX_PICKS, kenoExactRtp, kenoWinChance, kenoProfitChance } from './games2.js';
 import { HALLS } from './config.js';
+import { registerAdmin8, checkBanMute, isGameEnabled, getItemOverrides, recordServerError, isAdminUser } from './admin8.js';
 
 // Static catalog/config payloads: built once per process, zero DB queries.
 const SHOP_PAYLOAD = { items: ITEMS.filter(i => !i.id.startsWith('wheel_')) };
@@ -79,6 +80,24 @@ export function validateInitData(initData: string, botToken: string): { id: stri
   } catch { return null; }
 }
 
+// POST paths that start a new round, mapped to the admin game-flag name.
+const GAME_START_PATHS: Record<string, string> = {
+  '/api/games/blackjack/start': 'blackjack',
+  '/api/games/roulette': 'roulette',
+  '/api/games/slots': 'slots',
+  '/api/games/dice': 'dice',
+  '/api/games/coin': 'coin',
+  '/api/games/plinko': 'plinko',
+  '/api/games/mines/start': 'mines',
+  '/api/games/poker/start': 'poker',
+  '/api/games/hilo/start': 'hilo',
+  '/api/games/keno': 'keno',
+  '/api/scratch/buy': 'scratch',
+  '/api/wheel/spin': 'wheel',
+  '/api/rooms/poker/start': 'poker',
+  '/api/rooms/roulette/bet': 'roulette',
+};
+
 export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyInstance; db: DB }> {
   const db = openDb(opts.dbPath ?? process.env.DB_PATH ?? './data/lucky-chips.db');
   const botToken = opts.botToken ?? process.env.BOT_TOKEN ?? '';
@@ -91,6 +110,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ApiError) return reply.status(err.status).send({ error: err.message });
     app.log.error(err);
+    recordServerError(db, String((err as Error)?.message ?? err), (err as Error)?.stack);
     return reply.status(500).send({ error: 'Внутренняя ошибка сервера' });
   });
 
@@ -112,6 +132,33 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const hits = (rate.get(req.user.id) ?? []).filter(t => now - t < 60000);
     if (hits.length >= CONFIG.rateLimitPerMinute) throw new ApiError(429, 'Слишком много запросов, подождите минуту');
     hits.push(now); rate.set(req.user.id, hits);
+
+    // 8.0 moderation + maintenance flags, enforced centrally so every
+    // route (app.ts + app3.ts + admin8.ts) is covered. Only mutating
+    // requests pay the extra query; GETs stay lean (presence polling and
+    // /api/me are unaffected — mePayload reports banned/muted itself).
+    // A banned player can still load the profile (client shows the ban),
+    // read config, write to support and toggle settings/notifications;
+    // games, chat, shop, economy, friends, rooms and tournaments are 403.
+    // Admins keep access to /api/admin/* even if their account is banned.
+    const path = req.url.split('?')[0];
+    if (req.method === 'POST' && path !== '/api/presence') {
+      const mod = checkBanMute(db, req.user.id);
+      if (mod.banned) {
+        const allowed = path.startsWith('/api/support') || path.startsWith('/api/notifications')
+          || path === '/api/settings' || path === '/api/chat/clear-memory'
+          || (path.startsWith('/api/admin/') && isAdminUser(db, req.user));
+        if (!allowed)
+          throw new ApiError(403, `Аккаунт заблокирован${mod.banReason ? ': ' + mod.banReason : ''}. Если это ошибка — напишите в поддержку.`);
+      }
+      if (mod.muted && path === '/api/chat')
+        throw new ApiError(403, `Чат временно ограничен${mod.muteReason ? ': ' + mod.muteReason : ''}`);
+      // Maintenance flags block STARTING a round; actions/cashout/leave
+      // of an already-running round stay allowed so nobody loses a bet.
+      const gameStart = GAME_START_PATHS[path];
+      if (gameStart && !isGameEnabled(db, gameStart))
+        throw new ApiError(503, 'Игра временно на обслуживании — попробуйте чуть позже');
+    }
   });
 
   const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, any>;
@@ -129,7 +176,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
         s.muted, s.notifications, s.chat_enabled, s.daily_loss_limit, s.vip_until,
         s.favorites, s.recent_games, s.title, s.pinned_achievements, s.outfits,
         s.language AS s_language, s.bot_chat_enabled, s.hide_status, s.hide_feed,
-        s.invite_policy, s.hall,
+        s.invite_policy, s.hall, s.showcase_achievements, s.showcase_items, s.showcase_background, s.showcase_outfit, s.notification_prefs,
         b.last_claim_day AS bonus_last_claim_day, b.streak AS bonus_streak
       FROM users u
       LEFT JOIN wallets w ON w.user_id=u.id
@@ -154,10 +201,27 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       xp: fresh.xp, maxMultiplier: fresh.max_multiplier,
     });
     const metrics = achievementMetrics(db, user.id, stats);
+    // 8.0: admin flag, moderation state and the referral link for the
+    // profile/bot. +3 cheap queries, still far under the /api/me budget.
+    const mod = checkBanMute(db, user.id);
+    let referral: { code: string; link: string } | null = null;
+    try {
+      let row = db.prepare('SELECT code FROM referral_codes WHERE user_id=?').get(user.id) as any;
+      if (!row) {
+        const code = 'LC' + randomBytes(4).toString('hex').toUpperCase();
+        db.prepare('INSERT OR IGNORE INTO referral_codes(user_id,code,created_at) VALUES (?,?,?)').run(user.id, code, Date.now());
+        row = db.prepare('SELECT code FROM referral_codes WHERE user_id=?').get(user.id) as any;
+      }
+      if (row) referral = { code: row.code, link: `https://t.me/${process.env.BOT_USERNAME ?? 'meta_instaaa_bot'}?start=ref_${row.code}` };
+    } catch { /* referral tables not created yet */ }
     return {
+      isAdmin: isAdminUser(db, fresh),
+      banned: mod.banned, banReason: mod.banned ? mod.banReason : null, bannedUntil: mod.bannedUntil,
+      muted: mod.muted, mutedUntil: mod.mutedUntil,
+      referral,
       user: { id: fresh.id, gameId: fresh.game_id, nickname: fresh.nickname, country: fresh.country, language: row.u_language, appearance: JSON.parse(fresh.appearance || '{}'), registered: !!fresh.registered, favoriteGame: fresh.favorite_game, xp: fresh.xp, level, createdAt: fresh.created_at, xpForNext: CONFIG.xp.levelXp(level + 1), xpForLevel: CONFIG.xp.levelXp(level), maxMultiplier: fresh.max_multiplier, clientSeed: fresh.client_seed },
       wallet: w,
-      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || row.u_language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze' },
+      settings: { ageConfirmed: !!s.age_confirmed, musicVolume: s.music_volume, musicEnabled: !!s.music_enabled, sfxVolume: s.sfx_volume, uiVolume: s.ui_volume ?? 0.5, muted: !!s.muted, notifications: !!s.notifications, chatEnabled: s.chat_enabled === undefined ? true : !!s.chat_enabled, dailyLossLimit: s.daily_loss_limit, vipUntil: s.vip_until, favorites: JSON.parse(s.favorites || '[]'), recentGames: JSON.parse(s.recent_games || '[]'), title: s.title || '', pinnedAchievements: JSON.parse(s.pinned_achievements || '[]'), outfits: JSON.parse(s.outfits || '[]'), language: s.language || row.u_language || '', botChatEnabled: s.bot_chat_enabled === undefined ? true : !!s.bot_chat_enabled, hideStatus: !!s.hide_status, hideFeed: !!s.hide_feed, invitePolicy: s.invite_policy || 'friends', hall: s.hall || 'bronze', showcase: { achievements: JSON.parse(s.showcase_achievements || '[]'), items: JSON.parse(s.showcase_items || '[]'), background: s.showcase_background || '', outfit: s.showcase_outfit || '', title: s.title || '' }, notificationPrefs: JSON.parse(s.notification_prefs || '{}') },
       equipped: Object.fromEntries(equippedRows.map(r => [r.k, r.v])),
       inventory,
       // 6.1: once per calendar day (server UTC), consecutive-day streak,
@@ -213,7 +277,13 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   }
 
   app.get('/api/health', async () => ({ ok: true, service: 'lucky-chips' }));
-  app.get('/api/config', async () => CONFIG_PAYLOAD);
+  app.get('/api/config', async () => {
+    let disabledGames: string[] = [];
+    try {
+      disabledGames = (db.prepare('SELECT game FROM game_flags WHERE enabled=0').all() as any[]).map(r => r.game);
+    } catch { /* flags table not created yet */ }
+    return { ...CONFIG_PAYLOAD, disabledGames };
+  });
   app.get('/api/me', async (req) => mePayload(req.user!));
 
   // ---------- Economy ----------
@@ -284,6 +354,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     db.prepare('UPDATE quests SET claimed=1 WHERE id=?').run(row.id);
     if (def.rewardChips) applyTx(db, user.id, 'chips', def.rewardChips, 'quest', def.id);
     if (def.rewardPearls) applyTx(db, user.id, 'pearls', def.rewardPearls, 'quest', def.id);
+    notify(db, user.id, 'reward', 'Награда за квест', def.name, { questId: def.id, chips: def.rewardChips, pearls: def.rewardPearls, link: 'quests' });
     return { rewardChips: def.rewardChips, rewardPearls: def.rewardPearls, wallet: wallet(db, user.id) };
   }));
 
@@ -319,11 +390,36 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   }));
 
   // ---------- Shop / profile ----------
-  app.get('/api/shop', async () => SHOP_PAYLOAD);
+  app.get('/api/shop', async () => {
+    const overrides = getItemOverrides(db);
+    if (!overrides.size) return SHOP_PAYLOAD;
+    return {
+      items: SHOP_PAYLOAD.items
+        .filter(i => overrides.get(i.id)?.enabled !== false)
+        .map(i => {
+          const o = overrides.get(i.id);
+          if (!o) return i;
+          return {
+            ...i,
+            name: o.name ?? i.name, rarity: o.rarity ?? i.rarity,
+            priceChips: o.priceChips ?? i.priceChips, pricePearls: o.pricePearls ?? i.pricePearls,
+            levelReq: o.levelReq ?? i.levelReq,
+          };
+        }),
+    };
+  });
   app.post('/api/shop/buy', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
-    const item = ITEMS.find(i => i.id === body(req).itemId);
-    if (!item || item.id.startsWith('wheel_')) throw new ApiError(404, 'Предмет не найден');
+    const base = ITEMS.find(i => i.id === body(req).itemId);
+    if (!base || base.id.startsWith('wheel_')) throw new ApiError(404, 'Предмет не найден');
+    const o = getItemOverrides(db).get(base.id);
+    if (o?.enabled === false) throw new ApiError(403, 'Предмет временно недоступен');
+    const item = {
+      ...base,
+      priceChips: o?.priceChips ?? base.priceChips,
+      pricePearls: o?.pricePearls ?? base.pricePearls,
+      levelReq: o?.levelReq ?? base.levelReq,
+    };
     const owned = db.prepare('SELECT 1 FROM inventory WHERE user_id=? AND item_id=?').get(user.id, item.id);
     if (owned) throw new ApiError(409, 'Предмет уже у вас есть');
     const level = levelFromXp((db.prepare('SELECT xp FROM users WHERE id=?').get(user.id) as any).xp);
@@ -340,6 +436,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     if (!itemId) { db.prepare('DELETE FROM equipped WHERE user_id=? AND slot=?').run(user.id, slot); return { ok: true }; }
     const item = ITEMS.find(i => i.id === itemId);
     if (!item) throw new ApiError(404, 'Предмет не найден');
+    if (getItemOverrides(db).get(item.id)?.enabled === false)
+      throw new ApiError(403, 'Предмет временно недоступен');
     const owned = db.prepare('SELECT 1 FROM inventory WHERE user_id=? AND item_id=?').get(user.id, itemId);
     if (!owned) throw new ApiError(403, 'Сначала купите предмет');
     db.prepare('INSERT INTO equipped VALUES (?,?,?) ON CONFLICT(user_id,slot) DO UPDATE SET item_id=excluded.item_id').run(user.id, item.category, itemId);
@@ -387,6 +485,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
         ['all','friends','none'].includes(b.invitePolicy) ? b.invitePolicy : (s.invite_policy || 'friends'),
         HALLS.some(h => h.id === b.hall) ? b.hall : (s.hall || 'bronze'),
         user.id);
+    if (b.notificationPrefs && typeof b.notificationPrefs === 'object')
+      db.prepare('UPDATE settings SET notification_prefs=? WHERE user_id=?')
+        .run(JSON.stringify(Object.fromEntries(Object.entries(b.notificationPrefs).slice(0, 20).map(([k, v]) => [String(k).slice(0, 32), !!v]))), user.id);
     if (typeof b.clientSeed === 'string' && b.clientSeed.length >= 4 && b.clientSeed.length <= 64)
       db.prepare('UPDATE users SET client_seed=? WHERE id=?').run(b.clientSeed, user.id);
     return mePayload(user);
@@ -399,10 +500,188 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       byMultiplier: rows.filter(r => r.kind === 'mult').map(r => ({ nickname: r.nickname, maxMultiplier: Math.round(r.m * 100) / 100 })),
     };
   });
-  app.get('/api/history', async (req) => ({
-    rounds: (db.prepare(`SELECT id,game,bet,payout,multiplier,created_at FROM game_rounds WHERE user_id=? AND status='finished' ORDER BY id DESC LIMIT 30`).all(req.user!.id) as any[])
-      .map(r => ({ ...r, multiplier: Math.round(r.multiplier * 100) / 100 })),
-  }));
+
+  // ---------- 8.0: stats / history / operations / notifications / showcase / outfits ----------
+  const pageOf = (req: FastifyRequest) => Math.max(1, Math.min(10000, Number((req.query as any).page) || 1));
+  app.get('/api/stats', async (req) => {
+    const user = req.user!;
+    const period = ['today','week','month','all'].includes((req.query as any).period) ? (req.query as any).period : 'all';
+    const since = period === 'today' ? Date.parse(today() + 'T00:00:00Z')
+      : period === 'week' ? Date.now() - 7 * 86400000
+      : period === 'month' ? Date.now() - 30 * 86400000 : 0;
+    const perGameRows = db.prepare(`SELECT game, COUNT(*) rounds,
+      SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) wins, SUM(CASE WHEN payout<=bet THEN 1 ELSE 0 END) losses,
+      COALESCE(SUM(bet),0) wagered, COALESCE(SUM(payout),0) returned,
+      COALESCE(MAX(payout-bet),0) biggestWin, COALESCE(MAX(multiplier),0) maxMultiplier
+      FROM game_rounds WHERE user_id=? AND status='finished' AND created_at>=? GROUP BY game ORDER BY rounds DESC`)
+      .all(user.id, since) as any[];
+    const agg = perGameRows.reduce((a, r) => ({
+      rounds: a.rounds + r.rounds, wins: a.wins + (r.wins ?? 0), losses: a.losses + (r.losses ?? 0),
+      wagered: a.wagered + r.wagered, returned: a.returned + r.returned,
+      biggestWin: Math.max(a.biggestWin, r.biggestWin ?? 0), maxMultiplier: Math.max(a.maxMultiplier, r.maxMultiplier ?? 0),
+    }), { rounds: 0, wins: 0, losses: 0, wagered: 0, returned: 0, biggestWin: 0, maxMultiplier: 0 });
+    const extra = db.prepare(`SELECT
+      (SELECT COALESCE(SUM(active_seconds),0) FROM activity WHERE user_id=?) active_seconds,
+      (SELECT COUNT(*) FROM tournament_entries WHERE user_id=? AND claimed=1) tournaments,
+      (SELECT COUNT(*) FROM user_achievements WHERE user_id=?) achievements,
+      (SELECT COUNT(*) FROM inventory WHERE user_id=?) items,
+      (SELECT COUNT(*) FROM friends WHERE (user_id=? OR friend_id=user_id) AND status='accepted') friends`)
+      .get(user.id, user.id, user.id, user.id, user.id) as any;
+    const perGame: Record<string, any> = {};
+    for (const r of perGameRows) perGame[r.game] = {
+      rounds: r.rounds, wins: r.wins ?? 0, losses: r.losses ?? 0,
+      winRate: r.rounds ? Math.round(((r.wins ?? 0) / r.rounds) * 1000) / 10 : 0,
+      wagered: r.wagered, returned: r.returned, net: r.returned - r.wagered,
+      biggestWin: r.biggestWin ?? 0, maxMultiplier: Math.round((r.maxMultiplier ?? 0) * 100) / 100,
+    };
+    return {
+      period, ...agg, net: agg.returned - agg.wagered,
+      winRate: agg.rounds ? Math.round((agg.wins / agg.rounds) * 1000) / 10 : 0,
+      maxMultiplier: Math.round(agg.maxMultiplier * 100) / 100,
+      favoriteGame: perGameRows[0]?.game ?? null,
+      timeInAppSeconds: extra.active_seconds ?? 0,
+      tournamentsCompleted: extra.tournaments, achievements: extra.achievements,
+      items: extra.items, friends: extra.friends, perGame,
+    };
+  });
+  app.get('/api/history', async (req) => {
+    const q = req.query as any;
+    const page = pageOf(req); const limit = 20;
+    const where = ['user_id=?', "status='finished'"]; const args: any[] = [req.user!.id];
+    if (typeof q.game === 'string' && q.game) { where.push('game=?'); args.push(q.game.slice(0, 24)); }
+    if (Number(q.from) > 0) { where.push('created_at>=?'); args.push(Number(q.from)); }
+    if (Number(q.to) > 0) { where.push('created_at<=?'); args.push(Number(q.to)); }
+    if (Number(q.minBet) > 0) { where.push('bet>=?'); args.push(Number(q.minBet)); }
+    if (q.result === 'win') where.push('payout>bet');
+    if (q.result === 'loss') where.push('payout<=bet');
+    if (Number(q.minMult) > 0) { where.push('multiplier>=?'); args.push(Number(q.minMult)); }
+    const total = (db.prepare(`SELECT COUNT(*) c FROM game_rounds WHERE ${where.join(' AND ')}`).get(...args) as any).c;
+    const rows = db.prepare(`SELECT id,game,bet,payout,multiplier,state,server_seed_hash,client_seed,nonce,balance_before,balance_after,created_at,finished_at
+      FROM game_rounds WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ? OFFSET ?`)
+      .all(...args, limit, (page - 1) * limit) as any[];
+    return {
+      page, limit, total, pages: Math.max(1, Math.ceil(total / limit)),
+      rounds: rows.map(r => {
+        let state: any = {}; try { state = JSON.parse(r.state || '{}'); } catch { /* legacy */ }
+        const fair = r.server_seed_hash || state.serverSeedHash
+          ? { serverSeedHash: r.server_seed_hash ?? state.serverSeedHash, serverSeed: state.serverSeed ?? null, clientSeed: r.client_seed ?? state.clientSeed ?? null, nonce: r.nonce ?? state.nonce ?? null }
+          : null;
+        return {
+          id: r.id, game: r.game, bet: r.bet, payout: r.payout, net: r.payout - r.bet,
+          multiplier: Math.round(r.multiplier * 100) / 100,
+          balanceBefore: r.balance_before ?? null, balanceAfter: r.balance_after ?? null,
+          createdAt: r.created_at, finishedAt: r.finished_at,
+          result: state.spin !== undefined ? { spin: state.spin } : state.roll !== undefined ? { roll: state.roll }
+            : state.result !== undefined ? { result: state.result } : state.cell !== undefined ? { cell: state.cell, multiplier: state.multiplier }
+            : state.matches !== undefined ? { matches: state.matches, drawn: state.drawn } : null,
+          provablyFair: fair,
+        };
+      }),
+    };
+  });
+  app.get('/api/operations', async (req) => {
+    const q = req.query as any; const page = pageOf(req); const limit = 20;
+    const where = ['user_id=?']; const args: any[] = [req.user!.id];
+    if (typeof q.type === 'string' && q.type) { where.push('type=?'); args.push(q.type.slice(0, 40)); }
+    if (['chips','pearls'].includes(q.currency)) { where.push('currency=?'); args.push(q.currency); }
+    const total = (db.prepare(`SELECT COUNT(*) c FROM transactions WHERE ${where.join(' AND ')}`).get(...args) as any).c;
+    const rows = db.prepare(`SELECT id,currency,amount,balance_after,type,ref,created_at FROM transactions
+      WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args, limit, (page - 1) * limit) as any[];
+    return {
+      page, limit, total, pages: Math.max(1, Math.ceil(total / limit)), wallet: wallet(db, req.user!.id),
+      operations: rows.map(r => ({ id: r.id, currency: r.currency, amount: r.amount, balanceAfter: r.balance_after, type: r.type, ref: r.ref, createdAt: r.created_at })),
+    };
+  });
+  app.get('/api/notifications', async (req) => {
+    const page = pageOf(req); const limit = 30;
+    const rows = db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?')
+      .all(req.user!.id, limit, (page - 1) * limit) as any[];
+    const unread = (db.prepare('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND read_at IS NULL').get(req.user!.id) as any).c;
+    const s = settings(req.user!.id);
+    return {
+      page, limit, unread,
+      prefs: { enabled: !!s.notifications, categories: JSON.parse(s.notification_prefs || '{}') },
+      notifications: rows.map(r => ({ id: r.id, type: r.type, title: r.title, body: r.body, data: JSON.parse(r.data || '{}'), read: !!r.read_at, createdAt: r.created_at })),
+    };
+  });
+  app.post('/api/notifications/read', async (req) => {
+    const id = Number(body(req).id);
+    if (!Number.isInteger(id)) throw new ApiError(400, 'Нужен id уведомления');
+    db.prepare('UPDATE notifications SET read_at=? WHERE id=? AND user_id=? AND read_at IS NULL').run(Date.now(), id, req.user!.id);
+    return { ok: true };
+  });
+  app.post('/api/notifications/read-all', async (req) => {
+    db.prepare('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL').run(Date.now(), req.user!.id);
+    return { ok: true };
+  });
+  app.delete('/api/notifications/:id', async (req) => {
+    db.prepare('DELETE FROM notifications WHERE id=? AND user_id=?').run(Number((req.params as any).id), req.user!.id);
+    return { ok: true };
+  });
+  app.put('/api/profile/showcase', async (req) => {
+    const user = req.user!; const b = body(req);
+    const ach = Array.isArray(b.achievements) ? [...new Set(b.achievements.map(String))].slice(0, 3) : [];
+    const items = Array.isArray(b.items) ? [...new Set(b.items.map(String))].slice(0, 3) : [];
+    if (ach.length) {
+      const owned = new Set((db.prepare(`SELECT achievement_id FROM user_achievements WHERE user_id=? AND achievement_id IN (${ach.map(() => '?').join(',')})`).all(user.id, ...ach) as any[]).map(r => r.achievement_id));
+      if (ach.some(a => !owned.has(a))) throw new ApiError(403, 'На витрину можно ставить только открытые достижения');
+    }
+    const ownedItems = items.length
+      ? new Set((db.prepare(`SELECT item_id FROM inventory WHERE user_id=? AND item_id IN (${items.map(() => '?').join(',')})`).all(user.id, ...items) as any[]).map(r => r.item_id))
+      : new Set<string>();
+    if (items.some(i => !ownedItems.has(i))) throw new ApiError(403, 'На витрину можно ставить только свои предметы');
+    const background = typeof b.background === 'string' ? b.background.slice(0, 64) : '';
+    if (background && !ownedItems.has(background) &&
+        !db.prepare('SELECT 1 FROM inventory WHERE user_id=? AND item_id=?').get(user.id, background))
+      throw new ApiError(403, 'Фон профиля должен быть вашим предметом');
+    const outfit = typeof b.outfit === 'string' ? b.outfit.slice(0, 64) : '';
+    const title = typeof b.title === 'string' ? b.title.slice(0, 40) : undefined;
+    db.prepare('UPDATE settings SET showcase_achievements=?, showcase_items=?, showcase_background=?, showcase_outfit=? WHERE user_id=?')
+      .run(JSON.stringify(ach), JSON.stringify(items), background, outfit, user.id);
+    if (title !== undefined) db.prepare('UPDATE settings SET title=? WHERE user_id=?').run(title, user.id);
+    return { showcase: { achievements: ach, items, background, outfit, title: title ?? settings(user.id).title ?? '' } };
+  });
+  // Named outfit presets stored in settings.outfits JSON [{id,name,equipped}];
+  // applying validates ownership of every item (preview stays client-only).
+  const OUTFIT_PRESETS = ['Повседневный','Деловой','Спортивный','VIP','Турнирный'];
+  app.get('/api/outfits', async (req) => {
+    const s = settings(req.user!.id);
+    let outfits: any[] = []; try { outfits = JSON.parse(s.outfits || '[]'); } catch { outfits = []; }
+    return { presets: OUTFIT_PRESETS, outfits };
+  });
+  app.post('/api/outfits/save', async (req) => {
+    const user = req.user!; const b = body(req);
+    const name = String(b.name ?? '').trim().slice(0, 32);
+    if (!name) throw new ApiError(400, 'Нужно название образа');
+    const equipped = (db.prepare('SELECT slot,item_id FROM equipped WHERE user_id=?').all(user.id) as any[]);
+    const s = settings(user.id);
+    let outfits: any[] = []; try { outfits = JSON.parse(s.outfits || '[]'); } catch { outfits = []; }
+    const entry = { id: `outfit_${Date.now()}`, name, equipped: Object.fromEntries(equipped.map(r => [r.slot, r.item_id])) };
+    outfits = [...outfits.filter(o => o.name !== name), entry].slice(-10);
+    db.prepare('UPDATE settings SET outfits=? WHERE user_id=?').run(JSON.stringify(outfits), user.id);
+    return { outfit: entry, outfits };
+  });
+  app.post('/api/outfits/apply', async (req) => {
+    const user = req.user!; const b = body(req);
+    const s = settings(user.id);
+    let outfits: any[] = []; try { outfits = JSON.parse(s.outfits || '[]'); } catch { outfits = []; }
+    const outfit = outfits.find(o => o.id === b.outfitId || o.name === b.name);
+    const wanted: Record<string, string> = outfit?.equipped ?? (b.equipped && typeof b.equipped === 'object' ? b.equipped : null);
+    if (!wanted) throw new ApiError(404, 'Образ не найден');
+    const entries = Object.entries(wanted).slice(0, 20);
+    for (const [, itemId] of entries) {
+      if (!ITEMS.some(i => i.id === itemId)) throw new ApiError(400, `Предмет ${itemId} не существует`);
+      if (!db.prepare('SELECT 1 FROM inventory WHERE user_id=? AND item_id=?').get(user.id, itemId))
+        throw new ApiError(403, 'Нельзя надеть предмет, которым вы не владеете');
+    }
+    db.transaction(() => {
+      db.prepare('DELETE FROM equipped WHERE user_id=?').run(user.id);
+      for (const [slot, itemId] of entries)
+        db.prepare('INSERT INTO equipped VALUES (?,?,?)').run(user.id, slot, itemId);
+    })();
+    return { ok: true, equipped: Object.fromEntries(entries) };
+  });
+
   app.post('/api/fair/verify', async (req) => {
     const { game, serverSeed, clientSeed, nonce, mines, rows } = body(req);
     if (!serverSeed || !clientSeed || nonce === undefined) throw new ApiError(400, 'Нужны serverSeed, clientSeed и nonce');
@@ -829,6 +1108,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   });
 
   registerApp3(app, db, { body, idemKey, settings, guardBet, guardRouletteBet, instantRound, mePayload });
+  // 8.0: admin panel, promocodes, referrals, support, collections.
+  // Creates its own tables idempotently; auth/moderation/game-flag
+  // enforcement lives in the preHandler above.
+  registerAdmin8(app, db);
 
   // ---------- Static client (production) ----------
   const dist = opts.clientDist ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'client', 'dist');

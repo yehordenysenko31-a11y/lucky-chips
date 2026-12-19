@@ -8,6 +8,7 @@ import CharacterEditor from './CharacterEditor';
 import { LanguagePicker, PlayerCard, flagOf } from './Social';
 import { detectLang, type Lang } from './i18n';
 import type { Ctx } from './Games';
+import { CollectionsBlock } from './Profile8';
 
 export const CATEGORIES: [string, string][] = [
   ['all', 'Всё'], ['clothing', '👔 Костюмы'], ['shoes', '👟 Обувь'], ['glasses', '🕶 Очки'], ['hat', '🎩 Шляпы'],
@@ -115,7 +116,8 @@ export function Shop({ ctx, items }: { ctx: Ctx; items: Item[] }) {
   return (
     <div>
       <h1>Магазин</h1>
-      <div className="muted">{items.length} предметов · прямая покупка по видимой цене, без лутбоксов</div>
+      <div className="muted">{items.length} предметов · прямая покупка по видимой цене, без лутбоксов. Предметы не дают преимущества в шансах.</div>
+      <CollectionsBlock ctx={ctx} items={items} />
       <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 12 }}>
         <div style={preview && (preview.rarity === 'legendary' || preview.rarity === 'mythic')
           ? { filter: 'drop-shadow(0 0 18px rgba(255,215,0,.75))', borderRadius: 18 } : undefined}>

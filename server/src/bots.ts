@@ -137,6 +137,7 @@ export interface BotChatContext {
   now?: number; // ms epoch, injectable for tests
   player?: { balance?: number; pearls?: number; level?: number };
   session?: BotStatsContext;   // current game/session/table
+  todayByGame?: Record<string, { rounds: number; net: number }>; // real per-game today
   today?: BotStatsContext;     // all games today
   gameToday?: BotStatsContext; // current game today
   table?: BotTableContext;
@@ -233,8 +234,46 @@ function statsAnswer(st: BotStatsContext, en: boolean): string {
     : `${st.label}: ${netPhrase} (итог ${signed(st.net)}). Раундов: ${st.rounds}, поставлено ${fmt(st.wagered)}, возвращено ${fmt(st.returned)}.`;
 }
 
+// 8.0 typo tolerance: normalize common misspellings + edit-distance match
+// of key intent words, so «сколко я сыграл» / «балланс» still work.
+const TYPO_FIX: Record<string, string> = {
+  сколко: 'сколько', скоко: 'сколько', балланс: 'баланс', балас: 'баланс',
+  зароботал: 'заработал', зарабатал: 'заработал', проигралл: 'проиграл',
+  выйграл: 'выиграл', выйграла: 'выиграла', севодня: 'сегодня', сигодня: 'сегодня',
+  раундовв: 'раундов', сыгралл: 'сыграл', сыграла: 'сыграл', превет: 'привет',
+  привеет: 'привет', здарово: 'привет', каторый: 'который', врмя: 'время',
+  правла: 'правила', правиа: 'правила', рулеткаа: 'рулетка', покерр: 'покер',
+};
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const INTENT_WORDS = ['сколько', 'баланс', 'сегодня', 'раундов', 'сыграл', 'заработал', 'проиграл', 'выиграл', 'правила', 'привет', 'время', 'уровень'];
+export function normalizeTypos(m: string): string {
+  return m.split(/(\s+)/).map(tok => {
+    const clean = tok.replace(/[?!.,]/g, '');
+    if (TYPO_FIX[clean]) return tok.replace(clean, TYPO_FIX[clean]);
+    if (clean.length >= 5 && /^[а-яё]+$/.test(clean)) {
+      const near = INTENT_WORDS.find(w => Math.abs(w.length - clean.length) <= 1 && editDistance(clean, w) === 1);
+      if (near) return tok.replace(clean, near);
+    }
+    return tok;
+  }).join('');
+}
+
 export function botReply(bot: BotProfile, message: string, ctx: BotChatContext): string {
-  const m = message.toLowerCase().trim();
+  const reply = botReplyInner(bot, message, ctx);
+  // 8.0: never repeat the bot's previous line verbatim.
+  const lastBot = [...ctx.history].reverse().find(h => h.author !== ctx.playerName)?.text;
+  if (lastBot && reply === lastBot && !/повтори/.test(message.toLowerCase()))
+    return reply + ' (могу ещё назвать баланс, итог за сегодня или правила игры)';
+  return reply;
+}
+function botReplyInner(bot: BotProfile, message: string, ctx: BotChatContext): string {
+  const m = normalizeTypos(message.toLowerCase().trim());
   const style = bot.chatStyle;
   const emoji = style === 'joker' || style === 'talkative' ? ' 😄' : style === 'confident' ? ' 😏' : '';
   const has = (...words: string[]) => words.some(w => m.includes(w));
@@ -288,6 +327,17 @@ export function botReply(bot: BotProfile, message: string, ctx: BotChatContext):
       : asksDate ? `Today is ${dateStr} (Europe/Paris).` : `It is ${timeStr} (Europe/Paris).`;
     return asksDate && asksTime ? `Сегодня ${dateStr}, сейчас ${timeStr} (время Europe/Paris).`
       : asksDate ? `Сегодня ${dateStr} (Europe/Paris).` : `Сейчас ${timeStr} (время Europe/Paris).`;
+  }
+
+  // Rounds played today, broken down by game (real server stats)
+  if (has('сколько я сегодня', 'сколько сегодня сыграл', 'сколько сыграл', 'сколько партий', 'сколько раундов сегодня', 'how many rounds today', 'how many games today')) {
+    const by = ctx.todayByGame ?? {};
+    const parts = Object.entries(by).filter(([, v]) => v.rounds > 0)
+      .map(([g, v]) => `${v.rounds} в ${GAME_RU[g] ?? g}`);
+    const total = ctx.today?.rounds ?? Object.values(by).reduce((a, v) => a + v.rounds, 0);
+    if (!total) return en ? 'No finished rounds today yet.' : 'Сегодня завершённых раундов пока нет.';
+    return en ? `Today you finished ${total} rounds${parts.length ? `: ${parts.join(', ')}` : ''}.`
+              : `Сегодня ты завершил ${total} раундов${parts.length ? `: ${parts.join(', ')}` : ''}.`;
   }
 
   // Earnings: this game/session/table vs today

@@ -1,8 +1,8 @@
-# 🍀 Lucky Chips 7.0 — Telegram Mini App
+# 🍀 Lucky Chips 8.0 — Telegram Mini App
 
 Социальное казино на **виртуальные фишки**: персонажи, друзья, настоящий
 онлайн-мультиплеер (комнаты, покер и рулетка за общим столом), турниры,
-10 языков. Подробности обновления — `docs/REPORT-7.0.md`.
+10 языков. Подробности обновления — `docs/REPORT-8.0.md`.
 Фишки и жемчужины **нельзя купить за реальные деньги или Telegram Stars, вывести или обменять** —
 они не имеют денежной ценности. 18+.
 
@@ -198,3 +198,11 @@ lucky-chips/
 База данных: `users, wallets, transactions, game_rounds, items, inventory, equipped,
 quests, achievements, daily_bonus, settings` (+ служебные `idempotency_keys`, `user_achievements`).
 Миграции и сидинг каталога выполняются при старте сервера.
+
+
+## Переменные окружения (production)
+
+- `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` — постоянная база Turso.
+- `BOT_TOKEN` — проверка подписи Telegram initData (задаёт владелец в Vercel).
+- `OWNER_TELEGRAM_ID` — Telegram ID владельца для админ-панели.
+- `REQUIRE_INITDATA=1`, `ALLOW_DEV_AUTH=0`, `BOT_POLLING=0`.

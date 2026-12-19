@@ -162,11 +162,24 @@ export class DB {
     }) as T;
   }
 }
+export type NotificationType = 'friend_request'|'friend_accepted'|'room_invite'|'achievement'|'level_up'|'reward'|'tournament'|'message'|'system';
+/** One-query notification insert honouring master switch + per-category
+ *  prefs (settings.notification_prefs JSON {type:false}). Safe to call on
+ *  hot paths: exactly one statement, no read. */
+export function notify(db: DB, userId: number, type: NotificationType, title: string, body = '', data: unknown = {}): void {
+  try {
+    db.prepare(`INSERT INTO notifications(user_id,type,title,body,data,created_at)
+      SELECT ?,?,?,?,?,? WHERE COALESCE((SELECT notifications FROM settings WHERE user_id=?),1)=1
+      AND COALESCE(json_extract((SELECT notification_prefs FROM settings WHERE user_id=?), '$.' || ?),1)<>0`)
+      .run(userId, type, title, body, JSON.stringify(data ?? {}), Date.now(), userId, userId, type);
+  } catch { /* notifications must never break the money path */ }
+}
+
 export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 
 // Bump when migrate()/seed() gain new DDL or catalog changes that existing
 // databases must pick up; cold starts skip migrate/seed when it matches.
-const SCHEMA_VERSION = '7.0-tournament-period-1';
+const SCHEMA_VERSION = '8.0-profile-notifications-1';
 
 export interface OpenDbOptions {
   /** Explicit Turso config; `null` forces local. Default: read from env. */
@@ -497,6 +510,32 @@ function seed(db: DB) {
     db.prepare(`UPDATE game_rounds SET status='finished', payout=?, finished_at=? WHERE id=?`).run(r.bet, Date.now(), r.id);
     applyTx(db, r.user_id, 'chips', r.bet, 'crash_removed_refund', `round:${r.id}`);
   }
+
+  // ---------- 8.0 migrations (additive only) ----------
+  db.exec(`CREATE TABLE IF NOT EXISTS notifications(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+    type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+    data TEXT NOT NULL DEFAULT '{}', read_at INTEGER, created_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_rounds_user_finished ON game_rounds(user_id, status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_rounds_user_game ON game_rounds(user_id, game, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_tx_user_type ON transactions(user_id, type, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_presence_seen ON presence(last_seen);
+  CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
+  CREATE INDEX IF NOT EXISTS idx_tournament_entries_user ON tournament_entries(user_id);
+  CREATE INDEX IF NOT EXISTS idx_feed_user ON feed_events(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_friends_friend ON friends(friend_id, status);`);
+  const s8 = db.prepare(`PRAGMA table_info(settings)`).all() as any[];
+  const addS8 = (name: string, ddl: string) => { if (!s8.some(c => c.name === name)) tryAlter(`ALTER TABLE settings ADD COLUMN ${ddl}`); };
+  addS8('showcase_achievements', "showcase_achievements TEXT NOT NULL DEFAULT '[]'");
+  addS8('showcase_items', "showcase_items TEXT NOT NULL DEFAULT '[]'");
+  addS8('showcase_background', "showcase_background TEXT NOT NULL DEFAULT ''");
+  addS8('showcase_outfit', "showcase_outfit TEXT NOT NULL DEFAULT ''");
+  addS8('notification_prefs', "notification_prefs TEXT NOT NULL DEFAULT '{}'");
+  addS8('bot_memory_cleared_at', 'bot_memory_cleared_at INTEGER NOT NULL DEFAULT 0');
+  const r8 = db.prepare(`PRAGMA table_info(game_rounds)`).all() as any[];
+  if (!r8.some(c => c.name === 'balance_before')) tryAlter('ALTER TABLE game_rounds ADD COLUMN balance_before INTEGER');
+  if (!r8.some(c => c.name === 'balance_after')) tryAlter('ALTER TABLE game_rounds ADD COLUMN balance_after INTEGER');
   const itemCount = (db.prepare('SELECT COUNT(*) c FROM items').get() as { c: number }).c;
   const achCount = (db.prepare('SELECT COUNT(*) c FROM achievements').get() as { c: number }).c;
   if (itemCount !== ITEMS.length || achCount !== ACHIEVEMENTS_V2.length) {
@@ -768,6 +807,7 @@ function checkAchievements(db: DB, userId: number): string[] {
       if (info.changes > 0) {
         if (a.pearls > 0) applyTx(db, userId, 'pearls', a.pearls, 'achievement', a.id);
         if (a.chips) applyTx(db, userId, 'chips', a.chips, 'achievement', a.id);
+        notify(db, userId, 'achievement', `Достижение: ${a.name}`, a.desc, { achievementId: a.id, pearls: a.pearls, link: 'achievements' });
         unlocked.push(a.id);
       }
     }
@@ -780,9 +820,11 @@ export function finishRound(db: DB, roundId: number, payout: number, state: unkn
   const round = db.prepare('SELECT * FROM game_rounds WHERE id=?').get(roundId) as any;
   if (!round || round.status !== 'active') throw new ApiError(409, 'Раунд уже завершён');
   const multiplier = round.bet > 0 ? payout / round.bet : 0;
-  db.prepare(`UPDATE game_rounds SET status='finished', payout=?, multiplier=?, state=?, finished_at=? WHERE id=?`)
-    .run(payout, multiplier, JSON.stringify(state), Date.now(), roundId);
-  if (payout > 0) applyTx(db, round.user_id, 'chips', payout, 'payout', `${round.game}:${roundId}`);
+  const balanceAfter = payout > 0
+    ? applyTx(db, round.user_id, 'chips', payout, 'payout', `${round.game}:${roundId}`)
+    : wallet(db, round.user_id).chips;
+  db.prepare(`UPDATE game_rounds SET status='finished', payout=?, multiplier=?, state=?, finished_at=?, balance_before=?, balance_after=? WHERE id=?`)
+    .run(payout, multiplier, JSON.stringify(state), Date.now(), balanceAfter - payout + round.bet, balanceAfter, roundId);
   const xpGain = CONFIG.xp.perRoundBase + Math.min(CONFIG.xp.perRoundBetCap, Math.floor(Math.sqrt(round.bet)) * CONFIG.xp.perRoundBetSqrt);
   const before = db.prepare('SELECT xp FROM users WHERE id=?').get(round.user_id) as { xp: number };
   const oldLevel = levelFromXp(before.xp);
@@ -791,6 +833,7 @@ export function finishRound(db: DB, roundId: number, payout: number, state: unkn
   const levelUpPearls = 0; // 2.0: level rewards are claimed on the Path page
   bumpQuests(db, round.user_id, round.game, round.bet, payout, multiplier);
   const achievements = checkAchievements(db, round.user_id);
+  if (newLevel > oldLevel) notify(db, round.user_id, 'level_up', `Уровень ${newLevel}!`, 'Награда ждёт на странице «Путь»', { level: newLevel, link: 'path' });
   return { xpGain, level: newLevel, leveledUp: newLevel > oldLevel, levelUpPearls, achievements, multiplier };
 }
 
@@ -813,8 +856,9 @@ export { checkAchievements };
 export function recordExternalRound(db: DB, userId: number, game: string, bet: number, payout: number, state: unknown) {
   const roundId = createRound(db, userId, game, bet, state);
   const multiplier = bet > 0 ? payout / bet : 0;
-  db.prepare(`UPDATE game_rounds SET status='finished', payout=?, multiplier=?, finished_at=? WHERE id=?`)
-    .run(payout, multiplier, Date.now(), roundId);
+  const balAfter = wallet(db, userId).chips;
+  db.prepare(`UPDATE game_rounds SET status='finished', payout=?, multiplier=?, finished_at=?, balance_before=?, balance_after=? WHERE id=?`)
+    .run(payout, multiplier, Date.now(), balAfter - payout + bet, balAfter, roundId);
   const xpGain = CONFIG.xp.perRoundBase + Math.min(CONFIG.xp.perRoundBetCap, Math.floor(Math.sqrt(bet)));
   const before = db.prepare('SELECT xp FROM users WHERE id=?').get(userId) as { xp: number };
   const oldLevel = levelFromXp(before.xp);
@@ -822,6 +866,7 @@ export function recordExternalRound(db: DB, userId: number, game: string, bet: n
   const newLevel = levelFromXp(before.xp + xpGain);
   bumpQuests(db, userId, game, bet, payout, multiplier);
   const achievements = checkAchievements(db, userId);
+  if (newLevel > oldLevel) notify(db, userId, 'level_up', `Уровень ${newLevel}!`, 'Награда ждёт на странице «Путь»', { level: newLevel, link: 'path' });
   return { xpGain, level: newLevel, leveledUp: newLevel > oldLevel, achievements, multiplier };
 }
 

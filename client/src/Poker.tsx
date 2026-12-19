@@ -312,7 +312,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                       : <Character appearance={botProfiles[i - 1]?.appearance} size={36} variant="avatar" bare />}
                     {p.isDealer && <span className="dealer-btn" style={{ position: 'absolute', right: 2, bottom: 0 }}>D</span>}
                   </div>
-                  <div className="pname">{displayName}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
+                  <div className="pname" title={p.name} onClick={() => ctx.toast(p.name)} style={{ cursor: 'pointer' }}>{displayName}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
                   <div className="pstack">{fmt(p.stack)}{p.allIn ? ' · ALL-IN' : ''}</div>
                   {p.betThisRound > 0 && (
                     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4 }}>

@@ -8,6 +8,7 @@ import { SlotsGold, PlinkoMulti, Dice3D, CoinFlip } from './Mechanics';
 import { Hilo, Keno, Scratch, FortuneWheel } from './NewGames';
 import { Poker } from './Poker';
 import { Shop, Quests, Profile, Path } from './Screens';
+import { ProfileHub, type ProfileSection } from './Profile8';
 import {
   Registration, FriendsScreen, ChatPanel, RoomsLobby, OnlinePoker, OnlineRoulette,
   TournamentsScreen, LeaderboardsScreen, FeedScreen, HallsBar, flagOf,
@@ -17,20 +18,22 @@ import Character, { type Item } from './Character';
 import { detectLang, t, type Lang } from './i18n';
 
 const GAME_LIST = [
-  { id: 'poker', nameKey: 'game.poker', desc: 'Texas Hold’em · боты и онлайн', rtp: 0, cat: 'cards' },
-  { id: 'blackjack', nameKey: 'game.blackjack', desc: '6 колод · 3:2 · сплит', rtp: 97, cat: 'cards' },
-  { id: 'hilo', nameKey: 'game.hilo', desc: 'Выше или ниже', rtp: 97, cat: 'cards' },
-  { id: 'roulette', nameKey: 'game.roulette', desc: 'Европейская · стол и онлайн', rtp: 97.3, cat: 'arcade' },
-  { id: 'slots', nameKey: 'game.slots', desc: 'Gold Seven · рычаг и автоспин', rtp: 96.8, cat: 'slots' },
-  { id: 'keno', nameKey: 'game.keno', desc: '5 шаров из 80 · выбор 1–5 чисел · 3 риска', rtp: 96, cat: 'arcade' },
-  { id: 'scratch', nameKey: 'game.scratch', desc: '6 билетов · стирайте пальцем', rtp: 95, cat: 'arcade' },
-  { id: 'mines', nameKey: 'game.mines', desc: '5×5 · provably fair', rtp: 97, cat: 'arcade' },
-  { id: 'plinko', nameKey: 'game.plinko', desc: 'Шарики ×1–×5 без ожидания', rtp: 96.5, cat: 'arcade' },
-  { id: 'dice', nameKey: 'game.dice', desc: '3D-кость · точное число', rtp: 95, cat: 'arcade' },
-  { id: 'coin', nameKey: 'game.coin', desc: '×1.94', rtp: 97, cat: 'arcade' },
+  { id: 'poker', nameKey: 'game.poker', desc: 'Texas Hold’em · боты и онлайн', rtp: 0, cats: ['cards', 'online'] },
+  { id: 'blackjack', nameKey: 'game.blackjack', desc: '6 колод · 3:2 · сплит', rtp: 97, cats: ['cards'] },
+  { id: 'hilo', nameKey: 'game.hilo', desc: 'Выше или ниже', rtp: 97, cats: ['cards'] },
+  { id: 'roulette', nameKey: 'game.roulette', desc: 'Европейская · стол и онлайн', rtp: 97.3, cats: ['table', 'online'] },
+  { id: 'slots', nameKey: 'game.slots', desc: 'Gold Seven · рычаг и автоспин', rtp: 96.8, cats: ['arcade'] },
+  { id: 'keno', nameKey: 'game.keno', desc: '20 шаров из 80 · выбор 1–10 чисел', rtp: 93, cats: ['lottery'] },
+  { id: 'scratch', nameKey: 'game.scratch', desc: 'Билеты · стирайте пальцем', rtp: 96, cats: ['lottery'] },
+  { id: 'mines', nameKey: 'game.mines', desc: '5×5 · provably fair', rtp: 97, cats: ['arcade'] },
+  { id: 'plinko', nameKey: 'game.plinko', desc: '8/12/16 рядов · шарики ×1–×25', rtp: 96.5, cats: ['arcade'] },
+  { id: 'dice', nameKey: 'game.dice', desc: 'Два 3D-кубика · точное число', rtp: 95, cats: ['table'] },
+  { id: 'coin', nameKey: 'game.coin', desc: 'Орёл и решка · ×1.94', rtp: 97, cats: ['arcade'] },
 ];
 const CATS = [
-  ['all', 'Все игры'], ['cards', 'Карточные'], ['slots', 'Слоты'], ['arcade', 'Аркадные'], ['fav', '★ Избранное'],
+  ['all', 'Все игры'], ['fav', '★ Избранное'], ['recent', 'Недавние'],
+  ['cards', 'Карточные'], ['table', 'Настольные'], ['arcade', 'Аркадные'],
+  ['lottery', 'Лотереи'], ['online', 'Онлайн'],
 ] as const;
 type Tab = 'games' | 'shop' | 'character' | 'friends' | 'activities';
 
@@ -49,6 +52,14 @@ export default function App() {
   const [showRooms, setShowRooms] = useState<string | null>(null);
   const [activityView, setActivityView] = useState<'quests' | 'path' | 'tournaments' | 'leaderboards' | 'wheel'>('quests');
   const [friendsView, setFriendsView] = useState<'friends' | 'feed' | 'chat'>('friends');
+  const [characterView, setCharacterView] = useState<'card' | 'character'>('card');
+  const [profileSection, setProfileSection] = useState<ProfileSection>('card');
+  const [publicProfileId, setPublicProfileId] = useState<string | null>(null);
+  const [unread, setUnread] = useState(0);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const [localFavOrder, setLocalFavOrder] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('lc-fav-order') ?? '[]'); } catch { return []; }
+  });
   const toastTimer = useRef<number>();
   const gameRef = useRef<string | null>(null);
   gameRef.current = game;
@@ -77,9 +88,15 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [cfg, shop] = await Promise.all([api.get('/api/config'), api.get('/api/shop')]);
-        setConfig(cfg); setItems(shop.items);
-        await refresh();
+        setError('');
+        // 8.0: без бесконечного «Загружаем» — 12 секунд и понятная ошибка с повтором
+        const boot = (async () => {
+          const [cfg, shop] = await Promise.all([api.get('/api/config'), api.get('/api/shop')]);
+          setConfig(cfg); setItems(shop.items);
+          await refresh();
+        })();
+        await Promise.race([boot, new Promise((_, reject) =>
+          window.setTimeout(() => reject(new Error('Сервер отвечает дольше обычного. Проверьте соединение и нажмите «Повторить».')), 12000))]);
         const startParam = (tg as any)?.initDataUnsafe?.start_param as string | undefined;
         if (startParam?.startsWith('room_')) {
           try {
@@ -87,6 +104,12 @@ export default function App() {
             setOnlineRoom(r.room);
             setGame(r.room.game);
           } catch { /* room gone */ }
+        } else if (startParam?.startsWith('profile_')) {
+          setPublicProfileId(startParam.slice(8));
+          setTab('character'); setCharacterView('card'); setProfileSection('card');
+        } else if (startParam?.startsWith('ref_')) {
+          try { localStorage.setItem('lc-ref-code', startParam.slice(4)); } catch { /* noop */ }
+          api.post('/api/referral/claim', { code: startParam.slice(4) }).catch(() => {});
         }
       } catch (e: any) { setError(e.message || 'Не удалось подключиться к серверу'); }
     })();
@@ -121,6 +144,7 @@ export default function App() {
       } else if (isActiveNow()) {
         wasActive = true;
         sendPresence(true); // возврат: сервер продолжает с этого момента, пауза не в счёт
+        refresh().catch(() => {}); // переподключение: подтягиваем актуальное состояние
       }
     };
     const onBlur = () => {
@@ -147,13 +171,29 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       try { bb?.offClick?.(onBack); } catch { /* noop */ }
     };
-  }, [refresh]);
+  }, [refresh, bootAttempt]);
 
   useEffect(() => {
     const bb = (tg as any)?.BackButton;
     try { if (game || onlineRoom) bb?.show?.(); else bb?.hide?.(); } catch { /* noop */ }
     (audio as any).stopGameSounds?.();
   }, [game, tab]);
+
+  useEffect(() => {
+    if (!me?.user?.registered) return;
+    let alive = true;
+    const loadUnread = async () => {
+      if (document.hidden) return;
+      try {
+        const r = await api.get('/api/notifications?unread=1&limit=1');
+        const n = r.unread ?? r.unreadCount ?? r.count;
+        if (alive && typeof n === 'number') setUnread(n);
+      } catch { if (alive && typeof me.notificationsUnread === 'number') setUnread(me.notificationsUnread); }
+    };
+    loadUnread();
+    const iv = window.setInterval(loadUnread, 30000);
+    return () => { alive = false; window.clearInterval(iv); };
+  }, [me?.user?.registered]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!me || !items.length) return;
@@ -164,7 +204,7 @@ export default function App() {
   if (error) return <div className="card" style={{ marginTop: 60, textAlign: 'center' }}>
     <div style={{ fontSize: 44 }}>🎰</div><h1>Lucky Chips</h1>
     <p className="muted">{error}</p>
-    <button className="btn btn-gold" onClick={() => location.reload()}>Повторить</button></div>;
+    <button className="btn btn-gold" onClick={() => setBootAttempt(a => a + 1)}>Повторить</button></div>;
   if (!me || !config) return <div style={{ textAlign: 'center', marginTop: 120 }}>
     <motion.div animate={{ rotate: [0, 10, -10, 0] }} transition={{ repeat: Infinity, duration: 1.6 }} style={{ fontSize: 56 }}>🍀</motion.div>
     <div className="muted">Загружаем Lucky Chips…</div></div>;
@@ -203,18 +243,36 @@ export default function App() {
       active: document.visibilityState === 'visible' && document.hasFocus(),
     }).catch(() => {});
   };
-  const toggleFav = (id: string) => {
-    haptic('light');
-    const next = favorites.includes(id) ? favorites.filter(x => x !== id) : [...favorites, id];
+  const favOrder = [...localFavOrder.filter(id => favorites.includes(id)),
+    ...favorites.filter(id => !localFavOrder.includes(id))];
+  const saveFavOrder = (next: string[]) => {
+    setLocalFavOrder(next);
+    try { localStorage.setItem('lc-fav-order', JSON.stringify(next)); } catch { /* noop */ }
     api.post('/api/settings', { favorites: next }).then(() => refresh()).catch(() => {});
   };
-  const visibleGames = GAME_LIST.filter(g =>
-    cat === 'all' ? true : cat === 'fav' ? favorites.includes(g.id) : g.cat === cat);
+  const toggleFav = (id: string) => {
+    haptic('light');
+    saveFavOrder(favorites.includes(id) ? favOrder.filter(x => x !== id) : [...favOrder, id]);
+  };
+  const moveFav = (id: string, dir: -1 | 1) => {
+    const i = favOrder.indexOf(id); const j = i + dir;
+    if (i < 0 || j < 0 || j >= favOrder.length) return;
+    const next = [...favOrder]; [next[i], next[j]] = [next[j], next[i]];
+    haptic('light'); saveFavOrder(next);
+  };
+  const byOrder = (order: string[]) => (a: typeof GAME_LIST[number], b: typeof GAME_LIST[number]) =>
+    order.indexOf(a.id) - order.indexOf(b.id);
+  const visibleGames = (cat === 'all' ? GAME_LIST
+    : cat === 'fav' ? GAME_LIST.filter(g => favorites.includes(g.id)).sort(byOrder(favOrder))
+    : cat === 'recent' ? GAME_LIST.filter(g => recent.includes(g.id)).sort(byOrder(recent))
+    : GAME_LIST.filter(g => g.cats.includes(cat)))
+    .filter(g => !(config?.disabledGames ?? []).includes(g.id));
 
   return (
     <div>
       <div className="topbar">
-        <button className="avatar-chip" onClick={() => { setTab('character'); setGame(null); }} aria-label="Персонаж">
+        <button className="avatar-chip" onClick={() => { setTab('character'); setCharacterView('card'); setProfileSection('card'); setGame(null); }} aria-label="Профиль"
+          style={{ border: `2px solid ${items.find(i => i.id === me.equipped.frame)?.visual.c2 ?? 'rgba(212,175,55,.6)'}`, borderRadius: '50%' }}>
           <Character appearance={me.user.appearance} equipped={me.equipped} items={items} size={44} variant="bust" bare />
         </button>
         <div style={{ minWidth: 0 }}>
@@ -239,8 +297,24 @@ export default function App() {
           onClick={() => { setTab('activities'); setActivityView('quests'); setGame(null); }}>
           🎁<span className="dot" />
         </button>
-        <button className="icon-btn" aria-label="Настройки" onClick={() => { setTab('character'); setGame(null); }}>⚙️</button>
+        <button className="icon-btn" aria-label="Уведомления" style={{ position: 'relative' }}
+          onClick={() => { setTab('character'); setCharacterView('card'); setProfileSection('notifications'); setGame(null); }}>
+          🔔{unread > 0 && (
+            <span style={{
+              position: 'absolute', top: -4, right: -4, minWidth: 18, height: 18, padding: '0 4px',
+              borderRadius: 9, background: '#c0392b', color: '#fff', fontSize: 11, fontWeight: 900,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>{unread > 99 ? '99+' : unread}</span>
+          )}
+        </button>
+        <button className="icon-btn" aria-label="Настройки" onClick={() => { setTab('character'); setCharacterView('character'); setGame(null); }}>⚙️</button>
       </div>
+      {me.banned && (
+        <div className="card" style={{ marginTop: 10, borderColor: '#c0392b', textAlign: 'center' }}>
+          <b>Аккаунт заблокирован{me.banReason ? `: ${me.banReason}` : ''}</b>
+          <div className="muted">Игры, чат и покупки недоступны. Если это ошибка — напишите в поддержку в профиле.</div>
+        </div>
+      )}
 
       <AnimatePresence mode="wait">
         <motion.main key={tab + (game ?? '') + (onlineRoom?.id ?? '') + activityView + friendsView}
@@ -289,6 +363,14 @@ export default function App() {
                       onClick={e => { e.stopPropagation(); toggleFav(g.id); }}>
                       {favorites.includes(g.id) ? '★' : '☆'}
                     </span>
+                    {cat === 'fav' && (
+                      <span style={{ position: 'absolute', top: 6, left: 8, display: 'flex', gap: 4, zIndex: 3 }}>
+                        <span role="button" aria-label="Выше" onClick={e => { e.stopPropagation(); moveFav(g.id, -1); }}
+                          style={{ background: 'rgba(0,0,0,.55)', borderRadius: 8, padding: '2px 8px', color: '#ffe9b0' }}>↑</span>
+                        <span role="button" aria-label="Ниже" onClick={e => { e.stopPropagation(); moveFav(g.id, 1); }}
+                          style={{ background: 'rgba(0,0,0,.55)', borderRadius: 8, padding: '2px 8px', color: '#ffe9b0' }}>↓</span>
+                      </span>
+                    )}
                     <div className="meta">
                       <div className="name">{t(lang, g.nameKey)}</div>
                       <div className="muted" style={{ color: '#cfc7b2' }}>{g.desc}</div>
@@ -299,7 +381,7 @@ export default function App() {
               </div>
               {visibleGames.length === 0 && (
                 <div className="card" style={{ marginTop: 14, textAlign: 'center' }}>
-                  Здесь пока пусто. Нажмите ☆ на карточке игры, чтобы добавить её в избранное.
+                  {cat === 'recent' ? 'Вы ещё не играли — недавние игры появятся здесь.' : 'Здесь пока пусто. Нажмите ☆ на карточке игры, чтобы добавить её в избранное.'}
                 </div>
               )}
             </div>
@@ -346,7 +428,27 @@ export default function App() {
           {tab === 'games' && game === 'coin' && <CoinFlip ctx={ctx} />}
 
           {tab === 'shop' && <Shop ctx={ctx} items={items} />}
-          {tab === 'character' && <Profile ctx={ctx} items={items} />}
+          {tab === 'character' && (
+            <div>
+              <div className="cat-row" style={{ marginTop: 10 }}>
+                <button className={`cat-chip ${characterView === 'card' ? 'active' : ''}`}
+                  onClick={() => setCharacterView('card')}>👤 Профиль</button>
+                <button className={`cat-chip ${characterView === 'character' ? 'active' : ''}`}
+                  onClick={() => setCharacterView('character')}>🎭 Персонаж и настройки</button>
+              </div>
+              {characterView === 'card'
+                ? <ProfileHub ctx={ctx} items={items} section={profileSection} setSection={setProfileSection}
+                    publicId={publicProfileId}
+                    onNavigate={(target) => {
+                      if (target === 'friends' || target === 'messages') { setTab('friends'); setFriendsView(target === 'messages' ? 'chat' : 'friends'); }
+                      else if (target === 'tournaments') { setTab('activities'); setActivityView('tournaments'); }
+                      else if (target === 'support') setProfileSection('support');
+                      else if (target === 'games') setTab('games');
+                      else setProfileSection('card');
+                    }} />
+                : <Profile ctx={ctx} items={items} />}
+            </div>
+          )}
 
           {tab === 'friends' && (
             <div>

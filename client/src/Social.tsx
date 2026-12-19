@@ -757,9 +757,16 @@ export function OnlineRoulette({ ctx, room, onLeave }: { ctx: Ctx; room: any; on
 // ---------------- Tournaments / leaderboards / feed ----------------
 export function TournamentsScreen({ ctx }: { ctx: Ctx }) {
   const [list, setList] = useState<any[]>([]);
+  const [history, setHistory] = useState<any[]>([]);
   const [now, setNow] = useState(Date.now());
   const load = useCallback(async () => {
-    try { setList((await api.get('/api/tournaments')).tournaments); } catch { /* noop */ }
+    try {
+      const r = await api.get('/api/tournaments');
+      setList(r.tournaments ?? []);
+      if (Array.isArray(r.history)) setHistory(r.history);
+      else api.get('/api/tournaments/history')
+        .then(h => setHistory(h.history ?? h.tournaments ?? [])).catch(() => {});
+    } catch { /* noop */ }
   }, []);
   // Турниры грузятся ТОЛЬКО при открытии вкладки «Турниры» (компонент
   // монтируется из App по activityView==='tournaments'); при уходе
@@ -776,17 +783,45 @@ export function TournamentsScreen({ ctx }: { ctx: Ctx }) {
       {list.map(tour => {
         const left = Math.max(0, tour.endsAt - now);
         const mm = Math.floor(left / 60000); const ss = Math.floor(left % 60000 / 1000);
+        const table: any[] = tour.table ?? [];
+        const myIdx = table.findIndex((r: any) => r.userId === ctx.me.user.id);
+        const leader = table[0];
+        const prizeFund = tour.prizeFund ?? tour.fund ?? (tour.entry && tour.participants ? tour.entry * tour.participants : null);
         return (
           <div key={tour.id} className="card" style={{ marginTop: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <b style={{ flex: 1 }}>{names[tour.kind] ?? tour.kind}{tour.code ? ` · код ${tour.code}` : ''}</b>
+              <b style={{ flex: 1 }}>{tour.name ?? names[tour.kind] ?? tour.kind}{tour.code ? ` · код ${tour.code}` : ''}</b>
               <span className="muted">{left > 0 ? `⏱ ${mm}:${String(ss).padStart(2, '0')}` : 'Завершён'}</span>
             </div>
-            <div className="muted">Вход: {fmt(tour.entry)} фишек · стартовый турнирный банк: 10 000 · участников: {tour.participants}</div>
+            <div className="muted">
+              Вход: {fmt(tour.entry)} фишек · стартовый турнирный банк: 10 000 · участников: {tour.participants}
+              {prizeFund != null ? ` · призовой фонд: ${fmt(prizeFund)} фишек` : ''}
+            </div>
             <div className="muted">Призы: 🥇 50 жемчужин + титул · 🥈 25 · 🥉 15 · остальные участники 2</div>
+            {tour.joined && myIdx >= 0 && (
+              <div style={{ marginTop: 8, fontWeight: 900, color: '#ffe9b0' }}>
+                Ваше место: {myIdx + 1} из {table.length}
+                {myIdx > 0 && leader ? ` · отставание от лидера: ${fmt(leader.chips - table[myIdx].chips)}` : ' · вы лидируете'}
+              </div>
+            )}
+            {left <= 0 && table.length >= 3 && (
+              <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: 14, margin: '14px 0 6px' }}>
+                {[table[1], table[0], table[2]].map((r: any, i: number) => (
+                  <div key={i} style={{ textAlign: 'center' }}>
+                    <div style={{ fontSize: 24 }}>{['🥈', '🥇', '🥉'][i]}</div>
+                    <div style={{ fontWeight: 900, fontSize: 13 }}>{r.name}</div>
+                    <div className="muted" style={{ fontSize: 12 }}>{fmt(r.chips)}</div>
+                    <div style={{
+                      height: [40, 60, 28][i], marginTop: 6, borderRadius: '8px 8px 0 0',
+                      background: 'linear-gradient(180deg, rgba(212,175,55,.55), rgba(212,175,55,.12))',
+                    }} />
+                  </div>
+                ))}
+              </div>
+            )}
             {tour.joined && (
               <div style={{ marginTop: 8 }}>
-                {tour.table.slice(0, 7).map((r: any, i: number) => (
+                {table.slice(0, 10).map((r: any, i: number) => (
                   <div key={i} className="lb-row" style={r.userId === ctx.me.user.id ? { color: '#ffe9b0', fontWeight: 900 } : {}}>
                     <span>{i + 1}. {r.name}</span><span>{fmt(r.chips)}</span>
                   </div>
@@ -830,6 +865,20 @@ export function TournamentsScreen({ ctx }: { ctx: Ctx }) {
           ))}
         </div>
       </div>
+      {history.length > 0 && (
+        <div className="card" style={{ marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>История турниров</h3>
+          {history.map((h: any) => (
+            <div key={h.id} className="lb-row">
+              <span>{h.name ?? names[h.kind] ?? h.kind}</span>
+              <span className="muted">
+                {h.place ? `место ${h.place}` : ''}{h.prize ? ` · приз ${typeof h.prize === 'object' ? `${h.prize.pearls ?? 0} 💎` : h.prize}` : ''}
+                {h.endsAt ? ` · ${new Date(h.endsAt).toLocaleDateString('ru-RU')}` : ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

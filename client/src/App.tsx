@@ -42,6 +42,7 @@ const CATS = [
 type Tab = 'games' | 'shop' | 'character' | 'friends' | 'activities';
 // 10.0: world engine is a separate lazy chunk — the quick menu never loads it.
 const CasinoWorld = lazy(() => import('./world/World'));
+const World3DBeta = lazy(() => import('./world3d/World3D'));
 
 export default function App() {
   const [me, setMe] = useState<any>(null);
@@ -63,6 +64,7 @@ export default function App() {
   const [publicProfileId, setPublicProfileId] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
   const [inWorld, setInWorld] = useState(false);
+  const [in3D, setIn3D] = useState(false);
   const [fromWorld, setFromWorld] = useState(false);
   const [shopCat, setShopCat] = useState<string | undefined>(undefined);
   const [menuSection, setMenuSection] = useState<string | null>(null);
@@ -593,6 +595,17 @@ export default function App() {
       )}
 
 
+      {in3D && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 80, background: '#0a0d18' }}>
+          <Suspense fallback={<div style={{ textAlign: 'center', marginTop: '40vh', color: '#f5e7c1' }}>
+            <div style={{ fontSize: 44 }}>🧊</div>Загружаем 3D World Beta…</div>}>
+            <World3DBeta ctx={ctx} me={me}
+              onExit={() => { setIn3D(false); if (!worldDisabled) setInWorld(true); }}
+              onOpenGame={(id: string) => { setIn3D(false); worldOpenGame(id); }} />
+          </Suspense>
+        </div>
+      )}
+
       {menuSection && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(6,5,12,.72)', backdropFilter: 'blur(6px)', overflowY: 'auto' }}>
           <div style={{ maxWidth: 720, margin: '0 auto', padding: '14px 14px 90px' }}>
@@ -625,6 +638,12 @@ export default function App() {
                   <div style={{ fontSize: 26 }}>🏛</div>
                   <div style={{ fontWeight: 900, marginTop: 6 }}>Вернуться в казино</div>
                 </button>
+                <button className="card" style={{ textAlign: 'left', cursor: 'pointer', padding: 16, borderColor: 'rgba(120,190,255,.7)' }}
+                  onClick={() => { setMenuSection(null); setIn3D(true); }}>
+                  <div style={{ fontSize: 26 }}>🧊</div>
+                  <div style={{ fontWeight: 900, marginTop: 6 }}>3D World Beta</div>
+                  <div className="muted" style={{ fontSize: 12.5 }}>Экспериментальный 3D-мир: вход, холл, покер</div>
+                </button>
               </div>
             )}
             {menuSection === 'character' && (
@@ -637,6 +656,10 @@ export default function App() {
                 }} />
             )}
             {menuSection === 'inventory' && <Shop ctx={ctx} items={items} initialCat={shopCat} />}
+            {menuSection === 'settings' && (
+              <button className="btn btn-gold" style={{ width: '100%', marginBottom: 12 }}
+                onClick={() => { setMenuSection(null); setIn3D(true); }}>🧊 Открыть 3D World Beta</button>
+            )}
             {(menuSection === 'achievements' || menuSection === 'settings') && <Profile ctx={ctx} items={items} />}
             {menuSection === 'quests' && <Quests ctx={ctx} />}
             {menuSection === 'rewards' && (<><Quests ctx={ctx} /><Path ctx={ctx} items={items} /></>)}

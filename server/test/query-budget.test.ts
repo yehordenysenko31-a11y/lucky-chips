@@ -49,5 +49,10 @@ describe('query budgets (Turso round trips)', () => {
     expect((await hit('GET', '/api/feed')).queries).toBeLessThanOrEqual(8);
     expect((await hit('GET', '/api/rooms')).queries).toBeLessThanOrEqual(8);
     expect((await hit('GET', '/api/tournaments')).queries).toBeLessThanOrEqual(12);
+    expect((await hit('GET', '/api/stats?period=today')).queries).toBeLessThanOrEqual(6);
+    expect((await hit('GET', '/api/history?page=1')).queries).toBeLessThanOrEqual(5);
+    expect((await hit('GET', '/api/operations?page=1')).queries).toBeLessThanOrEqual(6);
+    expect((await hit('GET', '/api/notifications')).queries).toBeLessThanOrEqual(6);
+    expect((await hit('GET', '/api/tournaments/history')).queries).toBeLessThanOrEqual(6);
   });
 });

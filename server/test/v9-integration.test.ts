@@ -44,8 +44,11 @@ describe('9.0 integration', () => {
     expect(game.bet).toBe(0);
     expect(JSON.parse(game.seats).every((s: any) => s.userId !== null)).toBe(true);
 
-    // Bob surrenders -> Alice wins, rating moves for both exactly once.
-    const act = await call('POST', '/api/durak/action', bob, { gameId: ref.gameId, type: 'surrender' });
+    // Whoever must move surrenders (first attacker is random by deal);
+    // surrender is only legal for the current actor.
+    let act = await call('POST', '/api/durak/action', bob, { gameId: ref.gameId, type: 'surrender' });
+    if (act.status !== 200)
+      act = await call('POST', '/api/durak/action', alice, { gameId: ref.gameId, type: 'surrender' });
     expect(act.status).toBe(200);
 
     const ratings = db.prepare("SELECT * FROM ratings WHERE game='durak' ORDER BY rating DESC").all() as any[];

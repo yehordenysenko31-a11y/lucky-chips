@@ -1042,7 +1042,7 @@ function AdminBlock({ ctx, items }: { ctx: Ctx; items: Item[] }) {
 
 /* ---------------- Профиль-визитка и хаб разделов ---------------- */
 
-export type ProfileSection = 'card' | 'history' | 'operations' | 'notifications' | 'support' | 'admin';
+export type ProfileSection = 'card' | 'competitions' | 'history' | 'operations' | 'notifications' | 'support' | 'admin';
 
 function ProfileCard({ ctx, items, user, isMe }: { ctx: Ctx; items: Item[]; user?: any; isMe?: boolean }) {
   const me = ctx.me;
@@ -1107,6 +1107,129 @@ function ProfileCard({ ctx, items, user, isMe }: { ctx: Ctx; items: Item[]; user
   );
 }
 
+
+/* ---------------- 9.0: Соревнования (рейтинги) ---------------- */
+
+const RATED_LABELS: Record<string, string> = {
+  durak: '🃏 Дурак', billiard8: '🎱 Бильярд 8 Ball', billiard9: '🎱 Бильярд 9 Ball',
+};
+const RANK_COLORS: Record<string, [string, string]> = {
+  novice: ['#8a8a95', '#5a5a66'], bronze: ['#cd7f32', '#8a5220'], silver: ['#d8d8e2', '#9a9aa8'],
+  gold: ['#ffd700', '#b8860b'], platinum: ['#7cd4ff', '#3a8ab5'], diamond: ['#bfe9ff', '#5ca8e8'],
+  master: ['#c9a7ff', '#7c5cff'], grandmaster: ['#ff8ab5', '#c22e5c'], legend: ['#ffe9a3', '#ff7a18'],
+};
+export function RankEmblem({ rank, icon, size = 54 }: { rank?: string; icon?: string; size?: number }) {
+  const [c1, c2] = RANK_COLORS[rank ?? ''] ?? RANK_COLORS.novice;
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" role="img" aria-label={rank ?? 'rank'}>
+      <defs>
+        <linearGradient id={`rk-${rank}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor={c1} /><stop offset="1" stopColor={c2} />
+        </linearGradient>
+      </defs>
+      <path d="M32 3 L56 12 V30 C56 45 46 55 32 61 C18 55 8 45 8 30 V12 Z"
+        fill={`url(#rk-${rank})`} stroke="rgba(255,255,255,.55)" strokeWidth="2" />
+      <path d="M32 9 L50 16 V30 C50 41 43 49 32 54 C21 49 14 41 14 30 V16 Z" fill="rgba(0,0,0,.22)" />
+      <text x="32" y="40" textAnchor="middle" fontSize="20">{icon ?? '🏅'}</text>
+    </svg>
+  );
+}
+
+function CompetitionsBlock({ ctx }: { ctx: Ctx }) {
+  const [data, setData] = useState<any>(null);
+  const [history, setHistory] = useState<any[]>([]);
+  const [leaders, setLeaders] = useState<any[]>([]);
+  const [boardGame, setBoardGame] = useState('durak');
+  const [err, setErr] = useState('');
+  const load = useCallback(() => {
+    api.get('/api/ratings/me').then(setData).catch((e: any) => setErr(e.message));
+    api.get('/api/ratings/history').then(r => setHistory(r.history ?? [])).catch(() => {});
+  }, []);
+  useEffect(load, [load]);
+  useEffect(() => {
+    api.get(`/api/ratings/leaderboard?game=${boardGame}`).then(r => setLeaders(r.leaders ?? [])).catch(() => setLeaders([]));
+  }, [boardGame]);
+  const pin = async (game: string | null) => {
+    try {
+      await api.post('/api/ratings/pin', { game });
+      haptic('light'); load(); ctx.refresh?.();
+    } catch (e: any) { ctx.toast(e.message); }
+  };
+  if (err) return <div className="card" style={{ marginTop: 12 }}>Рейтинги пока недоступны: {err}</div>;
+  if (!data) return <div className="card" style={{ marginTop: 12 }}>Загружаем рейтинги…</div>;
+  const ratings: any[] = data.ratings ?? [];
+  return (
+    <div>
+      {ratings.map(r => (
+        <div key={r.game} className="card" style={{ marginTop: 12 }}>
+          <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+            <RankEmblem rank={r.rank} icon={r.rankIcon} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 900, fontSize: 17 }}>{RATED_LABELS[r.game] ?? r.game}</div>
+              <div style={{ color: '#ffe9b0', fontWeight: 800 }}>
+                {r.rankLabel} · рейтинг {fmt(r.rating)}
+                {r.nextRankAt ? <span className="muted"> · до следующего ранга {fmt(r.nextRankAt - r.rating)}</span> : null}
+              </div>
+              <div className="muted" style={{ fontSize: 13 }}>
+                Лучший: {fmt(r.best)} · матчей: {r.matches} · побед: {r.wins} · поражений: {r.losses}
+                {r.draws ? ` · ничьих: ${r.draws}` : ''} · побед {r.winRate}%
+              </div>
+              <div className="muted" style={{ fontSize: 13 }}>
+                Серия: {r.streak > 0 ? `🔥 ${r.streak}` : r.streak} · лучшая серия: {r.bestStreak}
+                {r.calibrationLeft > 0 ? ` · калибровка: осталось ${r.calibrationLeft} матч.` : ' · калибровка завершена'}
+              </div>
+            </div>
+          </div>
+          <button className="btn btn-ghost" style={{ marginTop: 10 }}
+            onClick={() => pin(data.pinnedGame === r.game ? null : r.game)}>
+            {data.pinnedGame === r.game ? '📌 Эмблема закреплена возле ника — убрать' : 'Закрепить эмблему возле ника'}
+          </button>
+        </div>
+      ))}
+
+      <div className="card" style={{ marginTop: 12 }}>
+        <h3 style={{ marginTop: 0 }}>🏆 Лидерборд рейтингов</h3>
+        <div className="cat-row">
+          {Object.entries(RATED_LABELS).map(([g, name]) => (
+            <button key={g} className={`cat-chip ${boardGame === g ? 'active' : ''}`} onClick={() => setBoardGame(g)}>{name}</button>
+          ))}
+        </div>
+        {leaders.length === 0 && <div className="muted" style={{ marginTop: 8 }}>Пока никто не сыграл рейтинговых матчей в этой игре.</div>}
+        {leaders.map((l: any) => (
+          <div key={l.userId ?? l.place} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0', borderBottom: '1px solid rgba(255,255,255,.06)' }}>
+            <b style={{ width: 28 }}>{l.place}.</b>
+            <RankEmblem rank={l.rank} icon={l.rankIcon} size={30} />
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {flagOf(l.country)} {l.nickname}
+            </span>
+            <span className="muted">{l.rankLabel}</span>
+            <b>{fmt(l.rating)}</b>
+          </div>
+        ))}
+      </div>
+
+      <div className="card" style={{ marginTop: 12 }}>
+        <h3 style={{ marginTop: 0 }}>История рейтинга и последние матчи</h3>
+        {history.length === 0 && <div className="muted">Рейтинговых матчей пока не было. Найдите игру в Дураке или Бильярде — первые 5 матчей калибровочные.</div>}
+        {history.map((h: any) => (
+          <div key={h.id} style={{ display: 'flex', gap: 8, padding: '6px 0', borderBottom: '1px solid rgba(255,255,255,.06)', fontSize: 13.5 }}>
+            <span>{h.result === 'win' ? '✅' : h.result === 'loss' ? '❌' : '🤝'}</span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              {RATED_LABELS[h.game] ?? h.game}
+              {h.opponents?.length ? ` · против ${h.opponents.map((o: any) => o.nickname ?? o.userId).join(', ')}` : ''}
+              {h.flagged ? ' · ⚠️ без изменения рейтинга (лимит пар)' : ''}
+            </span>
+            <span className="muted">{fmt(h.before)} → {fmt(h.after)}</span>
+            <b style={{ color: h.delta > 0 ? '#2ee6a8' : h.delta < 0 ? '#ff7a7a' : undefined }}>
+              {h.delta > 0 ? `+${h.delta}` : h.delta}
+            </b>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ProfileHub({ ctx, items, section, setSection, onNavigate, publicId }: {
   ctx: Ctx; items: Item[];
   section: ProfileSection; setSection: (s: ProfileSection) => void;
@@ -1126,7 +1249,7 @@ export function ProfileHub({ ctx, items, section, setSection, onNavigate, public
   useEffect(() => { if (publicId) loadPublic(publicId); }, [publicId, loadPublic]);
 
   const sections: [ProfileSection, string][] = [
-    ['card', 'Визитка'], ['history', 'История игр'], ['operations', 'Мои операции'],
+    ['card', 'Визитка'], ['competitions', '🏆 Соревнования'], ['history', 'История игр'], ['operations', 'Мои операции'],
     ['notifications', 'Уведомления'], ['support', 'Поддержка'],
     ...(isAdmin ? [['admin', 'Админка'] as [ProfileSection, string]] : []),
   ];
@@ -1156,6 +1279,7 @@ export function ProfileHub({ ctx, items, section, setSection, onNavigate, public
           </div>
         </>
       )}
+      {section === 'competitions' && <CompetitionsBlock ctx={ctx} />}
       {section === 'history' && <HistoryBlock ctx={ctx} />}
       {section === 'operations' && <OperationsBlock ctx={ctx} />}
       {section === 'notifications' && <NotificationsCenter ctx={ctx} onNavigate={onNavigate} />}

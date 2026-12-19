@@ -179,7 +179,7 @@ export class ApiError extends Error { constructor(public status: number, message
 
 // Bump when migrate()/seed() gain new DDL or catalog changes that existing
 // databases must pick up; cold starts skip migrate/seed when it matches.
-const SCHEMA_VERSION = '8.0-profile-notifications-1';
+const SCHEMA_VERSION = '9.0-games-1';
 
 export interface OpenDbOptions {
   /** Explicit Turso config; `null` forces local. Default: read from env. */

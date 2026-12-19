@@ -22,9 +22,21 @@ import { registerApp3 } from './app3.js';
 import { KENO_TABLE, KENO_TABLES, KENO_DRAW, KENO_FIELD, KENO_MIN_PICKS, KENO_MAX_PICKS, kenoExactRtp, kenoWinChance, kenoProfitChance } from './games2.js';
 import { HALLS } from './config.js';
 import { registerAdmin8, checkBanMute, isGameEnabled, getItemOverrides, recordServerError, isAdminUser } from './admin8.js';
+import { registerDurak } from './durak-api.js';
+import { newGame as newDurakGame } from './durak.js';
+import { registerBilliard } from './billiard-api.js';
+import { newGame as newBilliardGame } from './billiard.js';
+import {
+  registerRatings, applyRatedResult, checkNewAchievements, releaseActiveRated, rankOf,
+  NEW_ACHIEVEMENTS, BILLIARD_ITEMS, type RatedGame,
+} from './ratings.js';
+import { randomBytes as randBytes9 } from 'node:crypto';
+
+// 9.0: billiard shop items merge into the shared catalog (cosmetic only).
+const ALL_ITEMS = [...ITEMS, ...BILLIARD_ITEMS.filter(b => !ITEMS.some(i => i.id === b.id))];
 
 // Static catalog/config payloads: built once per process, zero DB queries.
-const SHOP_PAYLOAD = { items: ITEMS.filter(i => !i.id.startsWith('wheel_')) };
+const SHOP_PAYLOAD = { items: ALL_ITEMS.filter(i => !i.id.startsWith('wheel_')) };
 const KENO_RTP: Record<number, number> = {};
 const KENO_WIN_CHANCE: Record<number, number> = {};
 const KENO_PROFIT_CHANCE: Record<number, number> = {};
@@ -96,6 +108,9 @@ const GAME_START_PATHS: Record<string, string> = {
   '/api/wheel/spin': 'wheel',
   '/api/rooms/poker/start': 'poker',
   '/api/rooms/roulette/bet': 'roulette',
+  '/api/durak/create': 'durak',
+  '/api/billiard/create': 'billiard',
+  '/api/ranked/queue': 'ranked',
 };
 
 export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyInstance; db: DB }> {
@@ -214,7 +229,17 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       }
       if (row) referral = { code: row.code, link: `https://t.me/${process.env.BOT_USERNAME ?? 'meta_instaaa_bot'}?start=ref_${row.code}` };
     } catch { /* referral tables not created yet */ }
+    let pinnedRank: any = null;
+    try {
+      const pg = (db.prepare('SELECT pinned_rank_game FROM settings WHERE user_id=?').get(user.id) as any)?.pinned_rank_game;
+      if (pg) {
+        const rr = db.prepare('SELECT rating FROM ratings WHERE user_id=? AND game=?').get(user.id, pg) as any;
+        const rating = rr?.rating ?? 500;
+        pinnedRank = { game: pg, rating, ...rankOf(rating) };
+      }
+    } catch { /* ratings tables not created yet */ }
     return {
+      pinnedRank,
       isAdmin: isAdminUser(db, fresh),
       banned: mod.banned, banReason: mod.banned ? mod.banReason : null, bannedUntil: mod.bannedUntil,
       muted: mod.muted, mutedUntil: mod.mutedUntil,
@@ -229,7 +254,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
       dailyBonus: dailyBonusState(db, user.id, new Date(), { last_claim_day: row.bonus_last_claim_day, streak: row.bonus_streak ?? 0 }),
       rescue: { available: w.chips < CONFIG.limits.minBet && Date.now() - fresh.last_rescue_at > CONFIG.rescueCooldownHours * 3600000, amount: CONFIG.rescueChips },
       quests: questView(db, user.id),
-      achievements: ACHIEVEMENTS_V2.map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(metrics[a.metric] ?? 0, a.target) })),
+      achievements: [...ACHIEVEMENTS_V2, ...NEW_ACHIEVEMENTS.filter(a => !ACHIEVEMENTS_V2.some(x => x.id === a.id))]
+        .map(a => ({ ...a, unlocked: unlocked.has(a.id), progress: Math.min(metrics[a.metric] ?? 0, a.target) })),
       levelRewards: LEVEL_REWARDS.map(r => ({ ...r, claimed: claimedLevels.has(r.level), available: level >= r.level && !claimedLevels.has(r.level) })),
       stats,
     };
@@ -410,7 +436,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   });
   app.post('/api/shop/buy', async (req) => idempotent(db, req.user!.id, idemKey(req), () => {
     const user = req.user!;
-    const base = ITEMS.find(i => i.id === body(req).itemId);
+    const base = ALL_ITEMS.find(i => i.id === body(req).itemId);
     if (!base || base.id.startsWith('wheel_')) throw new ApiError(404, 'Предмет не найден');
     const o = getItemOverrides(db).get(base.id);
     if (o?.enabled === false) throw new ApiError(403, 'Предмет временно недоступен');
@@ -434,7 +460,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const user = req.user!;
     const { itemId, slot } = body(req);
     if (!itemId) { db.prepare('DELETE FROM equipped WHERE user_id=? AND slot=?').run(user.id, slot); return { ok: true }; }
-    const item = ITEMS.find(i => i.id === itemId);
+    const item = ALL_ITEMS.find(i => i.id === itemId);
     if (!item) throw new ApiError(404, 'Предмет не найден');
     if (getItemOverrides(db).get(item.id)?.enabled === false)
       throw new ApiError(403, 'Предмет временно недоступен');
@@ -1112,6 +1138,105 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   // Creates its own tables idempotently; auth/moderation/game-flag
   // enforcement lives in the preHandler above.
   registerAdmin8(app, db);
+
+  // ---------- 9.0: Durak, Billiard, competitive ratings ----------
+  const durakMetrics = (userId: number): Record<string, number> => {
+    try {
+      const r = db.prepare('SELECT * FROM durak_stats WHERE user_id=?').get(userId) as any;
+      return { durak_matches: r?.games ?? 0, durak_wins: r?.wins ?? 0 };
+    } catch { return {}; }
+  };
+  const billiardMetrics = (userId: number): Record<string, number> => {
+    try {
+      const r = db.prepare(`SELECT COUNT(*) matches,
+          SUM(CASE WHEN winner_id=? THEN 1 ELSE 0 END) wins,
+          SUM(CASE WHEN winner_id=? AND mode=8 THEN 1 ELSE 0 END) w8,
+          SUM(CASE WHEN winner_id=? AND mode=9 THEN 1 ELSE 0 END) w9
+        FROM billiard_games WHERE status='finished' AND (host_id=? OR guest_id=?)`)
+        .get(userId, userId, userId, userId, userId) as any;
+      const legend = db.prepare(`SELECT 1 FROM inventory WHERE user_id=? AND item_id IN (${BILLIARD_ITEMS.filter(i => i.category === 'cue' && (i.rarity === 'legendary' || i.rarity === 'mythic')).map(i => `'${i.id}'`).join(',') || "''"}) LIMIT 1`).get(userId);
+      return {
+        billiard_matches: r?.matches ?? 0, billiard8_wins: r?.w8 ?? 0, billiard9_wins: r?.w9 ?? 0,
+        billiard_legend_cue: legend ? 1 : 0,
+      };
+    } catch { return {}; }
+  };
+  registerDurak(app, db, {
+    onDurakFinished: ({ gameId, ranked, results }) => {
+      if (ranked && results.length >= 2) {
+        applyRatedResult(db, {
+          matchId: `durak-${gameId}`, game: 'durak',
+          draw: results.every(r => r.draw),
+          placements: results.map(r => ({ userId: r.userId, place: r.place ?? (r.loser ? results.length : 1) })),
+        });
+        for (const r of results) releaseActiveRated(db, r.userId);
+      }
+      // Free the ranked queue rows so both can search again.
+      for (const r of results) db.prepare('DELETE FROM ranked_queue WHERE user_id=?').run(r.userId);
+      for (const r of results) checkNewAchievements(db, r.userId, durakMetrics(r.userId));
+    },
+  });
+  registerBilliard(app, db, {
+    onBilliardFinished: ({ gameId, mode, ranked, winnerId, loserId, draw, hostId, guestId }) => {
+      const humans = [hostId, guestId].filter((x): x is number => x !== null);
+      if (ranked && winnerId !== null && loserId !== null) {
+        applyRatedResult(db, {
+          matchId: `billiard-${gameId}`, game: mode === 9 ? 'billiard9' : 'billiard8',
+          placements: [{ userId: winnerId, place: 1 }, { userId: loserId, place: 2 }],
+        });
+        for (const id of humans) releaseActiveRated(db, id);
+      } else if (ranked && draw && humans.length === 2) {
+        applyRatedResult(db, {
+          matchId: `billiard-${gameId}`, game: mode === 9 ? 'billiard9' : 'billiard8', draw: true,
+          placements: humans.map(userId => ({ userId, place: 1 })),
+        });
+        for (const id of humans) releaseActiveRated(db, id);
+      }
+      for (const id of humans) db.prepare('DELETE FROM ranked_queue WHERE user_id=?').run(id);
+      for (const id of humans) checkNewAchievements(db, id, billiardMetrics(id));
+    },
+  });
+  registerRatings(app, db, {
+    // Matchmaking pair -> real ranked room, no bet. Returns JSON gameRef
+    // string handed to both clients via the queue status.
+    createMatch: ({ game, players }) => {
+      const now = Date.now();
+      const code = randBytes9(4).toString('hex').toUpperCase();
+      if (game === 'durak') {
+        const cfg = { players: 2, deck: 36 as const, mode: 'podkidnoy' as const };
+        const seats = players.map(userId => ({ userId, botName: null, difficulty: 'normal' }));
+        const state = newDurakGame(cfg);
+        const r = db.prepare(`INSERT INTO durak_games(code,status,host_id,config,seats,state,bet,ranked,private,deadline,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(code, 'playing', players[0],
+          JSON.stringify({ ...cfg, bots: 0, difficulty: 'normal', turnSeconds: 60, tableStyle: 'classic', cardBack: 'classic' }),
+          JSON.stringify(seats), JSON.stringify(state), 0, 1, 1, now + 60000, now, now);
+        return JSON.stringify({ game: 'durak', gameId: Number(r.lastInsertRowid) });
+      }
+      const mode = game === 'billiard9' ? 9 : 8;
+      const state = newBilliardGame(mode as 8 | 9);
+      const r = db.prepare(`INSERT INTO billiard_games(code,mode,opponent,difficulty,bet,ranked,private,host_id,guest_id,status,state,shot_number,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(code, mode, 'online', 'amateur', 0, 1, 1,
+        players[0], players[1], 'active', JSON.stringify(state), 0, now, now);
+      return JSON.stringify({ game, gameId: Number(r.lastInsertRowid) });
+    },
+  });
+  // Client aliases for the ranked queue (Durak.tsx/Billiard.tsx poll these).
+  app.get('/api/ranked/status', async (req) => {
+    const q = db.prepare('SELECT * FROM ranked_queue WHERE user_id=?').get(req.user!.id) as any;
+    if (!q) return { status: 'idle' };
+    let gameId: number | null = null;
+    try { gameId = JSON.parse(q.game_ref ?? 'null')?.gameId ?? null; } catch { /* legacy ref */ }
+    return {
+      status: q.status, game: q.game, matchId: q.match_id, gameRef: q.game_ref, gameId,
+      waitedSeconds: Math.floor((Date.now() - q.enqueued_at) / 1000),
+    };
+  });
+  app.post('/api/ranked/cancel', async (req) => {
+    const q = db.prepare('SELECT status FROM ranked_queue WHERE user_id=?').get(req.user!.id) as any;
+    if (q?.status === 'matched') throw new ApiError(409, 'Матч уже найден — выход обрабатывается игрой');
+    db.prepare('DELETE FROM ranked_queue WHERE user_id=?').run(req.user!.id);
+    return { ok: true, status: 'idle' };
+  });
 
   // ---------- Static client (production) ----------
   const dist = opts.clientDist ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'client', 'dist');

@@ -17,6 +17,8 @@ export const CATEGORIES: [string, string][] = [
   ['emoji', '😀 Реакции'], ['avatar', '✨ Аватары'], ['background', '🖼 Фоны и столы'], ['frame', '🖼 Рамки'],
   ['card_back', '🂠 Рубашки карт'], ['chip_style', '🪙 Стили фишек'], ['victory_anim', '🎉 Победы'],
   ['win_sound', '🔊 Звуки'], ['title', '👑 Титулы'],
+  ['cue', '🎱 Кии'], ['table', '🎱 Столы бильярда'], ['balls', '🎱 Шары'],
+  ['case', '💼 Чехлы для киев'], ['aim', '🎯 Прицел'], ['effect', '✨ Эффекты бильярда'],
 ];
 export const RARITY: Record<string, string> = {
   common: 'Обычный', uncommon: 'Необычный', rare: 'Редкий',

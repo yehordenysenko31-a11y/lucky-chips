@@ -1,0 +1,487 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, fmt } from './api';
+import { audio } from './audio';
+import { haptic } from './telegram';
+import { PlayingCard } from './art';
+import Character from './Character';
+import { GameShell, type Ctx } from './Games';
+
+/**
+ * 9.0 Durak screen. Self-contained: setup, open tables, ranked queue,
+ * table with fan hand (tap + drag), opponents around the table, rules.
+ * Server contract is read defensively (parallel server work): card may be
+ * "AS"/"10H" string or {rank,suit} object; state fields have fallbacks.
+ */
+
+type CardT = { rank: string; suit: string; raw: any; key: string };
+const RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+const SUIT_ORDER: Record<string, number> = { spades: 0, hearts: 1, clubs: 2, diamonds: 3 };
+const SUIT_GLYPH: Record<string, string> = { spades: '♠', hearts: '♥', clubs: '♣', diamonds: '♦' };
+
+function normCard(c: any): CardT | null {
+  if (!c) return null;
+  if (typeof c === 'string') {
+    const m = c.trim().toUpperCase().match(/^(10|[2-9JQKA])\s*([SHDC♠♥♣♦])$/);
+    if (m) {
+      const suit = ({ S: 'spades', H: 'hearts', C: 'clubs', D: 'diamonds', '♠': 'spades', '♥': 'hearts', '♣': 'clubs', '♦': 'diamonds' } as any)[m[2]];
+      return { rank: m[1], suit, raw: c, key: m[1] + suit };
+    }
+    return { rank: c, suit: 'spades', raw: c, key: c };
+  }
+  const rankNum = Number(c.rank ?? c.r ?? c.value);
+  const rank = Number.isFinite(rankNum) && rankNum > 10 ? ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' } as any)[rankNum] : String(c.rank ?? c.r ?? c.value ?? '?').toUpperCase();
+  const suitRaw = typeof c.suit === 'number' ? ['spades', 'hearts', 'diamonds', 'clubs'][c.suit] ?? 'spades' : String(c.suit ?? c.s ?? 'spades').toLowerCase();
+  const suit = ({ s: 'spades', h: 'hearts', c: 'clubs', d: 'diamonds', '♠': 'spades', '♥': 'hearts', '♣': 'clubs', '♦': 'diamonds' } as any)[suitRaw] ?? suitRaw;
+  return { rank, suit, raw: c, key: rank + suit };
+}
+const normCards = (arr: any): CardT[] => (Array.isArray(arr) ? arr.map(normCard).filter(Boolean) as CardT[] : []);
+
+function normState(r: any) {
+  const g = r?.game ?? r?.state ?? r ?? {};
+  const players = (g.players ?? r?.seats ?? g.seats ?? []).map((p: any, i: number) => ({
+    index: p.index ?? p.seat ?? i,
+    id: p.id ?? p.userId ?? p.gameId ?? i,
+    nickname: p.nickname ?? p.name ?? (p.isBot || p.bot ? 'Бот' : `Игрок ${i + 1}`),
+    flag: p.flag ?? '',
+    rating: p.rating ?? p.elo ?? null,
+    cardsCount: p.cardsCount ?? p.handCount ?? p.cardCount ?? (Array.isArray(g.handCounts) ? g.handCounts[i] : null) ?? (Array.isArray(p.hand) ? p.hand.length : null),
+    isBot: !!(p.isBot ?? p.bot),
+    isMe: !!(p.isMe ?? p.me),
+    appearance: p.appearance ?? null,
+    equipped: p.equipped ?? null,
+    status: p.status ?? (p.out ? 'вышел' : p.finished ? 'закончил' : ''),
+    out: !!(p.out ?? p.finished ?? p.left),
+  }));
+  const myIndex = r?.yourSeat ?? g.myIndex ?? g.meIndex ?? players.findIndex((p: any) => p.isMe);
+  const pairsRaw = g.table ?? g.pairs ?? g.battle ?? [];
+  const pairs = (Array.isArray(pairsRaw) ? pairsRaw : []).map((pr: any) => ({
+    attack: normCard(pr.attack ?? pr.a ?? pr[0]),
+    defense: normCard(pr.defense ?? pr.defence ?? pr.d ?? pr[1]),
+  })).filter((p: any) => p.attack);
+  return {
+    raw: g,
+    gameId: g.gameId ?? g.id ?? r?.gameId ?? r?.id,
+    code: g.code ?? g.roomCode ?? null,
+    status: g.status ?? (g.finished ? 'finished' : 'playing'),
+    finished: !!(g.finished ?? g.status === 'finished'),
+    players, myIndex,
+    hand: normCards(g.yourHand ?? g.hand ?? g.myHand ?? g.cards),
+    pairs,
+    trumpSuit: (typeof g.trumpSuit === 'number' ? ['spades','hearts','diamonds','clubs'][g.trumpSuit] : g.trumpSuit) ?? normCard(g.trumpCard ?? g.trump)?.suit ?? null,
+    trumpCard: normCard(g.trumpCard ?? g.trump),
+    deckCount: g.deckCount ?? g.deck ?? g.remaining ?? null,
+    discardCount: g.discardCount ?? g.discard ?? null,
+    attacker: g.attacker ?? g.attackerIndex ?? null,
+    defender: g.defender ?? g.defenderIndex ?? null,
+    turn: g.turn ?? g.currentPlayer ?? g.activePlayer ?? null,
+    legalActions: ((g.legalActions ?? g.actions ?? []) as any[]).map((a: any) => typeof a === 'string' ? a : a.type) as string[],
+    legalCards: normCards(g.legalCards ?? g.playableCards ?? ((g.legalActions ?? []) as any[]).map((a: any) => a?.card).filter(Boolean)),
+    winner: g.winner ?? null,
+    loser: g.loser ?? g.durak ?? null,
+    net: g.net ?? r?.net ?? null,
+    bet: g.bet ?? null,
+    mode: g.mode ?? null,
+    message: g.message ?? null,
+    ratingDelta: g.ratingDelta ?? r?.ratingDelta ?? null,
+  };
+}
+
+const GOLD = '#d4af37';
+const segBtn = (active: boolean): React.CSSProperties => ({
+  flex: 1, padding: '9px 4px', borderRadius: 12, fontWeight: 800, fontSize: 13.5,
+  border: `1px solid ${active ? GOLD : 'var(--border)'}`,
+  background: active ? 'rgba(212,175,55,.18)' : 'rgba(255,255,255,.05)',
+  color: active ? '#ffd76a' : 'var(--text)',
+});
+const label: React.CSSProperties = { fontSize: 12.5, fontWeight: 800, letterSpacing: .6, textTransform: 'uppercase', color: 'var(--muted)', margin: '14px 0 7px' };
+
+export function DurakGame({ ctx }: { ctx: Ctx }) {
+  const [screen, setScreen] = useState<'setup' | 'table'>('setup');
+  const [players, setPlayers] = useState(2);
+  const [deck, setDeck] = useState(36);
+  const [mode, setMode] = useState<'podkidnoy' | 'perevodnoy'>('podkidnoy');
+  const [bots, setBots] = useState(1);
+  const [difficulty, setDifficulty] = useState('normal');
+  const [bet, setBet] = useState(100);
+  const [isPrivate, setPrivate] = useState(false);
+  const [ranked, setRanked] = useState(false);
+  const [training, setTraining] = useState(false);
+  const [open, setOpen] = useState<any[]>([]);
+  const [joinCode, setJoinCode] = useState('');
+  const [state, setState] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [sort, setSort] = useState<'suit' | 'rank' | 'none'>('suit');
+  const [hints, setHints] = useState(true);
+  const [showRules, setShowRules] = useState(false);
+  const [queue, setQueue] = useState<any>(null);
+  const [drag, setDrag] = useState<{ key: string; dx: number; dy: number } | null>(null);
+  const dragRef = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null);
+  const gameIdRef = useRef<any>(null);
+
+  const loadOpen = useCallback(() => {
+    api.get('/api/durak/open').then(r => setOpen(r.games ?? r.tables ?? r.open ?? [])).catch(() => {});
+  }, []);
+  useEffect(() => { if (screen === 'setup') loadOpen(); }, [screen, loadOpen]);
+
+  const applyState = useCallback((r: any) => {
+    const s = normState(r);
+    if (s.gameId) gameIdRef.current = s.gameId;
+    setState(s);
+    if (s.gameId) setScreen('table');
+    return s;
+  }, []);
+
+  const call = useCallback(async (fn: () => Promise<any>) => {
+    if (busy) return null;
+    setBusy(true);
+    try { const r = await fn(); if (r) applyState(r); return r; }
+    catch (e: any) { ctx.toast(e.message); haptic('error'); return null; }
+    finally { setBusy(false); }
+  }, [busy, applyState, ctx]);
+
+  // Poll while waiting / opponent turn / online game in progress.
+  useEffect(() => {
+    if (screen !== 'table' || !gameIdRef.current || state?.finished) return;
+    const myTurn = state && (state.turn === state.myIndex || state.attacker === state.myIndex || state.defender === state.myIndex);
+    if (myTurn && state?.status === 'playing') return;
+    const t = window.setInterval(() => {
+      api.get(`/api/durak/state?gameId=${encodeURIComponent(gameIdRef.current)}`)
+        .then(r => applyState(r)).catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(t);
+  }, [screen, state?.finished, state?.turn, state?.status, state?.myIndex, applyState]);
+
+  // Ranked queue polling.
+  useEffect(() => {
+    if (!queue || queue.status === 'matched' || queue.status === 'cancelled') return;
+    const t = window.setInterval(() => {
+      api.get('/api/ranked/status?game=durak').then(r => {
+        setQueue(r);
+        if (r.status === 'matched' || r.gameId || r.game) { applyState(r); setQueue(null); }
+      }).catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, [queue, applyState]);
+
+  const create = () => {
+    audio.click();
+    if (ranked) {
+      call(async () => {
+        const r = await api.post('/api/ranked/queue', { game: 'durak', mode, deck });
+        if (r.gameId || r.game) return r;
+        setQueue(r.status ? r : { status: 'searching', startedAt: Date.now() });
+        return null;
+      });
+      return;
+    }
+    call(() => api.post('/api/durak/create', {
+      players, deck, mode, bots: training ? players - 1 : bots, difficulty,
+      bet: training ? 0 : bet, private: isPrivate, ranked: false, training,
+    }));
+  };
+
+  const join = (g: any) => call(() => api.post('/api/durak/join', { gameId: g.gameId ?? g.id, code: g.code }));
+  const start = () => call(() => api.post('/api/durak/start', { gameId: gameIdRef.current }));
+  const rematch = () => call(() => api.post('/api/durak/rematch', { gameId: gameIdRef.current }));
+
+  const act = (type: string, card?: CardT, targetIndex?: number) => {
+    audio.card();
+    call(() => api.post('/api/durak/action', {
+      gameId: gameIdRef.current, type,
+      card: card ? card.raw : undefined, targetIndex,
+    })).then(() => setSelected(null));
+  };
+
+  const hand = useMemo(() => {
+    const h = [...(state?.hand ?? [])];
+    if (sort === 'suit') h.sort((a, b) => (SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit]) || (RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank)));
+    if (sort === 'rank') h.sort((a, b) => (RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank)) || (SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit]));
+    return h;
+  }, [state?.hand, sort]);
+
+  const legalKeys = useMemo(() => new Set((state?.legalCards ?? []).map((c: CardT) => c.key)), [state?.legalCards]);
+  const legal = (a: string) => !state?.legalActions?.length || state.legalActions.includes(a);
+  const iAmDefender = state && state.defender === state.myIndex;
+  const iAmAttacker = state && state.attacker === state.myIndex;
+  const undefended = (state?.pairs ?? []).findIndex((p: any) => !p.defense);
+
+  const playCard = (card: CardT) => {
+    if (!state || busy || state.finished) return;
+    if (iAmDefender && undefended >= 0) act('defend', card, undefended);
+    else if (mode === 'perevodnoy' || state.mode === 'perevodnoy') {
+      // Defender with same-rank card may transfer; server validates.
+      if (iAmDefender && state.pairs.length && state.pairs.every((p: any) => !p.defense)) act('transfer', card);
+      else act(iAmAttacker || state.pairs.length ? 'attack' : 'attack', card);
+    } else act('attack', card);
+  };
+
+  const onCardTap = (card: CardT) => {
+    if (selected === card.key) playCard(card);
+    else { setSelected(card.key); audio.click(); haptic('light'); }
+  };
+
+  const opponents = (state?.players ?? []).filter((p: any) => p.index !== state?.myIndex);
+  const deckOk = deck >= players * 6;
+
+  if (screen === 'setup') {
+    return (
+      <GameShell ctx={ctx} title="Дурак">
+        <div className="card" style={{ padding: 16 }}>
+          <div style={label}>Режим</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button style={segBtn(mode === 'podkidnoy')} onClick={() => setMode('podkidnoy')}>Подкидной</button>
+            <button style={segBtn(mode === 'perevodnoy')} onClick={() => setMode('perevodnoy')}>Переводной</button>
+          </div>
+          <div style={label}>Участники</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {[2, 3, 4, 5, 6].map(n => <button key={n} style={segBtn(players === n)} onClick={() => { setPlayers(n); setBots(Math.min(bots, n - 1)); }}>{n}</button>)}
+          </div>
+          <div style={label}>Колода</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {[24, 36, 52].map(n => <button key={n} style={segBtn(deck === n)} onClick={() => setDeck(n)}>{n} карт</button>)}
+          </div>
+          {!deckOk && <div style={{ color: '#ff8a8e', fontSize: 13, marginTop: 6 }}>Колоды {deck} не хватит на {players} игроков по 6 карт — выберите колоду больше.</div>}
+          <div style={label}>Боты за столом</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {Array.from({ length: players }, (_, n) => <button key={n} style={segBtn(bots === n)} onClick={() => setBots(n)}>{n}</button>)}
+          </div>
+          <div style={label}>Сложность ботов</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {[['novice', 'Новичок'], ['normal', 'Обычный'], ['pro', 'Профи'], ['expert', 'Эксперт']].map(([v, t]) =>
+              <button key={v} style={segBtn(difficulty === v)} onClick={() => setDifficulty(v)}>{t}</button>)}
+          </div>
+          <div style={label}>Ставка фишками</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {[0, 50, 100, 250, 500].map(v => <button key={v} style={segBtn(bet === v)} onClick={() => setBet(v)}>{v === 0 ? 'Без ставки' : fmt(v)}</button>)}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
+            <button style={segBtn(isPrivate)} onClick={() => setPrivate(!isPrivate)}>Приватная</button>
+            <button style={segBtn(ranked)} onClick={() => { setRanked(!ranked); setTraining(false); }}>Рейтинговая</button>
+            <button style={segBtn(training)} onClick={() => { setTraining(!training); setRanked(false); }}>Тренировка</button>
+          </div>
+          {queue ? (
+            <div style={{ textAlign: 'center', marginTop: 18 }}>
+              <div style={{ fontWeight: 800 }}>Ищем соперника…</div>
+              <div className="muted" style={{ fontSize: 13 }}>Рейтинговая игра · {mode === 'podkidnoy' ? 'подкидной' : 'переводной'}</div>
+              <button className="btn btn-ghost" style={{ marginTop: 10, width: '100%' }}
+                onClick={() => { api.post('/api/ranked/cancel', { game: 'durak' }).catch(() => {}); setQueue(null); }}>Отменить поиск</button>
+            </div>
+          ) : (
+            <button className="btn btn-gold" style={{ width: '100%', marginTop: 18, padding: 15, fontSize: 16 }}
+              disabled={busy || !deckOk} onClick={create}>
+              {ranked ? 'Найти рейтинговую игру' : training ? 'Тренировка против ботов' : 'Создать стол'}
+            </button>
+          )}
+          <button className="btn btn-ghost" style={{ width: '100%', marginTop: 10 }} onClick={() => setShowRules(!showRules)}>Правила игры</button>
+          {showRules && <Rules mode={mode} />}
+        </div>
+
+        <div className="card" style={{ padding: 16, marginTop: 14 }}>
+          <div style={{ fontWeight: 900, fontSize: 16 }}>Открытые столы</div>
+          {open.length === 0 && <div className="muted" style={{ marginTop: 8 }}>Пока нет открытых столов — создайте свой или сыграйте с ботами.</div>}
+          {open.map((g: any, i: number) => (
+            <div key={g.gameId ?? g.id ?? i} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 800 }}>{g.host ?? g.hostName ?? 'Стол'} · {g.mode === 'perevodnoy' ? 'переводной' : 'подкидной'}</div>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  Игроков {g.playersCount ?? g.joined ?? '?'}/{g.players ?? g.maxPlayers ?? '?'} · колода {g.deck ?? 36} · ставка {fmt(g.bet ?? 0)}
+                </div>
+              </div>
+              <button className="btn btn-emerald" disabled={busy} onClick={() => join(g)}>Сесть</button>
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <input value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())} placeholder="Код приватного стола"
+              style={{ flex: 1, minWidth: 0, padding: 11, borderRadius: 12, textAlign: 'center', fontWeight: 800, letterSpacing: 2 }} />
+            <button className="btn btn-ghost" disabled={busy || !joinCode.trim()}
+              onClick={() => call(() => api.post('/api/durak/join', { code: joinCode.trim() }))}>По коду</button>
+          </div>
+        </div>
+      </GameShell>
+    );
+  }
+
+  const overlap = hand.length <= 6 ? 0 : Math.min(44, 8 + hand.length * 2.2);
+  return (
+    <GameShell ctx={ctx} title="Дурак">
+      <div style={{
+        position: 'relative', borderRadius: 22, padding: '12px 10px 14px', overflow: 'hidden',
+        background: 'radial-gradient(ellipse at 50% 38%, #14532d 0%, #0b3d24 55%, #06281a 100%)',
+        border: '1px solid rgba(212,175,55,.35)', boxShadow: 'inset 0 0 60px rgba(0,0,0,.55)',
+      }}>
+        {/* Opponents */}
+        <div style={{ display: 'flex', justifyContent: 'space-around', gap: 6, flexWrap: 'wrap' }}>
+          {opponents.map((p: any) => (
+            <div key={p.index} style={{
+              textAlign: 'center', minWidth: 64, padding: '6px 4px', borderRadius: 14,
+              background: state.turn === p.index ? 'rgba(212,175,55,.22)' : 'rgba(0,0,0,.28)',
+              border: state.turn === p.index ? `1px solid ${GOLD}` : '1px solid transparent',
+              opacity: p.out ? .45 : 1,
+            }}>
+              {p.appearance
+                ? <Character appearance={p.appearance} equipped={p.equipped} size={44} variant="bust" bare />
+                : <div style={{ width: 44, height: 44, margin: '0 auto', borderRadius: '50%', background: 'linear-gradient(160deg,#3a3f52,#1c1f2c)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, color: '#ffd76a' }}>{String(p.nickname).slice(0, 1)}</div>}
+              <div style={{ fontSize: 12, fontWeight: 800, maxWidth: 84, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {p.flag} {p.nickname}{p.isBot ? ' · BOT' : ''}
+              </div>
+              <div style={{ fontSize: 11.5, color: '#cfe8d8' }}>
+                {p.cardsCount !== null ? `карт: ${p.cardsCount}` : ''}{p.rating ? ` · ${p.rating}` : ''}
+              </div>
+              <div style={{ fontSize: 11, color: '#ffd76a', minHeight: 14 }}>
+                {state.attacker === p.index ? 'атакует' : state.defender === p.index ? 'защищается' : p.status}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'center', marginTop: 2 }}>
+                {Array.from({ length: Math.min(p.cardsCount ?? 0, 8) }).map((_, i) => (
+                  <div key={i} style={{ marginLeft: i ? -16 : 0 }}><PlayingCard faceDown width={22} /></div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Deck / trump / discard */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '10px 4px 2px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ position: 'relative' }}>
+              {state.trumpCard && <div style={{ transform: 'rotate(90deg) translateY(6px)', opacity: .95 }}><PlayingCard rank={state.trumpCard.rank} suit={state.trumpCard.suit} width={40} /></div>}
+              <div style={{ position: 'absolute', left: 14, top: -4 }}><PlayingCard faceDown width={40} /></div>
+              <div style={{ width: 66, height: 58 }} />
+            </div>
+            <div style={{ fontSize: 12.5, color: '#e8f5ec', fontWeight: 700 }}>
+              Колода: {state.deckCount ?? '—'}<br />
+              Козырь: {state.trumpSuit ? SUIT_GLYPH[state.trumpSuit] : '—'}
+            </div>
+          </div>
+          <div style={{ textAlign: 'right', fontSize: 12.5, color: '#cfe8d8', fontWeight: 700 }}>
+            Отбой: {state.discardCount ?? 0}<br />
+            {state.code ? `Код стола: ${state.code}` : ''}
+          </div>
+        </div>
+
+        {/* Battle pairs */}
+        <div style={{ minHeight: 118, display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', alignContent: 'center', padding: '8px 2px' }}>
+          {state.pairs.length === 0 && (
+            <div style={{ color: 'rgba(232,245,236,.75)', fontWeight: 700, fontSize: 14 }}>
+              {state.status === 'waiting' || state.status === 'open' ? 'Ждём игроков за столом…' :
+                iAmAttacker ? 'Ваш ход — выберите карту для атаки' :
+                iAmDefender ? 'Вы защищаетесь' : 'Ход соперника…'}
+            </div>
+          )}
+          {state.pairs.map((pr: any, i: number) => (
+            <div key={i} style={{ position: 'relative', width: 62, height: 96 }}>
+              <PlayingCard rank={pr.attack.rank} suit={pr.attack.suit} width={56} highlighted={i === undefended && iAmDefender} />
+              {pr.defense && (
+                <div style={{ position: 'absolute', left: 14, top: 14, transform: 'rotate(7deg)' }}>
+                  <PlayingCard rank={pr.defense.rank} suit={pr.defense.suit} width={56} />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {state.message && <div style={{ textAlign: 'center', color: '#ffd76a', fontWeight: 800, fontSize: 13.5 }}>{state.message}</div>}
+
+        {/* Actions */}
+        {!state.finished && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 8 }}>
+            {(state.status === 'waiting' || state.status === 'open') &&
+              <button className="btn btn-gold" disabled={busy} onClick={start}>Начать партию</button>}
+            {legal('bito') && state.pairs.length > 0 && state.pairs.every((p: any) => p.defense) && !iAmDefender &&
+              <button className="btn btn-emerald" disabled={busy} onClick={() => act('bito')}>Бито</button>}
+            {legal('take') && iAmDefender && undefended >= 0 &&
+              <button className="btn btn-red" disabled={busy} onClick={() => act('take')}>Забрать</button>}
+            {legal('pass') && !iAmDefender && state.pairs.length > 0 &&
+              <button className="btn btn-ghost" disabled={busy} onClick={() => act('pass')}>Пас</button>}
+            <button className="btn btn-ghost" disabled={busy} onClick={() => { if (window.confirm('Сдаться в этой партии?')) act('surrender'); }}>Сдаться</button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => { act('leave'); setScreen('setup'); setState(null); }}>Покинуть стол</button>
+          </div>
+        )}
+
+        {state.finished && (
+          <div style={{ textAlign: 'center', marginTop: 10 }}>
+            <div style={{ fontSize: 19, fontWeight: 900, color: '#ffd76a' }}>
+              {state.loser !== null && state.loser === state.myIndex ? 'Вы остались в дураках' :
+                state.winner !== null && state.winner === state.myIndex ? 'Победа!' : 'Партия завершена'}
+            </div>
+            {state.net !== null && <div style={{ fontWeight: 800, color: state.net >= 0 ? '#3ef0b2' : '#ff8a8e' }}>{state.net >= 0 ? '+' : ''}{fmt(state.net)} фишек</div>}
+            {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 10 }}>
+              <button className="btn btn-gold" disabled={busy} onClick={rematch}>Реванш</button>
+              <button className="btn btn-ghost" onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>В лобби</button>
+            </div>
+          </div>
+        )}
+
+        {/* Hand fan */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 800, color: '#e8f5ec' }}>
+            Ваши карты · {hand.length}{iAmDefender ? ' · защищайтесь' : iAmAttacker ? ' · ваш ход' : ''}
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button style={{ ...segBtn(sort === 'suit'), flex: 'none', padding: '5px 10px', fontSize: 12 }} onClick={() => setSort('suit')}>По масти</button>
+            <button style={{ ...segBtn(sort === 'rank'), flex: 'none', padding: '5px 10px', fontSize: 12 }} onClick={() => setSort('rank')}>По рангу</button>
+            <button style={{ ...segBtn(hints), flex: 'none', padding: '5px 10px', fontSize: 12 }} onClick={() => setHints(!hints)}>Подсказки</button>
+          </div>
+        </div>
+        <div style={{ overflowX: 'auto', padding: '16px 4px 6px', WebkitOverflowScrolling: 'touch' }}>
+          <div style={{ display: 'flex', justifyContent: hand.length <= 7 ? 'center' : 'flex-start', minWidth: 'min-content', margin: '0 auto' }}>
+            {hand.map((card, i) => {
+              const playable = !hints || legalKeys.size === 0 || legalKeys.has(card.key);
+              const isSel = selected === card.key;
+              const mid = (hand.length - 1) / 2;
+              return (
+                <div key={card.key + i}
+                  style={{
+                    marginLeft: i ? -overlap : 0, zIndex: isSel ? 30 : i, touchAction: 'none', cursor: 'pointer',
+                    transform: drag && drag.key === card.key
+                      ? `translate(${drag.dx}px, ${drag.dy}px) rotate(0deg)`
+                      : `rotate(${(i - mid) * 2.4}deg) translateY(${isSel ? -18 : Math.abs(i - mid) * 2}px)`,
+                    transition: drag?.key === card.key ? 'none' : 'transform .18s',
+                    filter: playable ? 'none' : 'saturate(.35) brightness(.75)',
+                  }}
+                  onPointerDown={e => { dragRef.current = { key: card.key, x: e.clientX, y: e.clientY, moved: false }; (e.target as HTMLElement).setPointerCapture?.(e.pointerId); }}
+                  onPointerMove={e => {
+                    const d = dragRef.current; if (!d || d.key !== card.key) return;
+                    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+                    if (Math.abs(dx) + Math.abs(dy) > 8) d.moved = true;
+                    if (d.moved) setDrag({ key: card.key, dx, dy });
+                  }}
+                  onPointerUp={e => {
+                    const d = dragRef.current; dragRef.current = null; setDrag(null);
+                    if (!d) return;
+                    if (d.moved && e.clientY - d.y < -46) playCard(card);
+                    else if (!d.moved) onCardTap(card);
+                  }}
+                  onPointerCancel={() => { dragRef.current = null; setDrag(null); }}
+                >
+                  <PlayingCard rank={card.rank} suit={card.suit} width={62} highlighted={isSel || (hints && legalKeys.has(card.key))} />
+                </div>
+              );
+            })}
+            {hand.length === 0 && <div style={{ color: '#cfe8d8', fontWeight: 700, padding: 18 }}>Карт на руке нет</div>}
+          </div>
+        </div>
+        <div style={{ textAlign: 'center', fontSize: 12, color: 'rgba(232,245,236,.7)' }}>
+          Тап — выбрать, второй тап или свайп вверх — сыграть
+        </div>
+      </div>
+      <button className="btn btn-ghost" style={{ width: '100%', marginTop: 12 }} onClick={() => setShowRules(!showRules)}>Правила игры</button>
+      {showRules && <Rules mode={state.mode ?? mode} />}
+    </GameShell>
+  );
+}
+
+function Rules({ mode }: { mode: string }) {
+  return (
+    <div className="card" style={{ padding: 16, marginTop: 12, lineHeight: 1.55, fontSize: 14 }}>
+      <div style={{ fontWeight: 900, marginBottom: 6 }}>Дурак — {mode === 'perevodnoy' ? 'переводной' : 'подкидной'}</div>
+      <p>Каждому раздаётся по 6 карт. Нижняя карта колоды задаёт козырную масть. Первым ходит владелец младшего козыря.</p>
+      <p>Атакующий кладёт карту, защищающийся бьёт её старшей картой той же масти или козырем. Козыря бьёт только старший козырь.</p>
+      <p>Другие игроки могут подкидывать карты тех достоинств, что уже лежат на столе. Атакующих карт не больше, чем карт на руке защищающегося, и не больше шести.</p>
+      {mode === 'perevodnoy' && <p>В переводном режиме защищающийся может перевести ход на следующего игрока картой того же достоинства, что и атакующая, пока ни одна карта не отбита.</p>}
+      <p>Если все карты отбиты — «Бито», карты уходят в отбой и не возвращаются в игру. Если защищающийся не может или не хочет отбиваться, он забирает все карты со стола.</p>
+      <p>После отбоя игроки добирают карты до шести, начиная с атакующего. Кто первым избавился от карт — вышел; последний оставшийся с картами — дурак. Если последние карты отбиты одновременно — ничья.</p>
+    </div>
+  );
+}

@@ -7,6 +7,8 @@ import { Blackjack, Roulette, Mines, type Ctx } from './Games';
 import { SlotsGold, PlinkoMulti, Dice3D, CoinFlip } from './Mechanics';
 import { Hilo, Keno, Scratch, FortuneWheel } from './NewGames';
 import { Poker } from './Poker';
+import { DurakGame } from './Durak';
+import { BilliardGame } from './Billiard';
 import { Shop, Quests, Profile, Path } from './Screens';
 import { ProfileHub, type ProfileSection } from './Profile8';
 import {
@@ -29,6 +31,8 @@ const GAME_LIST = [
   { id: 'plinko', nameKey: 'game.plinko', desc: '8/12/16 рядов · шарики ×1–×25', rtp: 96.5, cats: ['arcade'] },
   { id: 'dice', nameKey: 'game.dice', desc: 'Два 3D-кубика · точное число', rtp: 95, cats: ['table'] },
   { id: 'coin', nameKey: 'game.coin', desc: 'Орёл и решка · ×1.94', rtp: 97, cats: ['arcade'] },
+  { id: 'durak', nameKey: 'game.durak', name: 'Дурак', desc: 'Подкидной и переводной · боты и онлайн · рейтинг', rtp: 0, cats: ['cards', 'table', 'online'] },
+  { id: 'billiard', nameKey: 'game.billiard', name: 'Бильярд', desc: '8 Ball и 9 Ball · физика, боты и онлайн · рейтинг', rtp: 0, cats: ['table', 'online'] },
 ];
 const CATS = [
   ['all', 'Все игры'], ['fav', '★ Избранное'], ['recent', 'Недавние'],
@@ -278,6 +282,7 @@ export default function App() {
         <div style={{ minWidth: 0 }}>
           <div className="logo" style={{ fontSize: 14.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {flagOf(me.user.country)} {me.user.nickname}
+            {me.pinnedRank && <span title={`${me.pinnedRank.label ?? me.pinnedRank.rank?.name ?? ''} · ${me.pinnedRank.rating}`} style={{ fontSize: 13 }}> {me.pinnedRank.rank?.icon ?? '🏅'}</span>}
             {me.settings.title && <span style={{ fontSize: 11.5 }}> · {me.settings.title}</span>}
           </div>
           <div className="muted" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
@@ -341,7 +346,7 @@ export default function App() {
                       return (
                         <button key={id} className="recent-chip" onClick={() => openGame(id)}>
                           <span className="thumb"><GameCardArt game={id as any} /></span>
-                          {t(lang, g.nameKey)}
+                          {(g as any).name ?? t(lang, g.nameKey)}
                         </button>
                       );
                     })}
@@ -372,7 +377,7 @@ export default function App() {
                       </span>
                     )}
                     <div className="meta">
-                      <div className="name">{t(lang, g.nameKey)}</div>
+                      <div className="name">{(g as any).name ?? t(lang, g.nameKey)}</div>
                       <div className="muted" style={{ color: '#cfc7b2' }}>{g.desc}</div>
                       <div className="rtp">{g.rtp > 0 ? `RTP ≈ ${g.rtp}%` : 'Против ботов и игроков'}</div>
                     </div>
@@ -426,6 +431,8 @@ export default function App() {
           {tab === 'games' && game === 'plinko' && <PlinkoMulti ctx={ctx} />}
           {tab === 'games' && game === 'dice' && <Dice3D ctx={ctx} />}
           {tab === 'games' && game === 'coin' && <CoinFlip ctx={ctx} />}
+          {tab === 'games' && game === 'durak' && <DurakGame ctx={ctx} />}
+          {tab === 'games' && game === 'billiard' && <BilliardGame ctx={ctx} />}
 
           {tab === 'shop' && <Shop ctx={ctx} items={items} />}
           {tab === 'character' && (

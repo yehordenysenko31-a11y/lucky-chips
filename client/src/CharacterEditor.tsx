@@ -4,6 +4,7 @@ import Character, {
   ARCHETYPES, ARCHETYPE_GROUPS, SKIN_TONES, SKIN_TONE_ORDER, SKIN_TONE_NAMES,
   HAIR_COLORS, EYE_COLORS, HAIR_STYLES_M, HAIR_STYLES_F, FACE_SHAPES, BODY_TYPES,
   LIP_COLORS, TATTOO_NAMES, randomAppearance,
+  HEIGHTS_CM, PIERCING_NAMES, MARK_NAMES, HAIR_ACCENT_STYLE_NAMES, TATTOO_COLORS,
 } from './Character';
 
 export interface CharacterEditorProps {
@@ -55,6 +56,13 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
   const cheekbones = value.cheekbones ?? 1;
   const jaw = value.jaw ?? (f ? 0 : 1);
   const lashes = value.lashes ?? (f ? 1 : 0);
+  // 10.7 effective values for old saved appearances
+  const height = value.height ?? 2;
+  const piercing = value.piercing ?? 0;
+  const mark = value.mark ?? 0;
+  const tattooColor = value.tattooColor ?? '#23283e';
+  const hairAccent = value.hairAccent ?? '#7c2d4e';
+  const hairAccentStyle = value.hairAccentStyle ?? 0;
   const [randomGender, setRandomGender] = React.useState<'m' | 'f' | 'any'>('any');
   const archetypeGroups = ARCHETYPE_GROUPS
     .map(group => ({
@@ -143,6 +151,18 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
         ))}
       </Section>
 
+      <Section title="Прядь-акцент">
+        <Choices options={opts(HAIR_ACCENT_STYLE_NAMES)} value={hairAccentStyle}
+          onPick={v => set({ hairAccentStyle: v as Appearance['hairAccentStyle'] })} />
+      </Section>
+      <Section title="Цвет пряди-акцента">
+        {HAIR_COLORS.map(c => (
+          <button key={c} type="button" aria-label={`Цвет пряди-акцента ${c}`}
+            style={swatch(c, hairAccent === c)}
+            onClick={() => set({ hairAccent: c, hairAccentStyle: hairAccentStyle === 0 ? 1 : hairAccentStyle })} />
+        ))}
+      </Section>
+
       <Section title="Цвет глаз">
         {EYE_COLORS.map(c => (
           <button key={c} type="button" aria-label={`Цвет глаз ${c}`}
@@ -202,6 +222,15 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
         </>
       )}
 
+      <Section title="Пирсинг">
+        <Choices options={opts(PIERCING_NAMES)} value={piercing}
+          onPick={v => set({ piercing: v as Appearance['piercing'] })} />
+      </Section>
+      <Section title="Отметка на лице">
+        <Choices options={opts(MARK_NAMES)} value={mark}
+          onPick={v => set({ mark: v as Appearance['mark'] })} />
+      </Section>
+
       {value.gender === 'm' && (
         <>
           <Section title="Борода">
@@ -215,6 +244,10 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
         </>
       )}
 
+      <Section title={`Рост — ${HEIGHTS_CM[height]} см`}>
+        <Choices options={HEIGHTS_CM.map((cm, v) => ({ v, name: `${cm} см` }))} value={height}
+          onPick={v => set({ height: v as Appearance['height'] })} />
+      </Section>
       <Section title="Телосложение">
         <Choices options={opts(BODY_TYPES)} value={value.body}
           onPick={v => set({ body: v })} />
@@ -233,6 +266,12 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
       <Section title="Татуировка">
         <Choices options={opts(TATTOO_NAMES)} value={value.tattoo}
           onPick={v => set({ tattoo: v as Appearance['tattoo'] })} />
+      </Section>
+      <Section title="Цвет татуировки">
+        {TATTOO_COLORS.map(c => (
+          <button key={c} type="button" aria-label={`Цвет татуировки ${c}`}
+            style={swatch(c, tattooColor === c)} onClick={() => set({ tattooColor: c })} />
+        ))}
       </Section>
       <Section title="Веснушки">
         <Choices options={[{ v: 0, name: 'Нет' }, { v: 1, name: 'Есть' }]}

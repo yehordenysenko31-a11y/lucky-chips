@@ -31,13 +31,32 @@ export interface Appearance {
   lashes?: 0 | 1 | 2;         // natural / long / very long
   lipColor?: string;          // '' or undefined = natural
   outfit?: string;            // bot/shop outfit key (see OUTFITS in render)
+  // 10.7 Character Creator (additive; old saves lack these -> defaults)
+  height?: 0 | 1 | 2 | 3 | 4;        // see HEIGHTS_CM, default 2 (178 cm)
+  piercing?: 0 | 1 | 2 | 3 | 4;      // none / nose ring / brow / lip / septum
+  mark?: 0 | 1 | 2 | 3;              // none / mole by lips / cheek mole / brow scar
+  tattooColor?: string;              // hex, default '#23283e'
+  hairAccent?: string;               // hex colour of the accent strand
+  hairAccentStyle?: 0 | 1 | 2;       // none / front strand / tips
 }
+
+/** Height steps in cm; index = Appearance.height (178 = neutral scale). */
+export const HEIGHTS_CM = [162, 170, 178, 186, 194] as const;
+export const PIERCING_NAMES = ['Нет', 'Кольцо в носу', 'Бровь', 'Губа', 'Септум'];
+export const MARK_NAMES = ['Нет', 'Родинка у губ', 'Родинка на щеке', 'Шрам на брови'];
+export const HAIR_ACCENT_STYLE_NAMES = ['Нет', 'Прядь спереди', 'Кончики'];
+export const TATTOO_COLORS = [
+  '#23283e', '#101018', '#5b3a8a', '#274b73',
+  '#1f7a6a', '#8e2f3f', '#b06a35', '#c9a44a',
+];
 
 export const DEFAULT_APPEARANCE: Appearance = {
   gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#6e4423',
   eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1,
   beard: 0, mustache: false, body: 4, tattoo: 0, freckles: false,
   bust: 1, muscle: 1, makeup: 0, cheekbones: 1, jaw: 1, lashes: 0, lipColor: '',
+  height: 2, piercing: 0, mark: 0, tattooColor: '#23283e',
+  hairAccent: '#7c2d4e', hairAccentStyle: 0,
 };
 
 export const LIP_COLORS = [
@@ -269,6 +288,13 @@ export function randomAppearance(
       lashes: int(3) as 0 | 1 | 2,
       lipColor: f ? pick(['', ...LIP_COLORS]) : '',
       outfit: pick(OUTFIT_KEYS),
+      // 10.7: height uniform; piercing/mark/accent weighted toward "none"
+      height: int(HEIGHTS_CM.length) as Appearance['height'],
+      piercing: pick([0, 0, 0, 1, 2, 3, 4]) as Appearance['piercing'],
+      mark: pick([0, 0, 0, 1, 2, 3]) as Appearance['mark'],
+      tattooColor: pick(TATTOO_COLORS),
+      hairAccent: pick(HAIR_COLORS),
+      hairAccentStyle: pick([0, 0, 1, 2]) as Appearance['hairAccentStyle'],
     };
   };
   let attempt = 0;
@@ -430,6 +456,16 @@ export default function Character(props: CharacterProps) {
   const jaw = clamp2(raw.jaw, f ? 0 : 1);
   const lashes = clamp2(raw.lashes, f ? 1 : 0);
   const lipColor = raw.lipColor || (f ? '#c05a68' : shade(skinSh, 0.82));
+  // 10.7 fields (old saves -> defaults via DEFAULT_APPEARANCE merge above)
+  const clampN = (v: number | undefined, hi: number, dflt: number) =>
+    Math.max(0, Math.min(hi, Math.round(v ?? dflt) || 0));
+  const piercing = clampN(a.piercing, 4, 0);
+  const mark = clampN(a.mark, 3, 0);
+  const hexOr = (v: string | undefined, dflt: string) =>
+    v && /^#[0-9a-f]{6}$/i.test(v) ? v : dflt;
+  const tattooColor = hexOr(a.tattooColor, '#23283e');
+  const hairAccent = hexOr(a.hairAccent, '#7c2d4e');
+  const hairAccentStyle = clampN(a.hairAccentStyle, 2, 0);
   const topKind = [clothing?.variant, clothing?.icon]
     .find(v => typeof v === 'string' && v.toLowerCase().startsWith('top'))?.toLowerCase();
   const isTop = !!topKind;
@@ -575,7 +611,7 @@ export default function Character(props: CharacterProps) {
                   Q ${hx - 7} 274 ${hx - 8} 263 Z`} fill={handFill} />
                 <path d={`M${hx - 3} 258 L${hx - 3} 268 M${hx + 2} 258 L${hx + 2} 269`} stroke={shade(handFill, 0.72)} strokeWidth="1.3" strokeLinecap="round" />
                 {!sleeveLong && (a.tattoo === 9 || (a.tattoo === 2 && side === 1)) && (
-                  <g stroke="#23304a" strokeWidth="2.4" fill="none" opacity="0.85">
+                  <g stroke={tattooColor} strokeWidth="2.4" fill="none" opacity="0.85">
                     <path d={`M${hx - 8} 186 q8 8 16 0 q-8 10 -16 2 q10 6 16 -2`} />
                     <circle cx={hx} cy={212} r="6" />
                     <path d={`M${hx - 8} 226 l16 6 M${hx + 8} 226 l-16 6`} />
@@ -583,17 +619,17 @@ export default function Character(props: CharacterProps) {
                   </g>
                 )}
                 {!sleeveLong && a.tattoo === 5 && side === -1 && (
-                  <g stroke="#23304a" fill="none" opacity="0.9">
+                  <g stroke={tattooColor} fill="none" opacity="0.9">
                     <circle cx={sx - 6} cy="176" r="7" strokeWidth="2.2" />
                     <path d={`M${sx - 6} 164 l2.6 7 l7.4 .6 l-5.6 4.8 l1.8 7.2 l-6.2 -4 l-6.2 4 l1.8 -7.2 l-5.6 -4.8 l7.4 -.6 Z`}
-                      fill="#23304a" stroke="none" opacity="0.85" />
+                      fill={tattooColor} stroke="none" opacity="0.85" />
                     <path d={`M${sx - 14} 190 q8 6 16 0`} strokeWidth="2" />
                   </g>
                 )}
                 {!sleeveLong && a.tattoo === 6 && side === -1 && (
-                  <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+                  <g stroke={tattooColor} fill="none" opacity="0.9" strokeLinecap="round">
                     <path d={`M${hx - 8} 222 q8 -5 16 0 M${hx - 7} 231 q7 -4 14 0`} strokeWidth="2" />
-                    <circle cx={hx} cy="242" r="3.4" fill="#23304a" stroke="none" opacity="0.85" />
+                    <circle cx={hx} cy="242" r="3.4" fill={tattooColor} stroke="none" opacity="0.85" />
                     <path d={`M${hx} 234 l0 4 M${hx - 5} 238 l3 2 M${hx + 5} 238 l-3 2`} strokeWidth="1.7" />
                   </g>
                 )}
@@ -646,22 +682,22 @@ export default function Character(props: CharacterProps) {
           )}
           {/* chest / collarbone / shoulder-blade tattoos: visible with tops */}
           {isTop && a.tattoo === 4 && (
-            <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+            <g stroke={tattooColor} fill="none" opacity="0.9" strokeLinecap="round">
               <path d="M104 156 Q116 166 112 180 Q124 172 132 182" strokeWidth="2.2" />
-              <circle cx="106" cy="158" r="4.4" fill="#23304a" stroke="none" opacity="0.85" />
-              <circle cx="130" cy="180" r="3.6" fill="#23304a" stroke="none" opacity="0.85" />
+              <circle cx="106" cy="158" r="4.4" fill={tattooColor} stroke="none" opacity="0.85" />
+              <circle cx="130" cy="180" r="3.6" fill={tattooColor} stroke="none" opacity="0.85" />
               <path d="M112 168 q-7 -2 -9 -8 M120 174 q6 -5 12 -4" strokeWidth="1.8" />
             </g>
           )}
           {isTop && a.tattoo === 7 && (
-            <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
+            <g stroke={tattooColor} fill="none" opacity="0.9" strokeLinecap="round">
               <path d="M92 150 q6 -4 10 0 q4 4 9 1 q5 -3 9 1" strokeWidth="2" />
-              <circle cx="124" cy="152" r="1.8" fill="#23304a" stroke="none" />
+              <circle cx="124" cy="152" r="1.8" fill={tattooColor} stroke="none" />
             </g>
           )}
           {isTop && a.tattoo === 8 && (
-            <g stroke="#23304a" fill="none" opacity="0.9" strokeLinecap="round">
-              <path d={`M${120 - bw * 0.72} 148 q13 -9 24 -4 q-10 3 -13 11 q-8 -5 -11 -7Z`} fill="#23304a" stroke="none" opacity="0.8" />
+            <g stroke={tattooColor} fill="none" opacity="0.9" strokeLinecap="round">
+              <path d={`M${120 - bw * 0.72} 148 q13 -9 24 -4 q-10 3 -13 11 q-8 -5 -11 -7Z`} fill={tattooColor} stroke="none" opacity="0.8" />
               <path d={`M${120 - bw * 0.66} 154 q10 4 19 2`} strokeWidth="1.8" />
             </g>
           )}
@@ -670,9 +706,9 @@ export default function Character(props: CharacterProps) {
           <path d={`M${120 - neckW} 104 L${120 + neckW} 104 L${120 + neckW - 1} 142 Q120 150 ${120 - neckW + 1} 142 Z`} fill={skinSh} />
           <path d={`M${120 - neckW} 104 L${120 + neckW} 104 L${120 + neckW - 2} 120 Q120 128 ${120 - neckW + 2} 120 Z`} fill="#000" opacity="0.18" />
           {a.tattoo === 1 && (
-            <g stroke="#23304a" strokeWidth="2" fill="none" opacity="0.9">
+            <g stroke={tattooColor} strokeWidth="2" fill="none" opacity="0.9">
               <path d={`M${120 + neckW - 9} 112 q6 5 2 12 q-4 6 3 10`} />
-              <circle cx={120 + neckW - 4} cy="118" r="2.6" fill="#23304a" stroke="none" />
+              <circle cx={120 + neckW - 4} cy="118" r="2.6" fill={tattooColor} stroke="none" />
             </g>
           )}
 
@@ -826,9 +862,21 @@ export default function Character(props: CharacterProps) {
           <Mouth mood={mood} lips={a.lips} f={f} y={mouthY} skinSh={skinSh} lipColor={lipColor} gloss={makeup >= 2} />
 
           {a.tattoo === 3 && (
-            <g stroke="#23304a" strokeWidth="1.7" fill="none" opacity="0.9">
+            <g stroke={tattooColor} strokeWidth="1.7" fill="none" opacity="0.9">
               <path d={`M${120 + fw - 13} 62 l7 7 M${120 + fw - 6} 62 l-7 7`} />
-              <circle cx={120 - fw + 12} cy="90" r="2.2" fill="#23304a" stroke="none" />
+              <circle cx={120 - fw + 12} cy="90" r="2.2" fill={tattooColor} stroke="none" />
+            </g>
+          )}
+
+          {/* 10.7 face mark: mole by lips / cheek mole / brow scar */}
+          {mark === 1 && <circle cx="134.5" cy={mouthY - 4.5} r="1.8" fill="#3a2417" />}
+          {mark === 2 && <circle cx={120 + fw * 0.62} cy="92" r="1.9" fill="#3a2417" />}
+          {mark === 3 && (
+            <g strokeLinecap="round" fill="none">
+              <path d={`M${120 - eyeDX + 1} ${eyeY - 17} L${120 - eyeDX + 7} ${eyeY - 8}`}
+                stroke={shade(skin, 1.22)} strokeWidth="2.4" />
+              <path d={`M${120 - eyeDX + 1} ${eyeY - 17} L${120 - eyeDX + 7} ${eyeY - 8}`}
+                stroke={shade(skinSh, 0.85)} strokeWidth="0.9" opacity="0.7" />
             </g>
           )}
 
@@ -840,6 +888,44 @@ export default function Character(props: CharacterProps) {
           {a.hairStyle !== 11 && a.hairStyle !== 17 && (
             <path d={`M${120 - fw * 0.62} 40 Q120 ${24} ${120 + fw * 0.55} 38`}
               stroke="#fff" strokeWidth="2.6" fill="none" strokeLinecap="round" opacity="0.10" />
+          )}
+          {/* 10.7 hair accent strand / tips (overlay, over the hairstyle) */}
+          {hairAccentStyle === 1 && a.hairStyle !== 11 && (
+            <path d={`M${120 + fw * 0.52} 30 C ${120 + fw * 0.86} 44 ${120 + fw * 0.88} 74 ${120 + fw * 0.74} ${longHair ? 132 : 96}
+              C ${120 + fw * 0.6} ${longHair ? 96 : 72} ${120 + fw * 0.58} 52 ${120 + fw * 0.38} 36 Z`}
+              fill={hairAccent} opacity="0.96" />
+          )}
+          {hairAccentStyle === 2 && a.hairStyle !== 11 && ([-1, 1] as const).map(side => (
+            <path key={side}
+              d={`M${120 + side * (fw + 3)} ${longHair ? 96 : 58}
+                C ${120 + side * (fw + 5)} ${longHair ? 138 : 84} ${120 + side * (fw - 1)} ${longHair ? 168 : 98} ${120 + side * (fw - 7)} ${longHair ? 176 : 100}
+                C ${120 + side * (fw - 4)} ${longHair ? 132 : 80} ${120 + side * (fw - 5)} ${longHair ? 108 : 66} ${120 + side * (fw - 6)} ${longHair ? 92 : 54} Z`}
+              fill={hairAccent} opacity="0.96" />
+          ))}
+
+          {/* 10.7 piercing: small metal rings/studs */}
+          {piercing > 0 && (
+            <g fill="none" strokeLinecap="round">
+              {piercing === 1 && (<>
+                <circle cx="112.5" cy="97.5" r="3.3" stroke="#8a8d94" strokeWidth="2.1" />
+                <circle cx="112.5" cy="97.5" r="3.3" stroke="#e8e8ee" strokeWidth="1.1" />
+                <circle cx="114" cy="94.6" r="1.3" fill="#e8e8ee" stroke="none" />
+              </>)}
+              {piercing === 2 && (<>
+                <circle cx={120 + eyeDX + 8} cy={eyeY - 8.5} r="2.9" stroke="#8a8d94" strokeWidth="2" />
+                <circle cx={120 + eyeDX + 8} cy={eyeY - 8.5} r="2.9" stroke="#e8e8ee" strokeWidth="1" />
+                <circle cx={120 + eyeDX + 8} cy={eyeY - 12.6} r="1.3" fill="#e8e8ee" stroke="none" />
+              </>)}
+              {piercing === 3 && (<>
+                <circle cx="111.5" cy={mouthY + 7.5} r="2.9" stroke="#8a8d94" strokeWidth="2" />
+                <circle cx="111.5" cy={mouthY + 7.5} r="2.9" stroke="#e8e8ee" strokeWidth="1" />
+                <circle cx="111.5" cy={mouthY + 3.4} r="1.3" fill="#e8e8ee" stroke="none" />
+              </>)}
+              {piercing === 4 && (<>
+                <circle cx="120" cy="99.5" r="3.6" stroke="#8a8d94" strokeWidth="2.1" />
+                <circle cx="120" cy="99.5" r="3.6" stroke="#e8e8ee" strokeWidth="1.1" />
+              </>)}
+            </g>
           )}
           {glasses && <Glasses visual={glasses} eyeY={eyeY} eyeDX={eyeDX} />}
           {mask && <Mask visual={mask} fw={fw} eyeY={eyeY} eyeDX={eyeDX} />}

@@ -69,7 +69,15 @@ export interface Appearance3D {
   freckles?: boolean; bust?: number; muscle?: number; makeup?: number;
   cheekbones?: number; jaw?: number; lashes?: number;
   lipColor?: string; outfit?: string;
+  // 10.7 Character Creator (additive; old saves -> defaults)
+  height?: number;        // 0..4 -> 162/170/178/186/194 cm, default 2
+  piercing?: number;      // 0 none / 1 nose ring / 2 brow / 3 lip / 4 septum
+  mark?: number;          // 0 none / 1 mole by lips / 2 cheek mole / 3 brow scar
+  tattooColor?: string;   // hex, default '#23283e'
+  hairAccent?: string;    // hex accent-strand colour
+  hairAccentStyle?: number; // 0 none / 1 front strand / 2 tips
 }
+export const HEIGHTS_CM_3D = [162, 170, 178, 186, 194] as const;
 export interface Visual3D { icon?: string; c1?: string; c2?: string; variant?: string; hue?: number }
 export interface Item3D { id: string; name?: string; category?: string; visual?: Visual3D }
 export type EquippedValue3D = string | Item3D | { visual: Visual3D } | Visual3D | null | undefined;
@@ -199,6 +207,7 @@ interface FaceOpts {
   f: boolean; skin: string; hair: string; eye: string; eyeShape: number;
   brows: number; nose: number; lips: number; lip: string; makeup: number;
   lashes: number; beard: number; mustache: boolean; freckles: boolean; tattooFace: boolean;
+  mark: number; tattooColor: string;
 }
 /** Base face from materials.faceTex, repainted with eye colour / makeup / beard. */
 function faceTexture(o: FaceOpts): THREE.Texture {
@@ -301,10 +310,21 @@ function faceTexture(o: FaceOpts): THREE.Texture {
       g.beginPath(); g.ellipse(cx + s * 13, 167, 15, 5.5, s * 0.25, 0, 7); g.fill();
     }
   }
+  // 10.7 face mark, painted into the face texture
+  if (o.mark === 1 || o.mark === 2) { // mole by lips / on cheek
+    g.fillStyle = '#3a2417';
+    g.beginPath(); g.arc(o.mark === 1 ? cx + 34 : cx + 52, o.mark === 1 ? 166 : 140, 3.4, 0, 7); g.fill();
+  } else if (o.mark === 3) { // brow scar
+    g.strokeStyle = 'rgba(245,220,190,.9)'; g.lineWidth = 4; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(cx - 44, 76); g.lineTo(cx - 33, 94); g.stroke();
+    g.strokeStyle = 'rgba(150,100,70,.55)'; g.lineWidth = 1.6;
+    g.beginPath(); g.moveTo(cx - 44, 76); g.lineTo(cx - 33, 94); g.stroke();
+  }
   if (o.tattooFace) {
-    g.strokeStyle = 'rgba(30,34,52,.85)'; g.lineWidth = 2.4;
+    g.strokeStyle = o.tattooColor; g.globalAlpha = 0.85; g.lineWidth = 2.4;
     g.beginPath(); g.arc(cx + 56, 132, 9, 0.4, 5.4); g.stroke();
     g.beginPath(); g.arc(cx + 56, 132, 4.5, 2.2, 7.4); g.stroke();
+    g.globalAlpha = 1;
   }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
@@ -576,7 +596,7 @@ export function buildCharacter(
   const clothDark = std(shade(c1, 0.72), 0.75);
   const accentMat = std(c2, 0.45, 0.25);
   const bottomMat = std(bottomC, 0.78);
-  const tattooMat = std('#23283e', 0.7);
+  const tattooMat = std(col(a.tattooColor, '#23283e'), 0.7);
 
   const root = new THREE.Group();
   root.name = 'character3d';
@@ -895,6 +915,7 @@ export function buildCharacter(
         nose: clamp(a.nose, 0, 2, 1), lips: clamp(a.lips, 0, 2, 1), lip: lipColor,
         makeup, lashes: clamp(a.lashes, 0, 2, f ? 1 : 0),
         beard, mustache, freckles: !!a.freckles, tattooFace: tattoo === 3,
+        mark: clamp(a.mark, 0, 3, 0), tattooColor: col(a.tattooColor, '#23283e'),
       }),
       transparent: true, roughness: 0.62,
     }), 0, -0.008, 0, false);
@@ -915,6 +936,35 @@ export function buildCharacter(
     }
   }
   buildHair(hairStyle, { head, mat: hairMat, matDark: hairDark, rx, ry, rz }, root);
+
+  // 10.7 hair accent: front strand / side tips in the accent colour
+  const hairAccentStyle = clamp(a.hairAccentStyle, 0, 2, 0);
+  if (hairAccentStyle > 0 && hairStyle !== 11) {
+    const accentHairMat = std(col(a.hairAccent, '#7c2d4e'), 0.78);
+    if (hairAccentStyle === 1) {
+      const strand = add(head, cap(0.021, 0.17), accentHairMat, rx * 0.74, -0.015, rz * 0.6, false);
+      strand.rotation.set(-0.1, 0, 0.14); strand.scale.z = 0.72;
+    } else {
+      for (const sd of [-1, 1]) {
+        const tip = add(head, cap(0.025, 0.15), accentHairMat, sd * (rx + 0.012), -0.17, 0.025, false);
+        tip.rotation.z = sd * 0.06; tip.scale.z = 0.8;
+      }
+    }
+  }
+
+  // 10.7 piercing: small metal torus rings + studs on the head
+  const piercing = clamp(a.piercing, 0, 4, 0);
+  if (piercing > 0) {
+    const metal = std('#d9d9de', 0.22, 0.92);
+    const ring = (r: number, x: number, y: number, z: number) =>
+      add(head, tor(r, 0.0028), metal, x, y, z, false);
+    const stud = (x: number, y: number, z: number) =>
+      add(head, sph(0.0042, 10, 8), metal, x, y, z, false);
+    if (piercing === 1) { ring(0.011, -0.021, -0.046, rz * 0.95); stud(-0.017, -0.036, rz * 0.98); }
+    if (piercing === 2) { ring(0.0095, 0.07, 0.042, rz * 0.86); stud(0.07, 0.056, rz * 0.88); }
+    if (piercing === 3) { ring(0.0095, -0.023, -0.084, rz * 0.9); stud(-0.023, -0.07, rz * 0.94); }
+    if (piercing === 4) { ring(0.0125, 0, -0.054, rz * 0.97); }
+  }
 
   // earrings
   const earW = worn.get('earrings');
@@ -1026,6 +1076,11 @@ export function buildCharacter(
     root.add(aura);
     root.userData.aura = aura;
   }
+
+  // 10.7 height: scale the whole figure on Y (feet stay at y=0, 178 cm = 1)
+  const heightCm = HEIGHTS_CM_3D[clamp(a.height, 0, 4, 2)];
+  root.scale.y = heightCm / 178;
+  root.userData.heightCm = heightCm;
 
   root.userData.limbs = limbs;
   root.userData.parts = parts;

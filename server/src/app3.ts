@@ -15,6 +15,7 @@ import { createTable, startHand, applyAction, botDecide, viewerView, type PokerT
 import { seedBots, botById, randomBots, botPublic, botReply, botEventLine, type BotProfile, type BotChatContext, type BotStatsContext } from './bots.js';
 import { randFloat } from './rng.js';
 import { canView } from './settings.js';
+import { sanitizeAppearance } from './appearance.js';
 
 export interface App3Ctx {
   body: (req: FastifyRequest) => Record<string, any>;
@@ -113,7 +114,7 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     if (taken) throw new ApiError(409, 'Этот никнейм уже занят');
     const country = COUNTRIES.includes(String(b.country).toUpperCase()) ? String(b.country).toUpperCase() : '';
     const language = ['ru','en','uk','de','es','fr','tr','kk','pl','pt'].includes(b.language) ? b.language : 'ru';
-    const appearance = b.appearance && typeof b.appearance === 'object' ? b.appearance : {};
+    const appearance = sanitizeAppearance(b.appearance);
     db.transaction(() => {
       db.prepare('UPDATE users SET nickname=?, country=?, language=?, appearance=?, registered=1 WHERE id=?')
         .run(nickname, country, language, JSON.stringify(appearance), user.id);
@@ -132,7 +133,8 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
   app.post('/api/profile/appearance', async (req) => {
     const user = req.user!; const b = body(req);
     if (b.appearance && typeof b.appearance === 'object')
-      db.prepare('UPDATE users SET appearance=? WHERE id=?').run(JSON.stringify(b.appearance), user.id);
+      db.prepare('UPDATE users SET appearance=? WHERE id=?')
+        .run(JSON.stringify(sanitizeAppearance(b.appearance)), user.id);
     if (typeof b.favoriteGame === 'string')
       db.prepare('UPDATE users SET favorite_game=? WHERE id=?').run(b.favoriteGame.slice(0, 24), user.id);
     if (typeof b.country === 'string' && COUNTRIES.includes(b.country.toUpperCase()))

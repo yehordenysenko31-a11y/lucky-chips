@@ -15,6 +15,7 @@ import {
 import { buildCharacter, animateCharacter } from './character3d';
 import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
 import { getGraphicsSettings } from '../Settings';
+import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 
 export { WORLD3D_OBJECTS, ROOMS };
 export type { WorldObject };
@@ -32,23 +33,78 @@ type Box = { minX: number; maxX: number; minZ: number; maxZ: number };
 const box = (cx: number, cz: number, w: number, d: number): Box =>
   ({ minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
 
-const NPCS: { name: string; x: number; z: number; ry: number; app: any }[] = [
-  { name: 'Охранник · BOT', x: -3, z: 29.5, ry: Math.PI, app: { gender: 'm', skin: 5, hairStyle: 0, beard: 2, body: 6, muscle: 3 } },
-  { name: 'Охранник · BOT', x: 3, z: 29.5, ry: Math.PI, app: { gender: 'm', skin: 7, hairStyle: 0, body: 6, muscle: 3 } },
-  { name: 'София · администратор', x: -6.5, z: 20.2, ry: 0, app: { gender: 'f', skin: 2, hairStyle: 20, hairColor: '#4a2a16', makeup: 2 } },
-  { name: 'Виктор Морелли', x: 4.5, z: 13, ry: -2.2, app: { gender: 'm', skin: 3, hairStyle: 1, hairColor: '#8a8a8a', beard: 2, body: 5 } },
-  { name: 'Крупье рулетки', x: -29, z: 15.4, ry: Math.PI, app: { gender: 'm', skin: 4, hairStyle: 2, beard: 1 } },
-  { name: 'Крупье блэкджека', x: -29, z: 4.9, ry: 0, app: { gender: 'f', skin: 2, hairStyle: 18, makeup: 2 } },
-  { name: 'Крупье покера', x: -6, z: -5.3, ry: 0, app: { gender: 'm', skin: 5, hairStyle: 1, beard: 2 } },
-  { name: 'Организатор турниров', x: 0, z: -1.2, ry: Math.PI, app: { gender: 'm', skin: 3, hairStyle: 3, body: 5 } },
-  { name: 'Марко · карточный клуб', x: -24, z: -6.8, ry: .6, app: { gender: 'm', skin: 4, hairStyle: 4, beard: 3 } },
-  { name: 'Техник автоматов', x: 24, z: 10, ry: 1.2, app: { gender: 'f', skin: 6, hairStyle: 22, hairColor: '#7c3aed' } },
-  { name: 'Судья бильярда', x: 24, z: -6.8, ry: Math.PI, app: { gender: 'm', skin: 2, hairStyle: 0, beard: 2, body: 4 } },
-  { name: 'Изабелла · VIP', x: 12, z: -19, ry: 2.6, app: { gender: 'f', skin: 1, hairStyle: 14, hairColor: '#17120e', makeup: 3, bust: 2 } },
-  { name: 'Продавец бутика', x: -24, z: 28.4, ry: Math.PI, app: { gender: 'f', skin: 3, hairStyle: 19, makeup: 2 } },
-  { name: 'Бармен Леон', x: 24, z: 31.2, ry: Math.PI, app: { gender: 'm', skin: 4, hairStyle: 5, beard: 2, muscle: 2 } },
-  { name: 'Гостья', x: -8, z: 8, ry: 1, app: { gender: 'f', skin: 2, hairStyle: 15, hairColor: '#b85c2a', makeup: 1 } },
-  { name: 'Гость', x: 8, z: 14.5, ry: -1, app: { gender: 'm', skin: 6, hairStyle: 2, body: 5 } },
+// 10.8 Living Casino: staff keep their posts and watch the player,
+// guests and some staff walk waypoint loops in their rooms, pause at
+// points of interest, remark on the casino and greet a nearby player.
+interface NpcDef3D {
+  name: string; x: number; z: number; ry: number; app: any;
+  route?: LivingWaypoint[]; greet: string[]; ambient: string[]; speed?: number;
+}
+const NPCS: NpcDef3D[] = [
+  { name: 'Охранник · BOT', x: -3, z: 29.5, ry: Math.PI, app: { gender: 'm', skin: 5, hairStyle: 0, beard: 2, body: 6, muscle: 3 },
+    greet: ['Добрый вечер. Проходите, пожалуйста.', 'Всё спокойно. Хорошей игры.'], ambient: [] },
+  { name: 'Охранник · BOT', x: 3, z: 29.5, ry: Math.PI, app: { gender: 'm', skin: 7, hairStyle: 0, body: 6, muscle: 3 },
+    greet: ['Добро пожаловать в Grand Casino.', 'Гардероб — слева от входа.'], ambient: [] },
+  { name: 'София · администратор', x: -6.5, z: 20.2, ry: 0, app: { gender: 'f', skin: 2, hairStyle: 20, hairColor: '#4a2a16', makeup: 2 },
+    greet: ['Добрый вечер! Подсказать, где что находится?', 'Рада видеть вас снова!'], ambient: ['Сегодня полный зал…'] },
+  { name: 'Виктор Морелли', x: 5, z: 15, ry: -2.2, app: { gender: 'm', skin: 3, hairStyle: 1, hairColor: '#8a8a8a', beard: 2, body: 5 },
+    route: [{ x: 5, z: 15, lookX: 0, lookZ: 10 }, { x: -5, z: 15, lookX: 0, lookZ: 10 }, { x: 0, z: 13.9, lookX: 0, lookZ: 10 }],
+    greet: ['Добрый вечер. Всё ли вам нравится?', 'Grand Casino к вашим услугам.'],
+    ambient: ['Фонтан сегодня особенно хорош.', 'Проверю VIP-зал чуть позже.'], speed: 1.05 },
+  { name: 'Крупье рулетки', x: -29, z: 15.4, ry: Math.PI, app: { gender: 'm', skin: 4, hairStyle: 2, beard: 1 },
+    greet: ['Ставки сделаны? Колесо ждёт.', 'Добрый вечер, рулетка открыта.'], ambient: ['Красное или чёрное…'] },
+  { name: 'Крупье блэкджека', x: -29, z: 4.9, ry: 0, app: { gender: 'f', skin: 2, hairStyle: 18, makeup: 2 },
+    greet: ['Двадцать одно — лучшая игра вечера.', 'Присаживайтесь, карты уже в шузе.'], ambient: [] },
+  { name: 'Крупье покера', x: -6, z: -5.3, ry: 0, app: { gender: 'm', skin: 5, hairStyle: 1, beard: 2 },
+    greet: ['Блайнды растут, игра становится интереснее.', 'Добрый вечер за столом.'], ambient: [] },
+  { name: 'Организатор турниров', x: 0, z: -6.8, ry: Math.PI, app: { gender: 'm', skin: 3, hairStyle: 3, body: 5 },
+    route: [{ x: 0, z: -6.8, lookX: -6, lookZ: -3.5 }, { x: 9.5, z: -6.8, lookX: 6, lookZ: -10.5 }, { x: -9.5, z: -6.8, lookX: -6, lookZ: -10.5 }],
+    greet: ['Турнир по покеру — в восемь вечера!', 'Записывайтесь, мест всё меньше.'],
+    ambient: ['Сетка почти заполнена.', 'Финал будет жарким.'], speed: 1.35 },
+  { name: 'Марко · карточный клуб', x: -24, z: -6.8, ry: .6, app: { gender: 'm', skin: 4, hairStyle: 4, beard: 3 },
+    route: [{ x: -24, z: -6.8, lookX: -30, lookZ: -3.5 }, { x: -18, z: -6.8, lookX: -18, lookZ: -3.5 }, { x: -30, z: -6.8, lookX: -30, lookZ: -3.5 }],
+    greet: ['Партия в Дурака? Столы свободны.', 'Добрый вечер в карточном клубе.'],
+    ambient: ['Козырь сегодня — пики.', 'Тихая игра, громкие эмоции.'], speed: 1.1 },
+  { name: 'Техник автоматов', x: 20, z: 14.5, ry: 1.2, app: { gender: 'f', skin: 6, hairStyle: 22, hairColor: '#7c3aed' },
+    route: [{ x: 20, z: 14.5, lookX: 22, lookZ: 16.6 }, { x: 29, z: 14.5, lookX: 27.5, lookZ: 16.4 }, { x: 29, z: 6.5, lookX: 33.8, lookZ: 7 }, { x: 20, z: 6.5, lookX: 18, lookZ: 3.6 }],
+    greet: ['Все автоматы проверены, удачи!', 'Gold Seven сегодня щедрый.'],
+    ambient: ['Этот автомат звучит как надо.', 'Проверю Плинко ещё раз.'], speed: 1.3 },
+  { name: 'Судья бильярда', x: 24, z: -6.8, ry: Math.PI, app: { gender: 'm', skin: 2, hairStyle: 0, beard: 2, body: 4 },
+    greet: ['Кий натирается мелом — и вперёд.', 'Добрый вечер в бильярдной.'], ambient: ['Сукно сегодня быстрое.'] },
+  { name: 'Изабелла · VIP', x: 12, z: -20, ry: 2.6, app: { gender: 'f', skin: 1, hairStyle: 14, hairColor: '#17120e', makeup: 3, bust: 2 },
+    route: [{ x: 12, z: -20, lookX: 0, lookZ: -23 }, { x: -8, z: -20, lookX: 0, lookZ: -23 }, { x: -8, z: -26, lookX: 0, lookZ: -23 }, { x: 8, z: -26, lookX: 0, lookZ: -23 }],
+    greet: ['Black Room рад своим гостям.', 'Шампанское уже охлаждено.'],
+    ambient: ['Тишина и бархат — как я люблю.', 'VIP-рулетка ждёт своих.'], speed: 1.0 },
+  { name: 'Продавец бутика', x: -30, z: 22.5, ry: Math.PI, app: { gender: 'f', skin: 3, hairStyle: 19, makeup: 2 },
+    route: [{ x: -30, z: 22.5, lookX: -28.2, lookZ: 20.3 }, { x: -18, z: 22.5, lookX: -19.8, lookZ: 20.3 }, { x: -18, z: 26, lookX: -24, lookZ: 29.8 }, { x: -30, z: 26, lookX: -24, lookZ: 29.8 }],
+    greet: ['Новая коллекция уже в бутике!', 'Примерочная свободна, заходите.'],
+    ambient: ['Этот смокинг сядет идеально.', 'Поправлю манекен…'], speed: 1.15 },
+  { name: 'Бармен Леон', x: 24, z: 31.2, ry: Math.PI, app: { gender: 'm', skin: 4, hairStyle: 5, beard: 2, muscle: 2 },
+    greet: ['Что налить? Лимонад — мой фирменный.', 'Добрый вечер у бара!'], ambient: ['Лёд, мята, лайм — готово.'] },
+  { name: 'Гостья · NPC', x: -6, z: 14.5, ry: 1, app: { gender: 'f', skin: 2, hairStyle: 15, hairColor: '#b85c2a', makeup: 1 },
+    route: [{ x: -6, z: 14.5, lookX: 0, lookZ: 10 }, { x: 6, z: 14.5, lookX: 0, lookZ: 10 }, { x: 6, z: 6, lookX: 0, lookZ: 10 }, { x: -6, z: 6, lookX: 0, lookZ: 10 }],
+    greet: ['Какое красивое казино, правда?', 'Вы уже видели колесо фортуны?'],
+    ambient: ['Фонтан можно слушать вечно.', 'Сегодня мой вечер, чувствую.'], speed: 1.2 },
+  { name: 'Гость · NPC', x: 4.6, z: 5.2, ry: -1, app: { gender: 'm', skin: 6, hairStyle: 2, body: 5 },
+    route: [{ x: 4.6, z: 5.2, lookX: 8.6, lookZ: 5.2 }, { x: -4.6, z: 5.2, lookX: -8.6, lookZ: 5.2 }, { x: -4.6, z: 14.8, lookX: 0, lookZ: 10 }, { x: 4.6, z: 14.8, lookX: 0, lookZ: 10 }],
+    greet: ['Удачи за столами!', 'Я только что забрал ежедневную награду.'],
+    ambient: ['Ещё круг — и за рулетку.', 'Холл как из кино.'], speed: 1.4 },
+  { name: 'Гостья · NPC', x: -5.5, z: 28, ry: 1, app: { gender: 'f', skin: 4, hairStyle: 17, hairColor: '#17120e', makeup: 2, hat: 'beret' },
+    route: [{ x: -5.5, z: 28, lookX: 0, lookZ: 31.8 }, { x: 5.5, z: 28, lookX: 0, lookZ: 31.8 }, { x: 5.5, z: 20.8, lookX: 0, lookZ: 18 }, { x: -5.5, z: 20.8, lookX: -6.5, lookZ: 19.6 }],
+    greet: ['Только вошла — а уже праздник.', 'Подскажите, где рулетка?'],
+    ambient: ['Красная дорожка — как на премьере.', 'Сначала кофе, потом игры.'], speed: 1.25 },
+  { name: 'Гость · NPC', x: 19, z: 26.5, ry: -1, app: { gender: 'm', skin: 3, hairStyle: 3, beard: 1, body: 4 },
+    route: [{ x: 19, z: 26.5, lookX: 24, lookZ: 30.2 }, { x: 29, z: 26.5, lookX: 24, lookZ: 30.2 }, { x: 29, z: 23.5, lookX: 24, lookZ: 20.5 }, { x: 19, z: 23.5, lookX: 24, lookZ: 20.5 }],
+    greet: ['Бар здесь отличный, рекомендую.', 'Перед покером — лимонад.'],
+    ambient: ['Музыка в лаунже — топ.', 'Ещё пять минут отдыха.'], speed: 1.1 },
+  { name: 'Гостья · NPC', x: -30, z: 10, ry: 1, app: { gender: 'f', skin: 1, hairStyle: 21, hairColor: '#e8c766', makeup: 3, accessory: 'necklace_pearl' },
+    route: [{ x: -30, z: 10, lookX: -29, lookZ: 13.5 }, { x: -18, z: 10, lookX: -19, lookZ: 6.5 }, { x: -18, z: 16, lookX: -19, lookZ: 13.5 }, { x: -30, z: 16, lookX: -29, lookZ: 13.5 }],
+    greet: ['Рулетка №1 сегодня горячая!', 'Вы на красное или чёрное?'],
+    ambient: ['Шарик уже трижды лёг на зеро…', 'Слежу за серией.'], speed: 1.3 },
+  { name: 'Гость · NPC', x: 17, z: -6.8, ry: -1, app: { gender: 'm', skin: 5, hairStyle: 4, beard: 2, body: 5 },
+    route: [{ x: 17, z: -6.8, lookX: 18.5, lookZ: -3.5 }, { x: 31, z: -6.8, lookX: 29.5, lookZ: -3.5 }, { x: 31, z: -12.8, lookX: 24, lookZ: -10.5 }, { x: 17, z: -12.8, lookX: 24, lookZ: -10.5 }],
+    greet: ['Партию в девятку?', 'Бильярдная сегодня в ударе.'],
+    ambient: ['Красивый удар был у третьего стола.', 'Мел, кий — и тишина.'], speed: 1.2 },
 ];
 
 export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, players, items, onApi, onPosition }: World3DProps) {
@@ -397,14 +453,20 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     scene.add(player);
     const playerLabel = nameSprite(user.nickname ?? 'Вы');
     playerLabel.scale.set(2.6, .65, 1); scene.add(playerLabel);
-    const npcs: { g: THREE.Group; phase: number }[] = [];
-    for (const n of NPCS) {
+    const npcs: {
+      g: THREE.Group; label: THREE.Sprite; bubble: THREE.Sprite | null;
+      bubbleText: string | null; col: Box; brain: LivingState;
+    }[] = [];
+    NPCS.forEach((n, i) => {
       const p = buildCharacter(n.app, {}, []);
       p.position.set(n.x, 0, n.z); p.rotation.y = n.ry; scene.add(p);
-      colliders.push(box(n.x, n.z, .55, .55));
+      const col = box(n.x, n.z, .55, .55); colliders.push(col);
       const lb = nameSprite(n.name); lb.position.set(n.x, 2.25, n.z); lb.scale.set(2.8, .7, 1); scene.add(lb);
-      npcs.push({ g: p, phase: Math.random() * 6 });
-    }
+      npcs.push({
+        g: p, label: lb, bubble: null, bubbleText: null, col,
+        brain: createLivingState(n, i + 1),
+      });
+    });
     const remote = new Map<any, { g: THREE.Group; label: THREE.Sprite; tx: number; tz: number }>();
     const syncRemote = () => {
       const list = playersRef.current ?? [];
@@ -649,7 +711,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       g.fillStyle = '#ffd76a';
       for (const o of WORLD3D_OBJECTS) { g.beginPath(); g.arc(px(o.x), pz(o.z), 2.4, 0, 7); g.fill(); }
       g.fillStyle = '#9fb4d8';
-      for (const n of NPCS) { g.beginPath(); g.arc(px(n.x), pz(n.z), 1.8, 0, 7); g.fill(); }
+      for (const n of npcs) { g.beginPath(); g.arc(px(n.brain.x), pz(n.brain.z), 1.8, 0, 7); g.fill(); }
       if (path.length) {
         g.strokeStyle = '#ffd76a'; g.lineWidth = 1.6; g.beginPath();
         g.moveTo(px(pos.x), pz(pos.z));
@@ -706,7 +768,33 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       player.position.set(pos.x, 0, pos.z);
       animateCharacter(player, phase, moving, t, running);
       playerLabel.position.set(pos.x, 2.3, pos.z);
-      for (const n of npcs) animateCharacter(n.g, n.phase, false, t, false);
+      for (const n of npcs) {
+        const b = stepLiving(n.brain, dt, pos);
+        n.g.position.set(b.x, 0, b.z);
+        let nd = b.heading - n.g.rotation.y;
+        while (nd > Math.PI) nd -= Math.PI * 2;
+        while (nd < -Math.PI) nd += Math.PI * 2;
+        n.g.rotation.y += nd * Math.min(1, dt * 6);
+        animateCharacter(n.g, b.phase, b.moving, t, false);
+        n.label.position.set(b.x, 2.25, b.z);
+        n.col.minX = b.x - .275; n.col.maxX = b.x + .275;
+        n.col.minZ = b.z - .275; n.col.maxZ = b.z + .275;
+        if (b.bubble !== n.bubbleText) {
+          n.bubbleText = b.bubble;
+          if (n.bubble) {
+            scene.remove(n.bubble);
+            (n.bubble.material as THREE.SpriteMaterial).map?.dispose();
+            n.bubble.material.dispose(); n.bubble = null;
+          }
+          if (b.bubble) {
+            n.bubble = nameSprite(b.bubble);
+            const sc = n.bubble.scale.x / n.bubble.scale.y;
+            n.bubble.scale.set(.42 * sc, .42, 1);
+            scene.add(n.bubble);
+          }
+        }
+        if (n.bubble) n.bubble.position.set(b.x, 2.72, b.z);
+      }
       remoteT += dt;
       if (remoteT > .8) { remoteT = 0; syncRemote(); }
       for (const r of remote.values()) {

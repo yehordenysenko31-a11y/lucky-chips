@@ -12,7 +12,8 @@ import {
   billiardTable, fortuneWheel, barCounter, boutiqueRack, mannequin, mirrorStand,
   shelfUnit, cityBackdrop, nameSprite,
 } from './models2';
-import { buildCharacter, animateCharacter } from './character3d';
+import { buildCharacter, animateCharacter, poseSeatedCharacter } from './character3d';
+import { SEATED_GUESTS, type SeatedGuest } from './seated';
 import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
 import { getGraphicsSettings } from '../Settings';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
@@ -473,6 +474,25 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         brain: createLivingState(n, i + 1),
       });
     });
+    // 10.8 seated guests: NPCs occupying tables, slots and bar stools.
+    // Clearly labelled NPC — no chips, no bets, no fake multiplayer.
+    const seated: {
+      def: SeatedGuest; g: THREE.Group; label: THREE.Sprite;
+      bubble: THREE.Sprite | null; bubbleText: string | null; bubbleTimer: number;
+      greetCooldown: number; ambientTimer: number; greetIdx: number; ambientIdx: number;
+    }[] = [];
+    for (const def of SEATED_GUESTS) {
+      if (def.chair === 'add') add(pokerChair(), def.x, def.z, def.ry, [.6, .6]);
+      const p = buildCharacter(def.app, {}, []);
+      p.position.set(def.x, -def.seatDrop, def.z); p.rotation.y = def.ry; scene.add(p);
+      colliders.push(box(def.x, def.z, .55, .55));
+      const lb = nameSprite(def.name);
+      lb.position.set(def.x, 1.82, def.z); lb.scale.set(2.4, .6, 1); scene.add(lb);
+      seated.push({
+        def, g: p, label: lb, bubble: null, bubbleText: null, bubbleTimer: 0,
+        greetCooldown: 0, ambientTimer: 14 + (def.seed % 9) * 4, greetIdx: 0, ambientIdx: 0,
+      });
+    }
     const remote = new Map<any, { g: THREE.Group; label: THREE.Sprite; tx: number; tz: number }>();
     const syncRemote = () => {
       const list = playersRef.current ?? [];
@@ -792,6 +812,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       for (const o of WORLD3D_OBJECTS) { g.beginPath(); g.arc(px(o.x), pz(o.z), 2.4, 0, 7); g.fill(); }
       g.fillStyle = '#9fb4d8';
       for (const n of npcs) { g.beginPath(); g.arc(px(n.brain.x), pz(n.brain.z), 1.8, 0, 7); g.fill(); }
+      for (const s of seated) { g.beginPath(); g.arc(px(s.def.x), pz(s.def.z), 1.5, 0, 7); g.fill(); }
       // live event marker (pulsing)
       const pulse = 3.4 + Math.sin(performance.now() / 280) * 1.3;
       g.strokeStyle = showEvent.color; g.lineWidth = 1.8;
@@ -880,6 +901,39 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           }
         }
         if (n.bubble) n.bubble.position.set(b.x, 2.72, b.z);
+      }
+      // Seated guests: pose + occasional lines. They stay seated, greet a
+      // nearby player (long cooldown) and remark on their game now and then.
+      for (const s of seated) {
+        poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+        if (s.greetCooldown > 0) s.greetCooldown -= dt;
+        if (s.bubbleTimer > 0) {
+          s.bubbleTimer -= dt;
+          if (s.bubbleTimer <= 0) s.bubbleText = null;
+        }
+        const dist = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
+        if (!s.bubbleText && dist < 2.7 && s.greetCooldown <= 0) {
+          s.bubbleText = s.def.greet[s.greetIdx++ % s.def.greet.length];
+          s.bubbleTimer = 3.4; s.greetCooldown = 60;
+        } else if (!s.bubbleText && dist < 13) {
+          s.ambientTimer -= dt;
+          if (s.ambientTimer <= 0) {
+            s.bubbleText = s.def.ambient[s.ambientIdx++ % s.def.ambient.length];
+            s.bubbleTimer = 3.4;
+            s.ambientTimer = 26 + (s.def.seed % 7) * 5;
+          }
+        }
+        if (s.bubbleText && !s.bubble) {
+          s.bubble = nameSprite(s.bubbleText);
+          const sc = s.bubble.scale.x / s.bubble.scale.y;
+          s.bubble.scale.set(.42 * sc, .42, 1);
+          s.bubble.position.set(s.def.x, 2.28, s.def.z);
+          scene.add(s.bubble);
+        } else if (!s.bubbleText && s.bubble) {
+          scene.remove(s.bubble);
+          (s.bubble.material as THREE.SpriteMaterial).map?.dispose();
+          s.bubble.material.dispose(); s.bubble = null;
+        }
       }
       remoteT += dt;
       if (remoteT > .8) { remoteT = 0; syncRemote(); }

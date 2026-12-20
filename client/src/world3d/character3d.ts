@@ -53,6 +53,7 @@
 import * as THREE from 'three';
 import { mesh } from './models';
 import { std, MAT, faceTex, suitTex } from './materials';
+import { seatedPoseAt, type SeatedKind } from './seated';
 
 /** Base skin tones, indices identical to SKIN_TONES in Character.tsx. */
 export const SKIN_TONES3D: string[] = [
@@ -1426,4 +1427,46 @@ export function animateCharacter(
     const pulse = 1 + Math.sin(t * 2.4) * 0.045;
     aura.scale.set(pulse, 1, pulse);
   }
+}
+
+/**
+ * 10.8 seated pose for NPC guests at tables / slots / bar stools.
+ * The caller lowers the root by the guest's seatDrop so the hips meet
+ * the seat; here the thighs swing forward, shins drop to the floor,
+ * the torso leans over the table and the arms do the kind-specific
+ * gesture from seatedPoseAt (tap chips, press the button, lift a glass).
+ * Feet stay near the floor: hip 0.92 - seatDrop 0.42, thigh forward,
+ * shin 0.44 down.
+ */
+export function poseSeatedCharacter(
+  g: THREE.Group, kind: SeatedKind, seed: number, t: number,
+): void {
+  const limbs = g.userData.limbs as Record<string, THREE.Group> | undefined;
+  if (!limbs) return;
+  const parts = (g.userData.parts ?? {}) as Record<string, THREE.Group>;
+  const body = g.userData.body as THREE.Group | undefined;
+  const head = g.userData.head as THREE.Group | undefined;
+  const pose = seatedPoseAt(kind, seed, t);
+  const sway = Math.sin(t * 0.7 + seed * 2.1) * 0.02;
+  // Thighs forward (slightly apart), knees bent so shins hang down.
+  limbs.legL.rotation.set(-Math.PI / 2 + 0.08, 0, -0.07);
+  limbs.legR.rotation.set(-Math.PI / 2 - 0.04, 0, 0.07);
+  if (parts.kneeL) parts.kneeL.rotation.x = Math.PI / 2 - 0.1 + sway;
+  if (parts.kneeR) parts.kneeR.rotation.x = Math.PI / 2 + 0.04 - sway;
+  // Arms reach toward the table / machine / counter.
+  limbs.armL.rotation.set(pose.armL, 0, -0.12);
+  limbs.armR.rotation.set(pose.armR, 0, 0.12);
+  if (parts.elbowL) parts.elbowL.rotation.x = pose.elbowL;
+  if (parts.elbowR) parts.elbowR.rotation.x = pose.elbowR;
+  if (body) {
+    body.position.y = 1.02 + pose.bounce;
+    body.rotation.set(pose.lean, Math.sin(t * 0.32 + seed * 2.74) * 0.05, sway * 0.6);
+    const br = 1 + Math.sin(t * 1.5 + seed * 1.37) * 0.008;
+    body.scale.set(br, 1, br);
+  }
+  if (head) {
+    head.rotation.set(pose.headPitch, pose.headYaw, Math.sin(t * 0.8 + seed) * 0.02);
+  }
+  const tail = g.userData.hairTail as THREE.Group | undefined;
+  if (tail) tail.rotation.x = 0.1 + Math.sin(t * 1.5 + seed) * 0.03;
 }

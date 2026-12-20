@@ -46,6 +46,13 @@ describe('sanitizeAppearance (10.7)', () => {
       expect(sanitizeAppearance({ gender: 'f', outfit })).toEqual({ gender: 'f', outfit });
   });
 
+  it('keeps 10.7 base accessory keys chosen in the editor', () => {
+    for (const accessory of ['glasses_aviator', 'glasses_round', 'glasses_heart', 'monocle',
+      'earrings_gold', 'earrings_pearl', 'chain_gold', 'chain_silver',
+      'necklace_pearl', 'watch_classic', 'watch_gold'])
+      expect(sanitizeAppearance({ gender: 'm', accessory })).toEqual({ gender: 'm', accessory });
+  });
+
   it('normalizes legacy gender values', () => {
     expect(sanitizeAppearance({ gender: 'female' })).toEqual({ gender: 'f' });
     expect(sanitizeAppearance({ gender: 'male' })).toEqual({ gender: 'm' });

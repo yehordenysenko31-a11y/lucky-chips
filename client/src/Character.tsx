@@ -31,6 +31,7 @@ export interface Appearance {
   lashes?: 0 | 1 | 2;         // natural / long / very long
   lipColor?: string;          // '' or undefined = natural
   outfit?: string;            // bot/shop outfit key (see OUTFITS in render)
+  accessory?: string;         // base accessory key (see ACCESSORY_OPTIONS); shop items win
   // 10.7 Character Creator (additive; old saves lack these -> defaults)
   height?: 0 | 1 | 2 | 3 | 4;        // see HEIGHTS_CM, default 2 (178 cm)
   piercing?: 0 | 1 | 2 | 3 | 4;      // none / nose ring / brow / lip / septum
@@ -178,7 +179,7 @@ export const PRESETS: PresetDef[] = [
   preset('Смуглая', { gender: 'f', skin: 5, faceShape: 0, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, body: 4, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#9e5a6e' }),
   preset('Кудрявая', { gender: 'f', skin: 4, faceShape: 1, hairStyle: 7, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 4, bust: 2, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#c05a68' }),
   preset('Серебристая', { gender: 'f', skin: 0, faceShape: 0, hairStyle: 4, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 2, bust: 1, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 7 }),
-  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9 }),
+  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9, accessory: 'earrings_gold' }),
   // --- men ---
   preset('Джентльмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 4, muscle: 1, cheekbones: 1, jaw: 2 }),
   preset('Брутальный', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 6, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 }),
@@ -189,8 +190,8 @@ export const PRESETS: PresetDef[] = [
   preset('Блондин', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 0, lips: 1, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 1 }),
   preset('Кудрявый', { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 1, jaw: 1 }),
   preset('Бородач', { gender: 'm', skin: 4, faceShape: 2, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 3, mustache: true, body: 6, muscle: 2, cheekbones: 1, jaw: 2, tattoo: 5 }),
-  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6 }),
-  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 6, muscle: 1, cheekbones: 1, jaw: 2 }),
+  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6, accessory: 'chain_silver' }),
+  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 6, muscle: 1, cheekbones: 1, jaw: 2, accessory: 'monocle' }),
   preset('Южный красавец', { gender: 'm', skin: 4, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 2, lashes: 1 }),
 ];
 
@@ -202,11 +203,11 @@ export const ARCHETYPES: PresetDef[] = [
   preset('Чад Классик', { gender: 'm', skin: 2, faceShape: 10, hairStyle: 14, hairColor: '#3a2417', eyeColor: '#2e5a7a', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 5, muscle: 3, cheekbones: 2, jaw: 2 , outfit: 'suit'}, 'Чады'),
   preset('Чад Атлет', { gender: 'm', skin: 3, faceShape: 8, hairStyle: 12, hairColor: '#17110c', eyeColor: '#4a2f1d', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 1, body: 6, muscle: 3, cheekbones: 2, jaw: 2, tattoo: 5 , outfit: 'tee_white'}, 'Чады'),
   preset('Чад Блонд', { gender: 'm', skin: 8, faceShape: 10, hairStyle: 15, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 1, nose: 0, lips: 1, beard: 0, body: 5, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'shirt'}, 'Чады'),
-  preset('Чад Люкс', { gender: 'm', skin: 1, faceShape: 4, hairStyle: 10, hairColor: '#5a3a22', eyeColor: '#3f5a36', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'tuxedo'}, 'Чады'),
+  preset('Чад Люкс', { gender: 'm', skin: 1, faceShape: 4, hairStyle: 10, hairColor: '#5a3a22', eyeColor: '#3f5a36', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2 , outfit: 'tuxedo', accessory: 'watch_gold'}, 'Чады'),
   preset('Чад Стрит', { gender: 'm', skin: 5, faceShape: 2, hairStyle: 13, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 2, lips: 2, beard: 1, body: 5, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 , outfit: 'hoodie_blue'}, 'Чады'),
   preset('Чад Рыжий', { gender: 'm', skin: 0, faceShape: 9, hairStyle: 19, hairColor: '#c65a2e', eyeColor: '#2e7a5a', eyeShape: 1, brows: 1, nose: 1, lips: 1, beard: 2, body: 5, muscle: 2, cheekbones: 2, jaw: 1, freckles: true , outfit: 'hoodie'}, 'Чады'),
   // --- Модели (extra women + men) ---
-  preset('Модель Вечерняя', { gender: 'f', skin: 8, faceShape: 3, hairStyle: 27, hairColor: '#7a5230', eyeColor: '#2e7a5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' , outfit: 'dress_elegant'}, 'Модели'),
+  preset('Модель Вечерняя', { gender: 'f', skin: 8, faceShape: 3, hairStyle: 27, hairColor: '#7a5230', eyeColor: '#2e7a5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' , outfit: 'dress_elegant', accessory: 'necklace_pearl'}, 'Модели'),
   preset('Модель Спорт', { gender: 'f', skin: 3, faceShape: 9, hairStyle: 23, hairColor: '#96613a', eyeColor: '#6e4a26', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 3, bust: 1, muscle: 2, makeup: 1, cheekbones: 2, jaw: 1, lashes: 1, lipColor: '#c97b6a' , outfit: 'tee_pink'}, 'Модели'),
   preset('Модель Люкс', { gender: 'f', skin: 9, faceShape: 4, hairStyle: 28, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 2, body: 2, bust: 3, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#8e2f3f' , outfit: 'dress_couture'}, 'Модели'),
   preset('Модель Улица', { gender: 'f', skin: 2, faceShape: 10, hairStyle: 29, hairColor: '#b06a35', eyeColor: '#9a7434', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 3, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#b85c5c', tattoo: 6 , outfit: 'hoodie_pink'}, 'Модели'),
@@ -248,6 +249,19 @@ export const OUTFIT_OPTIONS: { v: string; name: string }[] = [
   { v: 'dress_emerald', name: 'Платье изумрудное' }, { v: 'dress_black', name: 'Платье чёрное' },
   { v: 'dress_couture', name: 'Платье кутюр' },
 ];
+
+/** Free base accessories for the editor (one at a time; equipped shop
+ *  glasses/jewelry/watch/accessory items override it). Legacy bot keys
+ *  'glasses'/'chain'/'earrings'/'watch' render as the first of each kind. */
+export const ACCESSORY_OPTIONS: { v: string; name: string }[] = [
+  { v: 'glasses_aviator', name: 'Очки-авиаторы' }, { v: 'glasses_round', name: 'Очки круглые' },
+  { v: 'glasses_heart', name: 'Очки-сердечки' }, { v: 'monocle', name: 'Монокль' },
+  { v: 'earrings_gold', name: 'Серьги золотые' }, { v: 'earrings_pearl', name: 'Серьги жемчужные' },
+  { v: 'chain_gold', name: 'Цепочка золотая' }, { v: 'chain_silver', name: 'Цепочка серебряная' },
+  { v: 'necklace_pearl', name: 'Ожерелье жемчужное' },
+  { v: 'watch_classic', name: 'Часы классические' }, { v: 'watch_gold', name: 'Часы золотые' },
+];
+export const ACCESSORY_KEYS = ACCESSORY_OPTIONS.map(o => o.v);
 
 export interface RandomOptions { gender?: 'm' | 'f' | 'any'; exclude?: Appearance | null }
 
@@ -308,6 +322,7 @@ export function randomAppearance(
       lashes: int(3) as 0 | 1 | 2,
       lipColor: f ? pick(['', ...LIP_COLORS]) : '',
       outfit: pick(OUTFIT_KEYS),
+      accessory: pick(['', '', '', ...ACCESSORY_KEYS]) || undefined,
       // 10.7: height uniform; piercing/mark/accent weighted toward "none"
       height: int(HEIGHTS_CM.length) as Appearance['height'],
       piercing: pick([0, 0, 0, 1, 2, 3, 4]) as Appearance['piercing'],
@@ -451,15 +466,35 @@ export default function Character(props: CharacterProps) {
     dress_black: { icon: 'dress', c1: '#141418', c2: '#d4af37', variant: 'dress' },
   };
   const outfitVisual = OUTFITS[String((a as any).outfit ?? '')];
-  const botAccessory = String((a as any).accessory ?? 'none');
+  // base accessory (editor choice / bot wealth tier) — equipped shop items win.
+  // Legacy bot keys glasses/chain/earrings/watch map to the first of each kind.
+  const BASE_ACCESSORIES: Record<string, { slot: string; visual: Item['visual'] }> = {
+    glasses: { slot: 'glasses', visual: { icon: 'glasses', c1: '#1a1a1a', c2: '#d4af37', variant: 'aviator' } },
+    glasses_aviator: { slot: 'glasses', visual: { icon: 'glasses', c1: '#14141c', c2: '#2a3444', variant: 'aviator' } },
+    glasses_round: { slot: 'glasses', visual: { icon: 'glasses', c1: '#3a2a18', c2: '#b8c9d9', variant: 'round' } },
+    glasses_heart: { slot: 'glasses', visual: { icon: 'glasses', c1: '#d94f7a', c2: '#ffb3c9', variant: 'heart' } },
+    monocle: { slot: 'glasses', visual: { icon: 'glasses', c1: '#c9a44a', c2: '#d9e6f2', variant: 'monocle' } },
+    earrings: { slot: 'earrings', visual: { icon: 'earrings', c1: '#d4af37', c2: '#8a6d1f', variant: 'earrings' } },
+    earrings_gold: { slot: 'earrings', visual: { icon: 'earrings', c1: '#d4af37', c2: '#8a6d1f', variant: 'earrings' } },
+    earrings_pearl: { slot: 'earrings', visual: { icon: 'earrings', c1: '#f2ead8', c2: '#c9bfa8', variant: 'earrings' } },
+    chain: { slot: 'chain', visual: { icon: 'chain', c1: '#d4af37', c2: '#fff2c4', variant: 'pendant' } },
+    chain_gold: { slot: 'chain', visual: { icon: 'chain', c1: '#d4af37', c2: '#fff2c4', variant: 'pendant' } },
+    chain_silver: { slot: 'chain', visual: { icon: 'chain', c1: '#c0c6ce', c2: '#ffffff', variant: 'pendant' } },
+    necklace_pearl: { slot: 'chain', visual: { icon: 'chain', c1: '#f2ead8', c2: '#d9cdb4', variant: 'pearl' } },
+    watch: { slot: 'watch', visual: { icon: 'watch', c1: '#2b3a55', c2: '#6e4a26', variant: 'watch' } },
+    watch_classic: { slot: 'watch', visual: { icon: 'watch', c1: '#2b3a55', c2: '#6e4a26', variant: 'watch' } },
+    watch_gold: { slot: 'watch', visual: { icon: 'watch', c1: '#c9a44a', c2: '#8a6d1f', variant: 'watch' } },
+  };
+  const baseAcc = BASE_ACCESSORIES[String((a as any).accessory ?? '')];
+  const baseSlot = (slot: string) => (baseAcc?.slot === slot ? baseAcc.visual : undefined);
   const clothing = get('clothing') ?? outfitVisual,
-    glasses = get('glasses') ?? (botAccessory === 'glasses' ? { icon: 'glasses', c1: '#1a1a1a', c2: '#d4af37', variant: 'aviator' } : undefined),
+    glasses = get('glasses') ?? baseSlot('glasses'),
     hat = get('hat'),
     jewelry = get('jewelry'), accessory = get('accessory'), bg = get('background'),
     frame = get('frame'), avatar = get('avatar'), emoji = get('emoji'),
-    mask = get('mask'), watch = get('watch') ?? (jewelry?.icon === 'watch' ? jewelry : undefined),
-    chain = get('chain') ?? (jewelry && jewelry.icon !== 'watch' && jewelry.variant !== 'earrings' ? jewelry : undefined),
-    earrings = get('earrings') ?? (jewelry?.variant === 'earrings' ? jewelry : undefined),
+    mask = get('mask'), watch = get('watch') ?? (jewelry?.icon === 'watch' ? jewelry : undefined) ?? baseSlot('watch'),
+    chain = get('chain') ?? (jewelry && jewelry.icon !== 'watch' && jewelry.variant !== 'earrings' ? jewelry : undefined) ?? baseSlot('chain'),
+    earrings = get('earrings') ?? (jewelry?.variant === 'earrings' ? jewelry : undefined) ?? baseSlot('earrings'),
     gloves = get('gloves') ?? (accessory?.icon === 'gloves' ? accessory : undefined),
     pants = get('pants'), shoes = get('shoes'), bag = get('bag'), aura = get('aura');
 

@@ -69,6 +69,7 @@ export interface Appearance3D {
   freckles?: boolean; bust?: number; muscle?: number; makeup?: number;
   cheekbones?: number; jaw?: number; lashes?: number;
   lipColor?: string; outfit?: string;
+  accessory?: string; // base accessory key; equipped shop items win
   // 10.7 Character Creator (additive; old saves -> defaults)
   height?: number;        // 0..4 -> 162/170/178/186/194 cm, default 2
   piercing?: number;      // 0 none / 1 nose ring / 2 brow / 3 lip / 4 septum
@@ -187,6 +188,26 @@ const BOT_OUTFITS: Record<string, [string, string, string]> = { // kind, c1, c2
   jacket_denim: ['jacket', '#33526e', '#d9a05b'], jacket_leather: ['jacket', '#1c1a1e', '#c0c6ce'],
   suit_burgundy: ['suit', '#4a1420', '#d4af37'], coat_camel: ['coat', '#b08954', '#5a3d22'],
   dress_emerald: ['dress', '#0d4d3a', '#ffd76a'], dress_black: ['dress', '#141418', '#d4af37'],
+};
+
+// base accessory keys (editor / bot wealth tier) -> worn slot + colours + tag.
+// Legacy bot keys glasses/chain/earrings/watch = first of each kind.
+const BASE_ACCESSORIES_3D: Record<string, [string, string, string, string]> = {
+  glasses: ['glasses', '#1a1a1a', '#d4af37', 'glasses aviator'],
+  glasses_aviator: ['glasses', '#14141c', '#2a3444', 'glasses aviator'],
+  glasses_round: ['glasses', '#3a2a18', '#b8c9d9', 'glasses round'],
+  glasses_heart: ['glasses', '#d94f7a', '#ffb3c9', 'glasses heart'],
+  monocle: ['glasses', '#c9a44a', '#d9e6f2', 'glasses monocle'],
+  earrings: ['earrings', '#d4af37', '#8a6d1f', 'earrings'],
+  earrings_gold: ['earrings', '#d4af37', '#8a6d1f', 'earrings'],
+  earrings_pearl: ['earrings', '#f2ead8', '#c9bfa8', 'earrings pearl'],
+  chain: ['chain', '#d4af37', '#fff2c4', 'chain pendant'],
+  chain_gold: ['chain', '#d4af37', '#fff2c4', 'chain pendant'],
+  chain_silver: ['chain', '#c0c6ce', '#ffffff', 'chain pendant'],
+  necklace_pearl: ['chain', '#f2ead8', '#d9cdb4', 'chain pearl necklace'],
+  watch: ['watch', '#2b3a55', '#6e4a26', 'watch'],
+  watch_classic: ['watch', '#2b3a55', '#6e4a26', 'watch'],
+  watch_gold: ['watch', '#c9a44a', '#8a6d1f', 'watch'],
 };
 
 type Garment = 'tee' | 'shirt' | 'suit' | 'tuxedo' | 'hoodie' | 'jacket' | 'coat' | 'dress' | 'top';
@@ -565,6 +586,9 @@ export function buildCharacter(
   const hairStyle = ((Math.round(a.hairStyle ?? (f ? 4 : 1)) % 32) + 32) % 32;
 
   const worn = resolveWorn(equipped, items);
+  const baseAcc = a.accessory ? BASE_ACCESSORIES_3D[a.accessory] : undefined;
+  if (baseAcc && !worn.has(baseAcc[0]))
+    worn.set(baseAcc[0], { visual: { icon: baseAcc[0], c1: baseAcc[1], c2: baseAcc[2] }, tag: baseAcc[3] });
   const bot = !worn.has('top') && a.outfit ? BOT_OUTFITS[a.outfit] : undefined;
   const topW = worn.get('top');
   const kind: Garment = bot ? (bot[0] as Garment)

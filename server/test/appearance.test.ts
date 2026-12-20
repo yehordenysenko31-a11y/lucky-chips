@@ -40,6 +40,12 @@ describe('sanitizeAppearance (10.7)', () => {
     })).toEqual({});
   });
 
+  it('keeps 10.7 base outfit keys chosen in the editor', () => {
+    for (const outfit of ['jacket_denim', 'jacket_leather', 'suit_burgundy',
+      'coat_camel', 'dress_emerald', 'dress_black'])
+      expect(sanitizeAppearance({ gender: 'f', outfit })).toEqual({ gender: 'f', outfit });
+  });
+
   it('normalizes legacy gender values', () => {
     expect(sanitizeAppearance({ gender: 'female' })).toEqual({ gender: 'f' });
     expect(sanitizeAppearance({ gender: 'male' })).toEqual({ gender: 'm' });

@@ -4,7 +4,7 @@ import Character, {
   ARCHETYPES, ARCHETYPE_GROUPS, SKIN_TONES, SKIN_TONE_ORDER, SKIN_TONE_NAMES,
   HAIR_COLORS, EYE_COLORS, HAIR_STYLES_M, HAIR_STYLES_F, FACE_SHAPES, BODY_TYPES,
   LIP_COLORS, TATTOO_NAMES, randomAppearance,
-  HEIGHTS_CM, PIERCING_NAMES, MARK_NAMES, HAIR_ACCENT_STYLE_NAMES, TATTOO_COLORS,
+  HEIGHTS_CM, PIERCING_NAMES, MARK_NAMES, HAIR_ACCENT_STYLE_NAMES, TATTOO_COLORS, OUTFIT_OPTIONS,
 } from './Character';
 
 export interface CharacterEditorProps {
@@ -263,6 +263,16 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
             onPick={v => set({ muscle: v as Appearance['muscle'] })} />
         </Section>
       )}
+      <Section title="Базовый наряд">
+        <Choices options={[{ v: '', name: 'По умолчанию' }, ...OUTFIT_OPTIONS]}
+          value={value.outfit ?? ''}
+          onPick={v => set({ outfit: v || undefined })} />
+      </Section>
+      <div style={{ fontSize: 12, color: '#b9b0a0', marginTop: 6 }}>
+        {equipped?.clothing
+          ? 'Сейчас надета одежда из гардероба — она перекрывает базовый наряд. Сними её в гардеробе, чтобы видеть выбранный здесь.'
+          : 'Бесплатный наряд персонажа в портрете и 3D-мире. Купленная одежда из гардероба, когда надета, перекрывает его.'}
+      </div>
       <Section title="Татуировка">
         <Choices options={opts(TATTOO_NAMES)} value={value.tattoo}
           onPick={v => set({ tattoo: v as Appearance['tattoo'] })} />

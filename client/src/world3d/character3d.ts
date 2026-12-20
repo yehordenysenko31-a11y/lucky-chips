@@ -184,6 +184,9 @@ const BOT_OUTFITS: Record<string, [string, string, string]> = { // kind, c1, c2
   vip_black_gold: ['tuxedo', '#050505', '#ffd76a'], tee_white: ['tee', '#f0ead8', '#c9a44a'],
   tee_pink: ['tee', '#e8a0b4', '#ffffff'], hoodie_pink: ['hoodie', '#d98aa8', '#ffffff'],
   hoodie_blue: ['hoodie', '#3a6ea8', '#ffd76a'],
+  jacket_denim: ['jacket', '#33526e', '#d9a05b'], jacket_leather: ['jacket', '#1c1a1e', '#c0c6ce'],
+  suit_burgundy: ['suit', '#4a1420', '#d4af37'], coat_camel: ['coat', '#b08954', '#5a3d22'],
+  dress_emerald: ['dress', '#0d4d3a', '#ffd76a'], dress_black: ['dress', '#141418', '#d4af37'],
 };
 
 type Garment = 'tee' | 'shirt' | 'suit' | 'tuxedo' | 'hoodie' | 'jacket' | 'coat' | 'dress' | 'top';

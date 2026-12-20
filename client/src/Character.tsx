@@ -227,7 +227,27 @@ export const OUTFIT_KEYS = [
   'tee_plain', 'tee', 'tee_white', 'tee_pink', 'hoodie', 'hoodie_pink', 'hoodie_blue',
   'shirt_casual', 'shirt', 'blazer', 'suit', 'suit_white', 'tuxedo', 'jacket_old',
   'dress_casual', 'dress_elegant', 'dress_couture',
+  // 10.7 second slice: free base outfits selectable in the editor
+  'jacket_denim', 'jacket_leather', 'suit_burgundy', 'coat_camel',
+  'dress_emerald', 'dress_black',
 ] as const;
+
+/** Base outfits for the character editor (shop clothing, when equipped, wins). */
+export const OUTFIT_OPTIONS: { v: string; name: string }[] = [
+  { v: 'tee_plain', name: 'Футболка серая' }, { v: 'tee', name: 'Футболка синяя' },
+  { v: 'tee_white', name: 'Футболка белая' }, { v: 'tee_pink', name: 'Футболка розовая' },
+  { v: 'hoodie', name: 'Худи зелёное' }, { v: 'hoodie_pink', name: 'Худи розовое' },
+  { v: 'hoodie_blue', name: 'Худи синее' },
+  { v: 'shirt_casual', name: 'Рубашка повседневная' }, { v: 'shirt', name: 'Рубашка белая' },
+  { v: 'jacket_denim', name: 'Джинсовая куртка' }, { v: 'jacket_leather', name: 'Кожаная куртка' },
+  { v: 'jacket_old', name: 'Куртка винтаж' }, { v: 'coat_camel', name: 'Пальто верблюжье' },
+  { v: 'blazer', name: 'Блейзер' }, { v: 'suit', name: 'Костюм тёмный' },
+  { v: 'suit_white', name: 'Костюм белый' }, { v: 'suit_burgundy', name: 'Костюм бордовый' },
+  { v: 'tuxedo', name: 'Смокинг' },
+  { v: 'dress_casual', name: 'Платье повседневное' }, { v: 'dress_elegant', name: 'Платье вечернее' },
+  { v: 'dress_emerald', name: 'Платье изумрудное' }, { v: 'dress_black', name: 'Платье чёрное' },
+  { v: 'dress_couture', name: 'Платье кутюр' },
+];
 
 export interface RandomOptions { gender?: 'm' | 'f' | 'any'; exclude?: Appearance | null }
 
@@ -423,6 +443,12 @@ export default function Character(props: CharacterProps) {
     tee_pink: { icon: 'tee', c1: '#e8a0b4', c2: '#ffffff', variant: 'tee' },
     hoodie_pink: { icon: 'hoodie', c1: '#d98aa8', c2: '#ffffff', variant: 'hoodie' },
     hoodie_blue: { icon: 'hoodie', c1: '#3a6ea8', c2: '#ffd76a', variant: 'hoodie' },
+    jacket_denim: { icon: 'jacket', c1: '#33526e', c2: '#d9a05b', variant: 'jacket' },
+    jacket_leather: { icon: 'jacket', c1: '#1c1a1e', c2: '#c0c6ce', variant: 'leather' },
+    suit_burgundy: { icon: 'suit', c1: '#4a1420', c2: '#d4af37', variant: 'velvet' },
+    coat_camel: { icon: 'coat', c1: '#b08954', c2: '#5a3d22', variant: 'coat' },
+    dress_emerald: { icon: 'dress', c1: '#0d4d3a', c2: '#ffd76a', variant: 'dress' },
+    dress_black: { icon: 'dress', c1: '#141418', c2: '#d4af37', variant: 'dress' },
   };
   const outfitVisual = OUTFITS[String((a as any).outfit ?? '')];
   const botAccessory = String((a as any).accessory ?? 'none');

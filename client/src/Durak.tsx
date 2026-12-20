@@ -102,20 +102,36 @@ const segBtn = (active: boolean): React.CSSProperties => ({
 });
 const label: React.CSSProperties = { fontSize: 12.5, fontWeight: 800, letterSpacing: .6, textTransform: 'uppercase', color: 'var(--muted)', margin: '14px 0 7px' };
 
+const DURAK_SETUP_KEY = 'lc-durak-setup';
+type DurakSetup = { players: number; deck: number; mode: 'podkidnoy' | 'perevodnoy'; bots: number; difficulty: string; bet: number; isPrivate: boolean; ranked: boolean; training: boolean };
+const DURAK_QUICK: DurakSetup = { players: 2, deck: 36, mode: 'podkidnoy', bots: 1, difficulty: 'normal', bet: 0, isPrivate: false, ranked: false, training: false };
+function loadDurakSetup(): DurakSetup | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(DURAK_SETUP_KEY) ?? 'null');
+    if (v && v.players >= 2 && v.players <= 6 && [24,36,52].includes(v.deck)) return { ...DURAK_QUICK, ...v };
+  } catch { /* ignore */ }
+  return null;
+}
+const DURAK_DIFF_RU: Record<string,string> = { novice: 'новичок', normal: 'обычный', pro: 'профи', expert: 'эксперт' };
+
 export function DurakGame({ ctx }: { ctx: Ctx }) {
+  const [savedSetup, setSavedSetup] = useState<DurakSetup | null>(loadDurakSetup);
+  const [entryMode, setEntryMode] = useState<'quick' | 'last' | 'custom'>(() => loadDurakSetup() ? 'last' : 'quick');
+  const [confirmSurrender, setConfirmSurrender] = useState(false);
   const [screen, setScreen] = useState<'setup' | 'table'>('setup');
-  const [players, setPlayers] = useState(2);
-  const [deck, setDeck] = useState(36);
-  const [mode, setMode] = useState<'podkidnoy' | 'perevodnoy'>('podkidnoy');
-  const [bots, setBots] = useState(1);
-  const [difficulty, setDifficulty] = useState('normal');
+  const [players, setPlayers] = useState(() => savedSetup?.players ?? 2);
+  const [deck, setDeck] = useState(() => savedSetup?.deck ?? 36);
+  const [mode, setMode] = useState<'podkidnoy' | 'perevodnoy'>(() => savedSetup?.mode ?? 'podkidnoy');
+  const [bots, setBots] = useState(() => savedSetup?.bots ?? 1);
+  const [difficulty, setDifficulty] = useState(() => savedSetup?.difficulty ?? 'normal');
   const [bet, setBetState] = useState<number>(() => {
-    try { const v = Number(localStorage.getItem('lc-bet-durak')); return [0,50,100,250,500].includes(v) ? v : 0; } catch { return 0; }
+    try { const sv = savedSetup?.bet; if (sv !== undefined && [0,50,100,250,500].includes(sv)) return sv;
+      const v = Number(localStorage.getItem('lc-bet-durak')); return [0,50,100,250,500].includes(v) ? v : 0; } catch { return 0; }
   });
   const setBet = (v: number) => { setBetState(v); try { localStorage.setItem('lc-bet-durak', String(v)); } catch { /* noop */ } };
-  const [isPrivate, setPrivate] = useState(false);
-  const [ranked, setRanked] = useState(false);
-  const [training, setTraining] = useState(false);
+  const [isPrivate, setPrivate] = useState(() => savedSetup?.isPrivate ?? false);
+  const [ranked, setRanked] = useState(() => savedSetup?.ranked ?? false);
+  const [training, setTraining] = useState(() => savedSetup?.training ?? false);
   const [open, setOpen] = useState<any[]>([]);
   const [joinCode, setJoinCode] = useState('');
   const [state, setState] = useState<any>(null);
@@ -187,8 +203,19 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
     return () => window.clearInterval(t);
   }, [queue, applyState]);
 
+  const applySetup = (v: DurakSetup) => {
+    setPlayers(v.players); setDeck(v.deck); setMode(v.mode); setBots(v.bots);
+    setDifficulty(v.difficulty); setBet(v.bet); setPrivate(v.isPrivate);
+    setRanked(v.ranked); setTraining(v.training);
+  };
+  const setupSummary = (v: DurakSetup) =>
+    `${v.mode === 'perevodnoy' ? 'Переводной' : 'Подкидной'} · игроков ${v.players} (ботов ${v.training ? v.players - 1 : v.bots}, ${DURAK_DIFF_RU[v.difficulty] ?? v.difficulty}) · колода ${v.deck} · ${v.training ? 'тренировка, без ставки' : v.bet ? `ставка ${fmt(v.bet)}` : 'без ставки'}${v.ranked ? ' · рейтинговая' : ''}${v.isPrivate ? ' · приватная' : ''}`;
+
   const create = () => {
     audio.click();
+    const setup: DurakSetup = { players, deck, mode, bots, difficulty, bet, isPrivate, ranked, training };
+    try { localStorage.setItem(DURAK_SETUP_KEY, JSON.stringify(setup)); } catch { /* ignore */ }
+    setSavedSetup(setup);
     if (ranked) {
       call(async () => {
         const r = await api.post('/api/ranked/queue', { game: 'durak', mode, deck });
@@ -251,6 +278,18 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
     return (
       <GameShell ctx={ctx} title="Дурак">
         <div className="card" style={{ padding: 16 }}>
+          <div style={{ display: 'flex', gap: 8 }} role="tablist" aria-label="Способ входа">
+            <button style={segBtn(entryMode === 'quick')} onClick={() => { setEntryMode('quick'); applySetup(DURAK_QUICK); }}>Быстрая игра</button>
+            <button style={segBtn(entryMode === 'last')} disabled={!savedSetup}
+              onClick={() => { if (savedSetup) { setEntryMode('last'); applySetup(savedSetup); } }}>Последние настройки</button>
+            <button style={segBtn(entryMode === 'custom')} onClick={() => setEntryMode('custom')}>Настроить стол</button>
+          </div>
+          {entryMode !== 'custom' ? (
+            <div className="muted" style={{ margin: '10px 0 2px', lineHeight: 1.5 }}>
+              {entryMode === 'quick' ? 'Быстрая игра: ' : 'Ваши последние настройки: '}
+              {setupSummary({ players, deck, mode, bots, difficulty, bet, isPrivate, ranked, training })}.
+            </div>
+          ) : (<>
           <div style={label}>Режим</div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button style={segBtn(mode === 'podkidnoy')} onClick={() => setMode('podkidnoy')}>Подкидной</button>
@@ -283,6 +322,7 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
             <button style={segBtn(ranked)} onClick={() => { setRanked(!ranked); setTraining(false); }}>Рейтинговая</button>
             <button style={segBtn(training)} onClick={() => { setTraining(!training); setRanked(false); }}>Тренировка</button>
           </div>
+          </>)}
           {queue ? (
             <div style={{ textAlign: 'center', marginTop: 18 }}>
               <div style={{ fontWeight: 800 }}>Ищем соперника…</div>
@@ -337,14 +377,14 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
         <div style={{ display: 'flex', justifyContent: 'space-around', gap: 6, flexWrap: 'wrap' }}>
           {opponents.map((p: any) => (
             <div key={p.index} style={{
-              textAlign: 'center', minWidth: 64, padding: '6px 4px', borderRadius: 14,
+              textAlign: 'center', minWidth: 58, padding: '4px 3px', borderRadius: 12,
               background: state.turn === p.index ? 'rgba(212,175,55,.22)' : 'rgba(0,0,0,.28)',
               border: state.turn === p.index ? `1px solid ${GOLD}` : '1px solid transparent',
               opacity: p.out ? .45 : 1,
             }}>
               {p.appearance
-                ? <Character appearance={p.appearance} equipped={p.equipped} size={44} variant="bust" bare />
-                : <div style={{ width: 44, height: 44, margin: '0 auto', borderRadius: '50%', background: 'linear-gradient(160deg,#3a3f52,#1c1f2c)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, color: '#ffd76a' }}>{String(p.nickname).slice(0, 1)}</div>}
+                ? <Character appearance={p.appearance} equipped={p.equipped} size={34} variant="bust" bare />
+                : <div style={{ width: 34, height: 34, margin: '0 auto', borderRadius: '50%', background: 'linear-gradient(160deg,#3a3f52,#1c1f2c)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, color: '#ffd76a' }}>{String(p.nickname).slice(0, 1)}</div>}
               <div style={{ fontSize: 12, fontWeight: 800, maxWidth: 84, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {p.flag} {p.nickname}{p.isBot ? ' · BOT' : ''}
               </div>
@@ -353,11 +393,6 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
               </div>
               <div style={{ fontSize: 11, color: '#ffd76a', minHeight: 14 }}>
                 {state.attacker === p.index ? 'атакует' : state.defender === p.index ? 'защищается' : p.status}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'center', marginTop: 2 }}>
-                {Array.from({ length: Math.min(p.cardsCount ?? 0, 8) }).map((_, i) => (
-                  <div key={i} style={{ marginLeft: i ? -16 : 0 }}><PlayingCard faceDown width={22} /></div>
-                ))}
               </div>
             </div>
           ))}
@@ -383,7 +418,7 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
         </div>
 
         {/* Battle pairs */}
-        <div style={{ minHeight: 118, display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', alignContent: 'center', padding: '8px 2px' }}>
+        <div style={{ minHeight: 104, display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', alignContent: 'center', padding: '8px 2px' }}>
           {state.pairs.length === 0 && (
             <div style={{ color: 'rgba(232,245,236,.75)', fontWeight: 700, fontSize: 14 }}>
               {state.status === 'waiting' || state.status === 'open' ? 'Ждём игроков за столом…' :
@@ -416,8 +451,7 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
               <button className="btn btn-emerald" disabled={busy} onClick={() => act('pass')}>
                 {state.phase === 'throw' ? 'Бито' : 'Пас'}
               </button>}
-            <button className="btn btn-ghost" disabled={busy} onClick={() => { if (window.confirm('Сдаться в этой партии?')) act('surrender'); }}>Сдаться</button>
-            <button className="btn btn-ghost" disabled={busy} onClick={() => { act('leave'); localStorage.removeItem('lc-durak-game'); setScreen('setup'); setState(null); }}>Покинуть стол</button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => setConfirmSurrender(true)}>Сдаться</button>
           </div>
         )}
 
@@ -432,14 +466,28 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
             {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 10 }}>
               <button className="btn btn-gold" disabled={busy} onClick={rematch}>Реванш</button>
-              <button className="btn btn-ghost" onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>В лобби</button>
+              <button className="btn btn-ghost" onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>Новый стол</button>
+            </div>
+          </div>
+        )}
+
+        {confirmSurrender && (
+          <div className="modal-backdrop" onClick={() => setConfirmSurrender(false)}>
+            <div className="modal" onClick={e => e.stopPropagation()}>
+              <h2>Покинуть партию?</h2>
+              <p className="muted">При выходе текущая партия будет засчитана как поражение{state.bet ? `, ставка ${fmt(state.bet)} фишек не вернётся` : ''}.</p>
+              <div className="btn-row">
+                <button className="btn btn-ghost" disabled={busy} onClick={() => setConfirmSurrender(false)}>Продолжить игру</button>
+                <button className="btn btn-red" disabled={busy}
+                  onClick={() => { setConfirmSurrender(false); act('surrender'); }}>Покинуть</button>
+              </div>
             </div>
           </div>
         )}
 
         {/* Hand fan */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 800, color: '#e8f5ec' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+          <div style={{ fontSize: 12, fontWeight: 800, color: '#e8f5ec' }}>
             Ваши карты · {hand.length}{iAmDefender ? ' · защищайтесь' : iAmAttacker ? ' · ваш ход' : ''}
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
@@ -448,7 +496,7 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
             <button style={{ ...segBtn(hints), flex: 'none', padding: '5px 10px', fontSize: 12 }} onClick={() => setHints(!hints)}>Подсказки</button>
           </div>
         </div>
-        <div style={{ overflowX: 'auto', padding: '16px 4px 6px', WebkitOverflowScrolling: 'touch' }}>
+        <div style={{ overflowX: 'auto', padding: '18px 4px 4px', WebkitOverflowScrolling: 'touch' }}>
           <div style={{ display: 'flex', justifyContent: hand.length <= 7 ? 'center' : 'flex-start', minWidth: 'min-content', margin: '0 auto' }}>
             {hand.map((card, i) => {
               const playable = !hints || legalKeys.size === 0 || legalKeys.has(card.key);
@@ -479,15 +527,15 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
                   }}
                   onPointerCancel={() => { dragRef.current = null; setDrag(null); }}
                 >
-                  <PlayingCard rank={card.rank} suit={card.suit} width={62} highlighted={isSel || (hints && legalKeys.has(card.key))} />
+                  <PlayingCard rank={card.rank} suit={card.suit} width={68} highlighted={isSel || (hints && legalKeys.has(card.key))} />
                 </div>
               );
             })}
             {hand.length === 0 && <div style={{ color: '#cfe8d8', fontWeight: 700, padding: 18 }}>Карт на руке нет</div>}
           </div>
         </div>
-        <div style={{ textAlign: 'center', fontSize: 12, color: 'rgba(232,245,236,.7)' }}>
-          Тап — выбрать, второй тап или свайп вверх — сыграть
+        <div style={{ textAlign: 'center', fontSize: 11, color: 'rgba(232,245,236,.65)' }}>
+          Тап — выбрать · второй тап / свайп вверх — сыграть
         </div>
       </div>
       <button className="btn btn-ghost" style={{ width: '100%', marginTop: 12 }} onClick={() => setShowRules(!showRules)}>Правила игры</button>

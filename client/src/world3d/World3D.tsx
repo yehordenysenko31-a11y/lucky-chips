@@ -1,21 +1,75 @@
-// 10.3 3D World Prototype — entrance, hall, poker room (Three.js, ortho iso).
+// 10.6 — full 3D casino complex (Three.js). One world: 10 rooms, 14 games,
+// iso + third-person cameras, modular characters, minimap, night city outside.
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { MAT, std, marbleTex, carpetTex, woodTex, signTex, screenTex } from './materials';
-import { mesh, column, sofa, armchair, sideTable, plant, painting, signPanel, sconce, ropeBarrier, receptionDesk, fountain, chandelier, pokerChair, pokerTable, pendantLamp, person, animatePerson } from './models';
+import { MAT, std, marbleTex, carpetTex, woodTex, screenTex } from './materials';
+import {
+  mesh, column, sofa, armchair, sideTable, plant, painting, signPanel, sconce,
+  ropeBarrier, receptionDesk, fountain, chandelier, pokerChair, pokerTable, pendantLamp,
+} from './models';
+import {
+  rouletteTable, blackjackTable, diceTable, hiloStand, durakTable, slotMachine,
+  billiardTable, fortuneWheel, barCounter, boutiqueRack, mannequin, mirrorStand,
+  shelfUnit, cityBackdrop, nameSprite,
+} from './models2';
+import { buildCharacter, animateCharacter } from './character3d';
+import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
+import { getGraphicsSettings } from '../Settings';
 
-interface Props { ctx: any; onExit: () => void; onOpenGame: (id: string) => void; me: any }
+export { WORLD3D_OBJECTS, ROOMS };
+export type { WorldObject };
+
+export interface World3DProps {
+  ctx?: any; me: any; onExit: () => void; onOpenGame: (id: string) => void;
+  onOpenMenu?: (section: string) => void; onOpenShop?: () => void;
+  players?: { id: any; nickname: string; x: number; z: number; appearance?: any; equipped?: any }[];
+  items?: any[];
+  // 10.6 integration: App drives quick-access teleport/route and presence.
+  onApi?: (api: any) => void;
+  onPosition?: (x: number, z: number, roomId: string, moving: boolean) => void;
+}
 type Box = { minX: number; maxX: number; minZ: number; maxZ: number };
-const box = (cx: number, cz: number, w: number, d: number): Box => ({ minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
+const box = (cx: number, cz: number, w: number, d: number): Box =>
+  ({ minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
 
-export default function World3D({ onExit, onOpenGame, me }: Props) {
+const NPCS: { name: string; x: number; z: number; ry: number; app: any }[] = [
+  { name: 'Охранник · BOT', x: -3, z: 29.5, ry: Math.PI, app: { gender: 'm', skin: 5, hairStyle: 0, beard: 2, body: 6, muscle: 3 } },
+  { name: 'Охранник · BOT', x: 3, z: 29.5, ry: Math.PI, app: { gender: 'm', skin: 7, hairStyle: 0, body: 6, muscle: 3 } },
+  { name: 'София · администратор', x: -6.5, z: 20.2, ry: 0, app: { gender: 'f', skin: 2, hairStyle: 20, hairColor: '#4a2a16', makeup: 2 } },
+  { name: 'Виктор Морелли', x: 4.5, z: 13, ry: -2.2, app: { gender: 'm', skin: 3, hairStyle: 1, hairColor: '#8a8a8a', beard: 2, body: 5 } },
+  { name: 'Крупье рулетки', x: -29, z: 15.4, ry: Math.PI, app: { gender: 'm', skin: 4, hairStyle: 2, beard: 1 } },
+  { name: 'Крупье блэкджека', x: -29, z: 4.9, ry: 0, app: { gender: 'f', skin: 2, hairStyle: 18, makeup: 2 } },
+  { name: 'Крупье покера', x: -6, z: -5.3, ry: 0, app: { gender: 'm', skin: 5, hairStyle: 1, beard: 2 } },
+  { name: 'Организатор турниров', x: 0, z: -1.2, ry: Math.PI, app: { gender: 'm', skin: 3, hairStyle: 3, body: 5 } },
+  { name: 'Марко · карточный клуб', x: -24, z: -6.8, ry: .6, app: { gender: 'm', skin: 4, hairStyle: 4, beard: 3 } },
+  { name: 'Техник автоматов', x: 24, z: 10, ry: 1.2, app: { gender: 'f', skin: 6, hairStyle: 22, hairColor: '#7c3aed' } },
+  { name: 'Судья бильярда', x: 24, z: -6.8, ry: Math.PI, app: { gender: 'm', skin: 2, hairStyle: 0, beard: 2, body: 4 } },
+  { name: 'Изабелла · VIP', x: 12, z: -19, ry: 2.6, app: { gender: 'f', skin: 1, hairStyle: 14, hairColor: '#17120e', makeup: 3, bust: 2 } },
+  { name: 'Продавец бутика', x: -24, z: 28.4, ry: Math.PI, app: { gender: 'f', skin: 3, hairStyle: 19, makeup: 2 } },
+  { name: 'Бармен Леон', x: 24, z: 31.2, ry: Math.PI, app: { gender: 'm', skin: 4, hairStyle: 5, beard: 2, muscle: 2 } },
+  { name: 'Гостья', x: -8, z: 8, ry: 1, app: { gender: 'f', skin: 2, hairStyle: 15, hairColor: '#b85c2a', makeup: 1 } },
+  { name: 'Гость', x: 8, z: 14.5, ry: -1, app: { gender: 'm', skin: 6, hairStyle: 2, body: 5 } },
+];
+
+export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, players, items, onApi, onPosition }: World3DProps) {
   const mountRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<HTMLCanvasElement>(null);
   const [room, setRoom] = useState('Главный вход');
   const [fps, setFps] = useState(0);
-  const [nearTable, setNearTable] = useState<number | null>(null);
-  const [quality, setQuality] = useState<'low' | 'med' | 'high'>('med');
-  const [zoomPct, setZoomPct] = useState(100);
+  const [near, setNear] = useState<WorldObject | null>(null);
+  const qualityFromSettings = (): 'low' | 'med' | 'high' => {
+    const r = getGraphicsSettings().resolvedPreset;
+    return r === 'low' ? 'low' : r === 'medium' ? 'med' : 'high';
+  };
+  const [quality, setQuality] = useState<'low' | 'med' | 'high'>(qualityFromSettings);
+  const [camMode, setCamMode] = useState<'iso' | 'third'>(
+    () => (localStorage.getItem('lc-3d-camera') as any) || 'iso');
+  const [mapOpen, setMapOpen] = useState(true);
+  const [mapRotate, setMapRotate] = useState(false);
   const apiRef = useRef<any>(null);
+  const playersRef = useRef(players); playersRef.current = players;
+  const onPositionRef = useRef(onPosition); onPositionRef.current = onPosition;
+  const onApiRef = useRef(onApi); onApiRef.current = onApi;
 
   useEffect(() => {
     const mount = mountRef.current!;
@@ -29,21 +83,23 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
     renderer.domElement.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block';
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0a0d18');
-    scene.fog = new THREE.Fog('#0a0d18', 55, 110);
-    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 160);
+    scene.background = new THREE.Color('#070b18');
+    scene.fog = new THREE.Fog('#070b18', 90, 210);
+    const isoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 260);
+    const perspCam = new THREE.PerspectiveCamera(58, 1, .1, 320);
+    let mode: 'iso' | 'third' = (localStorage.getItem('lc-3d-camera') as any) || 'iso';
 
-    // ---------- lights ----------
-    scene.add(new THREE.HemisphereLight('#ffe8c4', '#1a1426', .75));
-    scene.add(new THREE.AmbientLight('#604a7a', .35));
-    const sun = new THREE.DirectionalLight('#ffe2b0', 1.5);
-    sun.position.set(14, 26, 10); sun.castShadow = true;
+    scene.add(new THREE.HemisphereLight('#ffe8c4', '#141126', .8));
+    scene.add(new THREE.AmbientLight('#5a4a7a', .32));
+    const sun = new THREE.DirectionalLight('#ffe2b0', 1.45);
+    sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -30; sun.shadow.camera.right = 30;
-    sun.shadow.camera.top = 34; sun.shadow.camera.bottom = -34;
-    sun.shadow.camera.far = 80; sun.shadow.bias = -0.0004; sun.shadow.radius = 4;
+    Object.assign(sun.shadow.camera, { left: -34, right: 34, top: 34, bottom: -34, far: 110 });
+    sun.shadow.bias = -0.0004; sun.shadow.radius = 4;
     scene.add(sun); scene.add(sun.target);
-    const point = (x: number, y: number, z: number, color: string, i: number, d = 15) => {
+    let lightCount = 0;
+    const point = (x: number, y: number, z: number, color: string, i: number, d = 17) => {
+      if (lightCount >= 14) return null; lightCount++;
       const p = new THREE.PointLight(color, i, d, 1.6); p.position.set(x, y, z); scene.add(p); return p;
     };
 
@@ -52,222 +108,362 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
     const add = (o: THREE.Object3D, x = 0, z = 0, ry = 0, collide?: [number, number]) => {
       o.position.x += x; o.position.z += z; if (ry) o.rotation.y = ry;
       scene.add(o);
-      if (collide) colliders.push(box(x, z, collide[0], collide[1]));
+      if (collide) {
+        const swap = Math.abs(Math.sin(ry)) > .7;
+        colliders.push(box(x, z, swap ? collide[1] : collide[0], swap ? collide[0] : collide[1]));
+      }
       return o;
     };
 
-    // ---------- floors ----------
-    const floor = (w: number, d: number, x: number, z: number, tex: THREE.Texture, rough = .3) => {
-      tex.repeat.set(w / 4, d / 4);
-      const m = mesh(new THREE.PlaneGeometry(w, d), std('#ffffff', rough, .04, { map: tex }), x, 0, z, false);
-      m.rotation.x = -Math.PI / 2; m.receiveShadow = true; scene.add(m); return m;
-    };
-    floor(18, 14, 0, 17, marbleTex('#ddd6c4', '#8a7a55', 11), .16);            // entrance light marble
-    floor(22, 18, 0, 1, marbleTex('#33363f', '#c9a44a', 23), .2);              // hall dark marble gold veins
-    floor(22, 18, 0, -17, woodTex('#3d2412', '#241305'), .42);                 // poker parquet
-    // red carpet entrance -> hall
-    const carpet = mesh(new THREE.PlaneGeometry(3.4, 15), std('#ffffff', .95, 0, { map: carpetTex() }), 0, .012, 16.5, false);
-    carpet.rotation.x = -Math.PI / 2; carpet.receiveShadow = true; scene.add(carpet);
-    const carpet2 = mesh(new THREE.CircleGeometry(4.6, 44), std('#ffffff', .95, 0, { map: carpetTex('#173d2a', '#c9a44a') }), 0, .012, 1, false);
-    carpet2.rotation.x = -Math.PI / 2; carpet2.receiveShadow = true; scene.add(carpet2);
+    // ---------- city + foundation (no black void) ----------
+    scene.add(cityBackdrop());
+    const found = mesh(new THREE.BoxGeometry(76, 1.1, 68), std('#23202c', .85), 0, -.56, 0, false);
+    found.receiveShadow = true; scene.add(found);
+    const plaza = mesh(new THREE.BoxGeometry(30, .12, 14), std('#2c2c34', .7), 0, -.02, 40, false);
+    plaza.receiveShadow = true; scene.add(plaza);
 
-    // ---------- walls ----------
-    const wallMatBase = std('#2b2438', .82);
-    const panelMat = std('#3a2f4a', .78);
-    function wall(cx: number, cz: number, len: number, ry: number, nx: number, nz: number, h = 4.4) {
-      const mat = wallMatBase.clone(); mat.transparent = true;
+    // ---------- floors per room ----------
+    const floorTex = (kind: string) => kind === 'light' ? marbleTex('#ddd6c4', '#8a7a55', 11)
+      : kind === 'dark' ? marbleTex('#33363f', '#c9a44a', 23)
+      : kind === 'black' ? marbleTex('#17171c', '#c9a44a', 41)
+      : kind === 'carpet' ? carpetTex('#173d2a', '#c9a44a')
+      : woodTex('#3d2412', '#241305');
+    for (const r of ROOMS) {
+      const w = r.x2 - r.x1, d = r.z2 - r.z1, tex = floorTex(r.floor);
+      tex.repeat.set(w / 4, d / 4);
+      const f = mesh(new THREE.PlaneGeometry(w, d), std('#ffffff', r.floor === 'carpet' ? .95 : .28, .04, { map: tex }),
+        (r.x1 + r.x2) / 2, 0, (r.z1 + r.z2) / 2, false);
+      f.rotation.x = -Math.PI / 2; f.receiveShadow = true; scene.add(f);
+    }
+    const carpet = mesh(new THREE.PlaneGeometry(3.6, 30), std('#ffffff', .95, 0, { map: carpetTex() }), 0, .012, 17, false);
+    carpet.rotation.x = -Math.PI / 2; carpet.receiveShadow = true; scene.add(carpet);
+
+    // ---------- walls with door openings ----------
+    const H = 4.6;
+    function wall(cx: number, cz: number, len: number, ry: number, nx: number, nz: number, mat0?: THREE.Material) {
+      const mat = (mat0 ?? std('#2b2438', .82)).clone() as THREE.MeshStandardMaterial;
+      mat.transparent = true;
       const g = new THREE.Group();
-      const w = mesh(new THREE.BoxGeometry(len, h, .34), mat, 0, h / 2, 0);
-      g.add(w);
-      const cornice = mesh(new THREE.BoxGeometry(len, .18, .46), MAT.gold(), 0, h - .12, 0, false);
-      cornice.material = (cornice.material as THREE.MeshStandardMaterial).clone();
-      (cornice.material as THREE.MeshStandardMaterial).transparent = true;
-      g.add(cornice);
-      const skirt = mesh(new THREE.BoxGeometry(len, .3, .42), std('#171221', .7), 0, .15, 0, false);
-      g.add(skirt);
-      // decorative panels
-      const n = Math.max(1, Math.floor(len / 2.6));
+      g.add(mesh(new THREE.BoxGeometry(len, H, .36), mat, 0, H / 2, 0));
+      const corniceMat = MAT.gold(); corniceMat.transparent = true;
+      g.add(mesh(new THREE.BoxGeometry(len, .18, .48), corniceMat, 0, H - .12, 0, false));
+      const baseMat = std('#171221', .7); baseMat.transparent = true;
+      g.add(mesh(new THREE.BoxGeometry(len, .3, .44), baseMat, 0, .15, 0, false));
+      const panelMat = std('#3a2f4a', .78); panelMat.transparent = true;
+      const brassMat = MAT.brass(); brassMat.transparent = true;
+      const n = Math.max(1, Math.floor(len / 3));
       for (let i = 0; i < n; i++) {
         const px = -len / 2 + (i + .5) * len / n;
-        const p = mesh(new THREE.BoxGeometry(len / n - .5, 2.5, .05), panelMat, px, 1.95, .19, false);
-        g.add(p);
-        const trim = mesh(new THREE.BoxGeometry(len / n - .38, 2.62, .03), MAT.brass(), px, 1.95, .175, false);
-        g.add(trim);
+        g.add(mesh(new THREE.BoxGeometry(len / n - .6, 2.6, .05), panelMat, px, 2, .2, false));
+        g.add(mesh(new THREE.BoxGeometry(len / n - .48, 2.72, .03), brassMat, px, 2, .185, false));
       }
+      for (const m of [corniceMat, baseMat, panelMat, brassMat])
+        fadeWalls.push({ mat: m, cx, cz, nx, nz });
       g.position.set(cx, 0, cz); g.rotation.y = ry; scene.add(g);
       const horiz = Math.abs(Math.sin(ry)) < .5;
-      colliders.push(box(cx, cz, horiz ? len : .5, horiz ? .5 : len));
+      colliders.push(box(cx, cz, horiz ? len : .55, horiz ? .55 : len));
       fadeWalls.push({ mat, cx, cz, nx, nz });
       return g;
     }
-    // outer walls (entrance z 10..24 x -9..9; hall/poker x -11..11)
-    wall(0, 24.2, 18.6, 0, 0, 1);                       // south entrance (glass doors below overlay)
-    wall(-9.2, 17, 14.6, Math.PI / 2, -1, 0); wall(9.2, 17, 14.6, Math.PI / 2, 1, 0);
-    wall(-11.2, -8, 36.6, Math.PI / 2, -1, 0); wall(11.2, -8, 36.6, Math.PI / 2, 1, 0);
-    wall(0, -26.2, 22.6, 0, 0, -1);
-    // entrance<->hall divider z=10 with 4.4 opening; side wings x 9..11
-    wall(-6.6, 10, 8.8, 0, 0, 1); wall(6.6, 10, 8.8, 0, 0, 1);
-    wall(-10.1, 10, 2.4, Math.PI / 2, -1, 0); wall(10.1, 10, 2.4, Math.PI / 2, 1, 0);
-    // hall<->poker divider z=-8 opening 4.4
-    wall(-6.6, -8, 8.8, 0, 0, 1); wall(6.6, -8, 8.8, 0, 0, 1);
-    // door frames at openings
-    for (const dz of [10, -8]) {
-      for (const s of [-1, 1]) add(column(4.4, .3), s * 2.45, dz, 0, [.75, .75]);
-      const lintel = mesh(new THREE.BoxGeometry(5.6, .5, .5), MAT.gold(), 0, 4.15, dz);
-      scene.add(lintel);
+    // divider with openings at given centers (along axis), opening width 5
+    function dividerH(z: number, x1: number, x2: number, openings: number[]) {
+      const cuts = [...openings].sort((a, b) => a - b);
+      let cur = x1;
+      for (const o of cuts) {
+        const end = o - 2.5;
+        if (end > cur + .4) wall((cur + end) / 2, z, end - cur, 0, 0, 1);
+        for (const s of [-1, 1]) add(column(H, .3), o + s * 2.7, z, 0, [.75, .75]);
+        const lintel = mesh(new THREE.BoxGeometry(6.2, .55, .55), MAT.gold(), o, H - .35, z);
+        scene.add(lintel);
+        cur = o + 2.5;
+      }
+      if (x2 > cur + .4) wall((cur + x2) / 2, z, x2 - cur, 0, 0, 1);
+    }
+    function dividerV(x: number, z1: number, z2: number, openings: number[]) {
+      const cuts = [...openings].sort((a, b) => a - b);
+      let cur = z1;
+      for (const o of cuts) {
+        const end = o - 2.5;
+        if (end > cur + .4) wall(x, (cur + end) / 2, end - cur, Math.PI / 2, 1, 0);
+        for (const s of [-1, 1]) add(column(H, .3), x, o + s * 2.7, 0, [.75, .75]);
+        const lintel = mesh(new THREE.BoxGeometry(.55, .55, 6.2), MAT.gold(), x, H - .35, o);
+        scene.add(lintel);
+        cur = o + 2.5;
+      }
+      if (z2 > cur + .4) wall(x, (cur + z2) / 2, z2 - cur, Math.PI / 2, 1, 0);
+    }
+    // outer walls (exterior facade color outside via second shell)
+    wall(0, 32.2, 72.8, 0, 0, 1); wall(0, -32.2, 72.8, 0, 0, -1);
+    wall(-36.2, 0, 64.8, Math.PI / 2, -1, 0); wall(36.2, 0, 64.8, Math.PI / 2, 1, 0);
+    // facade: stone shell + lit windows + roof rim (visible from outside/above)
+    const facade = new THREE.Group();
+    // 10.6 fix: facade shells + windows fade on the camera side and the roof
+    // is an open rim frame — a solid slab hid the whole interior from iso cam.
+    for (const [x, z, w, d, nx, nz] of [[0, 32.75, 73.6, .5, 0, 1], [0, -32.75, 73.6, .5, 0, -1],
+      [-36.75, 0, .5, 65.6, -1, 0], [36.75, 0, .5, 65.6, 1, 0]] as const) {
+      const stone = std('#3a3448', .8); stone.transparent = true;
+      facade.add(mesh(new THREE.BoxGeometry(w, H + 1.6, d), stone, x, (H + 1.6) / 2 - .4, z, false));
+      fadeWalls.push({ mat: stone, cx: x, cz: z, nx, nz });
+      const rimMat = std('#241f30', .7); rimMat.transparent = true;
+      facade.add(mesh(new THREE.BoxGeometry(w === .5 ? 1.1 : w + .8, .5, d === .5 ? 1.1 : d + .8),
+        rimMat, x, H + 1.35, z, false));
+      fadeWalls.push({ mat: rimMat, cx: x, cz: z, nx, nz });
+    }
+    const winMat = std('#ffd9a0', .4, 0, { emissive: '#ffb85c', emissiveIntensity: 1.5 });
+    winMat.transparent = true;
+    fadeWalls.push({ mat: winMat, cx: 0, cz: 33, nx: 0, nz: 1 });
+    const winGeo = new THREE.PlaneGeometry(1.5, 2.2);
+    const wins = new THREE.InstancedMesh(winGeo, winMat, 96);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1);
+    let wi = 0;
+    for (let i = 0; i < 24 && wi < 96; i++) {
+      const x = -34.5 + i * 3;
+      for (const [z, ry] of [[33.02, 0], [-33.02, Math.PI]] as const) {
+        e.set(0, ry, 0); q.setFromEuler(e);
+        m4.compose(new THREE.Vector3(x, 2.6, z), q, one); wins.setMatrixAt(wi++, m4);
+      }
+    }
+    for (let i = 0; i < 21 && wi < 96; i++) {
+      const z = -30 + i * 3;
+      for (const [x, ry] of [[-37.02, -Math.PI / 2], [37.02, Math.PI / 2]] as const) {
+        e.set(0, ry, 0); q.setFromEuler(e);
+        m4.compose(new THREE.Vector3(x, 2.6, z), q, one); wins.setMatrixAt(wi++, m4);
+      }
+    }
+    wins.count = wi; facade.add(wins);
+    scene.add(facade);
+    // internal dividers
+    dividerH(18, -36, 36, [-24, 0, 24]);
+    dividerH(2, -36, 36, [-24, 0, 24]);
+    dividerH(-14, -36, 36, [-24, 0, 24]);
+    dividerV(-12, -14, 32, [25, 10, -6]);
+    dividerV(12, -14, 32, [25, 10, -6]);
+    dividerV(-12, -32, -14, []); dividerV(12, -32, -14, []); // VIP subdivisions closed decor walls (openings via -14 row)
+
+    // ---------- interactable objects ----------
+    const modelFor = (o: WorldObject): THREE.Group => {
+      switch (o.model) {
+        case 'roulette': return rouletteTable();
+        case 'blackjack': return blackjackTable();
+        case 'dice': return diceTable();
+        case 'hilo': return hiloStand();
+        case 'durak': return durakTable();
+        case 'billiard': return billiardTable();
+        case 'wheel': return fortuneWheel();
+        case 'poker': return pokerTable(parseInt(o.id.replace(/\D/g, '')) || 1);
+        case 'desk': return receptionDesk(3.8);
+        case 'bar': return barCounter();
+        default: return slotMachine(o.model.replace('slot:', '') as any);
+      }
+    };
+    const highlights = new Map<string, THREE.Mesh>();
+    for (const o of WORLD3D_OBJECTS) {
+      add(modelFor(o), o.x, o.z, o.ry, o.collide);
+      const ring = mesh(new THREE.RingGeometry(1.15, 1.32, 40),
+        new THREE.MeshBasicMaterial({ color: '#ffd76a', transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }),
+        o.x, .03, o.z, false);
+      ring.rotation.x = -Math.PI / 2; scene.add(ring);
+      highlights.set(o.id, ring);
+      const label = nameSprite(o.name);
+      label.position.set(o.x, 3.1, o.z); label.scale.set(3.4, .85, 1);
+      scene.add(label);
+      // chairs around tables
+      if (['poker', 'durak', 'blackjack', 'roulette', 'billiard'].includes(o.model)) {
+        const n = o.model === 'poker' ? 6 : o.model === 'durak' ? 4 : 0;
+        for (let c = 0; c < n; c++) {
+          const a = c / n * Math.PI * 2 + .26;
+          const rx = o.model === 'poker' ? 2.1 : 1.65, rz = o.model === 'poker' ? 1.5 : 1.65;
+          const cx = o.x + Math.cos(a) * rx, cz = o.z + Math.sin(a) * rz;
+          add(pokerChair(), cx, cz, Math.atan2(o.x - cx, o.z - cz), [.6, .6]);
+        }
+        const lamp = add(pendantLamp(), o.x, o.z); lamp.position.y = 3.15;
+      }
     }
 
-    // ---------- ENTRANCE ----------
-    // glass doors on south wall
-    for (let i = -1; i <= 1; i++) {
+    // ---------- room dressing ----------
+    const sign = (text: string, sub: string, x: number, z: number, ry = 0, w = 6) => {
+      const s = add(signPanel(text, sub, w, 1.25), x, z, ry); s.position.y = 3.6; return s;
+    };
+    const lounge = (x: number, z: number, ry: number, color = '#5e1a24') => {
+      add(sofa(color, 2.7), x, z, ry, [2.8, 1.1]);
+      add(sideTable(), x + Math.sin(ry) * 1.3, z + Math.cos(ry) * 1.3, 0, [.7, .7]);
+    };
+    // entrance
+    for (let i = -2; i <= 2; i++) {
       const dg = new THREE.Group();
-      dg.add(mesh(new THREE.BoxGeometry(2.5, 3.5, .08), MAT.glass(), 0, 1.75, 0, false));
-      dg.add(mesh(new THREE.BoxGeometry(2.62, .14, .14), MAT.gold(), 0, 3.55, 0, false));
-      dg.add(mesh(new THREE.BoxGeometry(2.62, .14, .14), MAT.gold(), 0, .07, 0, false));
-      for (const s of [-1, 1]) dg.add(mesh(new THREE.BoxGeometry(.12, 3.6, .14), MAT.gold(), s * 1.28, 1.8, 0, false));
-      dg.add(mesh(new THREE.CylinderGeometry(.03, .03, .8, 10), MAT.gold(), i === 0 ? .18 : 0, 1.35, -.12, false));
-      dg.position.set(i * 2.85, 0, 23.95); scene.add(dg);
+      dg.add(mesh(new THREE.BoxGeometry(2.6, 3.6, .08), MAT.glass(), 0, 1.8, 0, false));
+      dg.add(mesh(new THREE.BoxGeometry(2.72, .14, .14), MAT.gold(), 0, 3.65, 0, false));
+      for (const s of [-1, 1]) dg.add(mesh(new THREE.BoxGeometry(.12, 3.7, .14), MAT.gold(), s * 1.32, 1.85, 0, false));
+      dg.position.set(i * 2.95, 0, 31.95); scene.add(dg);
     }
-    const logo = add(signPanel('LUCKY CHIPS', 'GRAND CASINO', 6.4, 1.5), 0, 23.8, Math.PI); logo.position.y = 3.55;
+    sign('LUCKY CHIPS', 'GRAND CASINO', 0, 31.8, Math.PI, 8);
     for (const s of [-1, 1]) {
-      add(column(4.4, .38), s * 5.6, 20.5, 0, [.95, .95]);
-      add(column(4.4, .38), s * 5.6, 13.5, 0, [.95, .95]);
-      add(ropeBarrier(3.2), s * 3.1, 19, Math.PI / 2, [.5, 3.3]);
-      add(ropeBarrier(3.2), s * 3.1, 15.2, Math.PI / 2, [.5, 3.3]);
-      add(plant(1.15), s * 7.6, 22.6, 0, [.8, .8]);
-      add(plant(1), s * 7.6, 11.6, 0, [.8, .8]);
-      const sc = add(sconce(), s * 8.95, 17, s > 0 ? -Math.PI / 2 : Math.PI / 2); sc.position.y = 2.7;
-      const pt = add(painting(s > 0 ? 5 : 9, s > 0 ? '#5e1a24' : '#173d5c'), s * 8.95, 20.8, s > 0 ? -Math.PI / 2 : Math.PI / 2);
-      pt.position.y = 2.35;
+      add(column(H, .4), s * 6.5, 27, 0, [1, 1]); add(column(H, .4), s * 6.5, 21.5, 0, [1, 1]);
+      add(ropeBarrier(3.4), s * 3.2, 26.5, Math.PI / 2, [.5, 3.5]);
+      add(ropeBarrier(3.4), s * 3.2, 22.8, Math.PI / 2, [.5, 3.5]);
+      add(plant(1.2), s * 10.4, 30.4, 0, [.85, .85]); add(plant(1.05), s * 10.4, 19.6, 0, [.85, .85]);
+      lounge(s * 8.6, 24.5, s > 0 ? -Math.PI / 2 : Math.PI / 2);
     }
-    add(receptionDesk(3.8), -5.4, 12.6, 0, [4.1, 1.2]);
-    add(sofa('#5e1a24', 2.6), 5.9, 12.8, Math.PI, [2.7, 1.1]);
-    add(sideTable(), 4.2, 12.8, 0, [.7, .7]);
-    add(armchair('#173d2a'), 7.3, 15.4, -Math.PI / 2.4, [1.1, 1.1]);
-    point(0, 3.8, 19, '#ffd9a0', 55, 17); point(-5.4, 3, 13.5, '#ffe8c4', 26, 11);
-
-    // ---------- HALL ----------
-    const fount = add(fountain(), 0, 1, 0, [5.3, 5.3]);
-    point(0, 1.4, 1, '#5db8ff', 30, 11);
-    const chand = add(chandelier(1.5), 0, 1); chand.position.y = 4.9;
-    point(0, 4.4, 1, '#ffd9a0', 60, 19);
+    add(receptionDesk(4.2), -6.5, 19.6, 0, [4.5, 1.2]);
+    point(0, 4, 26, '#ffd9a0', 60, 20);
+    // hall
+    const fount = add(fountain(), 0, 10, 0, [5.4, 5.4]);
+    const chand = add(chandelier(1.6), 0, 10); chand.position.y = 5.1;
+    point(0, 4.5, 10, '#ffd9a0', 65, 21); point(0, 1.4, 10, '#5db8ff', 30, 12);
+    sign('GRAND CASINO', 'центральный холл', 0, 17.7, Math.PI, 6.4);
     for (const s of [-1, 1]) {
-      add(column(4.4, .4), s * 8.2, 6.5, 0, [1, 1]);
-      add(column(4.4, .4), s * 8.2, -4.5, 0, [1, 1]);
-      add(sofa(s > 0 ? '#173d2a' : '#5e1a24', 2.8), s * 7.6, 2.6, s > 0 ? -Math.PI / 2 : Math.PI / 2, [1.2, 3]);
-      add(sideTable(), s * 7.6, .2, 0, [.7, .7]);
-      add(plant(1.25), s * 9.6, 8.4, 0, [.85, .85]);
-      add(plant(1.1), s * 9.6, -6.4, 0, [.85, .85]);
-      const sc = add(sconce(), s * 10.95, 1, s > 0 ? -Math.PI / 2 : Math.PI / 2); sc.position.y = 2.8;
-      const pt = add(painting(s > 0 ? 13 : 17, s > 0 ? '#173d2a' : '#4a2a5e', 1.8, 2.3), s * 10.95, 5.2, s > 0 ? -Math.PI / 2 : Math.PI / 2);
+      add(column(H, .42), s * 9.5, 15.5, 0, [1, 1]); add(column(H, .42), s * 9.5, 4.5, 0, [1, 1]);
+      lounge(s * 9.8, 10, s > 0 ? -Math.PI / 2 : Math.PI / 2, '#173d2a');
+      add(plant(1.25), s * 10.6, 16.6, 0, [.85, .85]);
+      const pt = add(painting(s > 0 ? 13 : 17, s > 0 ? '#173d2a' : '#4a2a5e', 1.8, 2.3), s * 11.8, 10, s > 0 ? -Math.PI / 2 : Math.PI / 2);
       pt.position.y = 2.4;
     }
-    add(signPanel('GRAND CASINO', 'центральный холл', 5.2, 1.25), 0, 9.75).position.y = 3.5;
-    // info screen + trophy stand
     const info = new THREE.Group();
-    info.add(mesh(new THREE.BoxGeometry(2.2, 1.35, .09), MAT.darkMetal(), 0, 1.9, 0));
-    const iscr = mesh(new THREE.PlaneGeometry(2.05, 1.2),
-      new THREE.MeshStandardMaterial({ map: screenTex('ТУРНИРЫ', ['Покер · 20:00', 'Дурак · 21:00', 'Бильярд · 22:00']), emissive: '#ffffff', emissiveMap: screenTex('ТУРНИРЫ', ['Покер · 20:00', 'Дурак · 21:00', 'Бильярд · 22:00']), emissiveIntensity: .75 }), 0, 1.9, .055, false);
-    info.add(iscr);
-    info.add(mesh(new THREE.CylinderGeometry(.05, .07, 1.25, 12), MAT.brass(), 0, .62, 0));
-    add(info, -6.8, 8.6, .5, [.8, .8]);
-
-    // ---------- POKER ROOM ----------
-    const tablePos: { x: number; z: number; num: number }[] = [];
-    const feltColors = ['#14532d', '#5e1220', '#14532d', '#1e3a5f'];
-    [[-5.6, -13.5], [5.6, -13.5], [-5.6, -21.5], [5.6, -21.5]].forEach(([x, z], i) => {
-      add(pokerTable(i + 1, feltColors[i]), x, z, 0, [3.5, 2.3]);
-      tablePos.push({ x, z, num: i + 1 });
-      for (let c = 0; c < 6; c++) {
-        const a = c / 6 * Math.PI * 2 + .26;
-        const cx = x + Math.cos(a) * 2.05, cz = z + Math.sin(a) * 1.42;
-        add(pokerChair(i % 2 ? '#173d2a' : '#4a1420'), cx, cz, Math.atan2(x - cx, z - cz), [.62, .62]);
+    info.add(mesh(new THREE.BoxGeometry(2.4, 1.5, .09), MAT.darkMetal(), 0, 2, 0));
+    const iscr = mesh(new THREE.PlaneGeometry(2.25, 1.35),
+      new THREE.MeshStandardMaterial({ emissive: '#ffffff', emissiveIntensity: .8, emissiveMap: screenTex('ТУРНИРЫ', ['Покер · 20:00', 'Дурак · 21:00', 'Бильярд · 22:00']) }), 0, 2, .06, false);
+    info.add(iscr); info.add(mesh(new THREE.CylinderGeometry(.05, .07, 1.3, 12), MAT.brass(), 0, .65, 0));
+    add(info, -5.5, 16.8, .4, [.8, .8]);
+    // main hall
+    sign('ИГРОВОЙ ЗАЛ', 'рулетка · блэкджек · кости', -24, 17.7, Math.PI, 7);
+    point(-24, 4, 10, '#ffd9a0', 55, 20);
+    lounge(-24, 3.6, 0, '#173d2a');
+    for (const s of [-1, 1]) add(plant(1.1), -24 + s * 10.6, 16.6, 0, [.85, .85]);
+    // slots
+    sign('ЗАЛ АВТОМАТОВ', 'Gold Seven · Плинко · Кено', 24, 17.7, Math.PI, 7);
+    point(24, 4, 10, '#c9a0ff', 50, 20);
+    lounge(16, 10, Math.PI / 2, '#2a1a4a'); lounge(24, 10.5, 0, '#2a1a4a');
+    // poker
+    sign('ПОКЕРНЫЙ КЛУБ', 'Texas Hold’em', 0, 1.7, Math.PI, 6.4);
+    point(0, 4, -6, '#ffd9a0', 55, 20);
+    add(receptionDesk(3.4), 0, -.9, Math.PI, [3.7, 1.2]);
+    // card
+    sign('КАРТОЧНЫЙ КЛУБ', 'Дурак', -24, 1.7, Math.PI, 6.4);
+    point(-24, 4, -6, '#ffe8c4', 50, 20);
+    lounge(-33.5, -10.5, Math.PI / 2); lounge(-14.5, -10.5, -Math.PI / 2);
+    // billiard
+    sign('БИЛЬЯРДНАЯ', '8 Ball · 9 Ball', 24, 1.7, Math.PI, 6.4);
+    point(24, 4, -6, '#cfe8d8', 50, 20);
+    for (const x of [15, 20, 28, 33]) { // cue racks
+      const rack = new THREE.Group();
+      rack.add(mesh(new THREE.BoxGeometry(1.4, 2.2, .18), std('#3a2110', .5), 0, 1.1, 0));
+      for (let i = 0; i < 5; i++) {
+        const cue = mesh(new THREE.CylinderGeometry(.018, .03, 1.45, 8), std('#c9a06a', .5), -.5 + i * .25, 1.05, .16, false);
+        cue.rotation.x = .12; rack.add(cue);
       }
-      const lamp = add(pendantLamp(), x, z); lamp.position.y = 3.1;
-      if (i < 2) point(x, 2.7, z, '#ffdf9e', 34, 10);
+      add(rack, x, -13.7, 0, [1.5, .5]);
+    }
+    lounge(24, -1.8, Math.PI, '#173d2a');
+    // VIP
+    sign('BLACK ROOM', 'VIP · только для своих', 0, -31.8, 0, 8);
+    point(0, 4, -23, '#e8c766', 55, 22); point(-24, 4, -23, '#b98aff', 40, 18); point(24, 4, -23, '#b98aff', 40, 18);
+    for (const x of [-30, -18, -6, 6, 18, 30]) add(column(H, .42), x, -17.5, 0, [1, 1]);
+    lounge(-24, -29.5, 0, '#1b1b20'); lounge(0, -29.5, 0, '#1b1b20'); lounge(24, -29.5, 0, '#1b1b20');
+    for (const x of [-24, 0, 24]) { // panoramic windows on north wall
+      const win = mesh(new THREE.PlaneGeometry(9, 3.2), MAT.glass(), x, 2.4, -31.95, false);
+      scene.add(win);
+      const frame = mesh(new THREE.BoxGeometry(9.2, .14, .1), MAT.gold(), x, 4.05, -31.9, false); scene.add(frame);
+    }
+    // boutique
+    sign('БУТИК', 'одежда и аксессуары', -24, 31.8, Math.PI, 6);
+    point(-24, 4, 25, '#ffe8f0', 50, 20);
+    add(boutiqueRack(), -32.5, 25, Math.PI / 2, [1, 5]);
+    add(boutiqueRack(), -15.5, 25, -Math.PI / 2, [1, 5]);
+    add(shelfUnit(), -30, 31.2, Math.PI, [4, .8]);
+    add(shelfUnit(), -18, 31.2, Math.PI, [4, .8]);
+    const manCols = ['#6d1220', '#232a3d', '#c9a44a', '#173d5c', '#e8e2d4', '#3d0a4a'];
+    manCols.forEach((c, i) => {
+      const x = -31 + i * 2.8;
+      add(mannequin(c, i % 2 === 0), x, 20.3, 0, [.7, .7]);
     });
-    point(0, 3.6, -17.5, '#ffd9a0', 42, 17);
-    add(receptionDesk(3.2), 0, -10.6, Math.PI, [3.5, 1.2]);
-    add(signPanel('ПОКЕРНЫЙ КЛУБ', 'Texas Hold’em', 5.4, 1.25), 0, -25.85).position.y = 3.45;
-    for (const s of [-1, 1]) {
-      add(column(4.4, .38), s * 9.4, -17.5, 0, [.95, .95]);
-      add(sofa('#2a2438', 2.6), s * 9.2, -11.5, s > 0 ? -Math.PI / 2 : Math.PI / 2, [1.2, 2.8]);
-      add(plant(1.1), s * 9.8, -24.6, 0, [.85, .85]);
-      const pt = add(painting(s > 0 ? 21 : 27, '#3d2a10'), s * 10.95, -20, s > 0 ? -Math.PI / 2 : Math.PI / 2);
-      pt.position.y = 2.35;
+    add(mirrorStand(), -14.2, 30.5, -.6, [.9, .5]);
+    add(mirrorStand(), -33.8, 30.5, .6, [.9, .5]);
+    // bar
+    sign('БАР', 'лаунж-зона', 24, 31.8, Math.PI, 5);
+    point(24, 3.6, 27, '#ffb85c', 50, 20);
+    lounge(16.5, 22.5, Math.PI / 2, '#3d2412'); lounge(31.5, 22.5, -Math.PI / 2, '#3d2412');
+    lounge(24, 20.5, Math.PI, '#3d2412');
+    for (const s of [-1, 1]) add(plant(1.15), 24 + s * 10.6, 19.6, 0, [.85, .85]);
+    // sconces on dividers (instanced feel via clones, no extra lights)
+    for (const z of [18, 2, -14]) for (const x of [-30, -6, 6, 30]) {
+      const sc = add(sconce(), x, z - .25, Math.PI); sc.position.y = 2.9;
     }
 
     // ---------- people ----------
     const user = me?.user ?? me ?? {};
     const appearance = user.appearance ?? {};
-    const SKINS = ['#f2c9a4', '#e8b48c', '#d9a37e', '#c68642', '#8d5524', '#5c3a21'];
-    const playerOpts = {
-      skin: typeof appearance.skin === 'number' ? SKINS[Math.min(5, appearance.skin)] : '#d9a37e',
-      hair: typeof appearance.hairColor === 'string' ? appearance.hairColor : '#2e2018',
-      female: appearance.gender === 'f', dress: appearance.gender === 'f',
-      hairStyle: (appearance.gender === 'f' ? 'long' : 'short') as any,
-      outfit: appearance.gender === 'f' ? '#6d1220' : '#232a3d',
-    };
-    const player = person(playerOpts);
-    player.position.set(0, 0, 21.5); player.rotation.y = Math.PI; // face into casino (-z is forward? model faces +z)
+    const equipped = me?.equipped ?? user.equipped ?? {};
+    const player = buildCharacter(appearance, equipped, items ?? me?.items ?? []);
     scene.add(player);
-    const npcs: { g: THREE.Group; phase: number; baseY: number }[] = [];
-    const npc = (o: any, x: number, z: number, ry: number) => {
-      const p = person(o); p.position.set(x, 0, z); p.rotation.y = ry; scene.add(p);
-      colliders.push(box(x, z, .55, .55)); npcs.push({ g: p, phase: Math.random() * 6, baseY: 0 });
-      return p;
+    const playerLabel = nameSprite(user.nickname ?? 'Вы');
+    playerLabel.scale.set(2.6, .65, 1); scene.add(playerLabel);
+    const npcs: { g: THREE.Group; phase: number }[] = [];
+    for (const n of NPCS) {
+      const p = buildCharacter(n.app, {}, []);
+      p.position.set(n.x, 0, n.z); p.rotation.y = n.ry; scene.add(p);
+      colliders.push(box(n.x, n.z, .55, .55));
+      const lb = nameSprite(n.name); lb.position.set(n.x, 2.25, n.z); lb.scale.set(2.8, .7, 1); scene.add(lb);
+      npcs.push({ g: p, phase: Math.random() * 6 });
+    }
+    const remote = new Map<any, { g: THREE.Group; label: THREE.Sprite; tx: number; tz: number }>();
+    const syncRemote = () => {
+      const list = playersRef.current ?? [];
+      const seen = new Set<any>();
+      for (const rp of list) {
+        seen.add(rp.id);
+        let r = remote.get(rp.id);
+        if (!r) {
+          const g = buildCharacter(rp.appearance ?? {}, rp.equipped ?? {}, items ?? []);
+          scene.add(g);
+          const label = nameSprite(rp.nickname); label.scale.set(2.6, .65, 1); scene.add(label);
+          r = { g, label, tx: rp.x, tz: rp.z }; remote.set(rp.id, r);
+          g.position.set(rp.x, 0, rp.z);
+        }
+        r.tx = rp.x; r.tz = rp.z;
+      }
+      for (const [id, r] of remote) if (!seen.has(id)) {
+        scene.remove(r.g); scene.remove(r.label); remote.delete(id);
+      }
     };
-    npc({ outfit: '#1c2430', hairStyle: 'cap', badge: true, skin: '#c68642' }, -2.2, 22.6, Math.PI);       // guard
-    npc({ outfit: '#1c2430', hairStyle: 'cap', badge: true, skin: '#8d5524', beard: true }, 2.2, 22.6, Math.PI);
-    npc({ female: true, dress: true, outfit: '#173d5c', hair: '#4a2a16', hairStyle: 'bun', skin: '#f2c9a4' }, -5.4, 11.7, 0); // administrator behind desk
-    npc({ female: true, dress: true, outfit: '#6d1220', hair: '#17120e', hairStyle: 'long', skin: '#e8b48c' }, 3.4, 5.8, -2.4); // guest dress
-    npc({ outfit: '#3d2a4a', tie: '#c9a44a', hair: '#5a4632', skin: '#f2c9a4' }, -3.8, -2.6, 1.2);      // suit guest
-    npc({ outfit: '#e8e2d4', apron: true, hairStyle: 'bun', female: true, hair: '#7a4a22', skin: '#d9a37e' }, 6.4, -5.6, -1); // waitress-ish
-    npc({ outfit: '#171221', tie: '#b91c1c', beard: true, hair: '#241a12', skin: '#c68642' }, -5.6, -15.6, 0); // dealer table1
-    npc({ outfit: '#171221', tie: '#b91c1c', female: true, hairStyle: 'bun', hair: '#3a2415', skin: '#f2c9a4' }, 5.6, -15.6, 0);
-    npc({ outfit: '#2e4a3a', hair: '#8a8a8a', skin: '#e8b48c' }, 0, -11.8, 0);                            // tournament host
-    npc({ outfit: '#5c4a2a', hair: '#17120e', skin: '#8d5524' }, -7.8, -19.5, 1.8);                       // casual visitor
 
     // ---------- state / controls ----------
-    const pos = new THREE.Vector3(0, 0, 21.5);
-    let yaw = Math.PI / 4, pitch = .92, viewH = 19; // ortho frustum height
-    const DEFAULT = { yaw: Math.PI / 4, pitch: .92, viewH: 19 };
+    const saved = (() => { try { return JSON.parse(localStorage.getItem('lc-3d-pos') ?? 'null'); } catch { return null; } })();
+    const pos = new THREE.Vector3(saved?.x ?? 0, 0, saved?.z ?? 28.5);
+    let yaw = Math.PI / 4, pitch = .92, viewH = 21, thirdDist = 7.5, heading = Math.PI;
     const keys = new Set<string>();
-    let target: THREE.Vector3 | null = null;
     let path: THREE.Vector3[] = [];
-    let phase = 0, moving = false;
-    const joy = { x: 0, y: 0, active: false };
+    let phase = 0, moving = false, running = false;
+    const joy = { x: 0, y: 0, active: false, run: false };
+    let nearObj: WorldObject | null = null;
 
     const collide = (p: THREE.Vector3) => {
       const r = .34;
-      for (const b of colliders) {
+      if (p.x < -35.4 || p.x > 35.4 || p.z < -31.4 || p.z > 31.4) return true;
+      for (const b of colliders)
         if (p.x > b.minX - r && p.x < b.maxX + r && p.z > b.minZ - r && p.z < b.maxZ + r) return true;
-      }
-      return p.x < -10.7 || p.x > 10.7 || p.z < -25.7 || p.z > 23.7;
+      return false;
     };
+    if (collide(pos)) pos.set(0, 0, 28.5);
     const moveStep = (dx: number, dz: number) => {
-      const nx = pos.clone(); nx.x += dx;
-      if (!collide(nx)) pos.x = nx.x;
-      const nz = pos.clone(); nz.z += dz;
-      if (!collide(nz)) pos.z = nz.z;
+      const nx = pos.clone(); nx.x += dx; if (!collide(nx)) pos.x = nx.x;
+      const nz = pos.clone(); nz.z += dz; if (!collide(nz)) pos.z = nz.z;
     };
-    // A* on 0.5 grid
     const findPath = (goal: THREE.Vector3): THREE.Vector3[] => {
-      const step = .5, minX = -11, minZ = -26, W = 45, H = 101;
+      const step = .6, minX = -36, minZ = -32, W = 121, Hh = 108;
       const idx = (x: number, z: number) => z * W + x;
       const cell = (v: THREE.Vector3) => [Math.round((v.x - minX) / step), Math.round((v.z - minZ) / step)];
       const [sx, sz] = cell(pos); let [gx, gz] = cell(goal);
-      const blocked = (x: number, z: number) => x < 0 || z < 0 || x >= W || z >= H ||
+      const blocked = (x: number, z: number) => x < 0 || z < 0 || x >= W || z >= Hh ||
         collide(new THREE.Vector3(minX + x * step, 0, minZ + z * step));
-      if (blocked(gx, gz)) { // nearest free
-        outer: for (let r = 1; r < 8; r++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++)
+      if (blocked(gx, gz)) {
+        outer: for (let r = 1; r < 10; r++) for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++)
           if (!blocked(gx + dx, gz + dz)) { gx += dx; gz += dz; break outer; }
       }
       const open = new Map<number, number>(), came = new Map<number, number>(), gs = new Map<number, number>();
       const start = idx(sx, sz); gs.set(start, 0); open.set(start, 0);
       const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
       let found = -1, guard = 0;
-      while (open.size && guard++ < 9000) {
+      while (open.size && guard++ < 26000) {
         let cur = -1, best = 1e9;
         for (const [k, v] of open) if (v < best) { best = v; cur = k; }
         open.delete(cur);
@@ -286,34 +482,56 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
       }
       if (found < 0) return [];
       const cells: THREE.Vector3[] = []; let cur = found;
-      while (cur !== start) { cells.push(new THREE.Vector3(minX + (cur % W) * step, 0, minZ + Math.floor(cur / W) * step)); cur = came.get(cur)!; }
+      while (cur !== start) {
+        cells.push(new THREE.Vector3(minX + (cur % W) * step, 0, minZ + Math.floor(cur / W) * step));
+        cur = came.get(cur)!;
+      }
       cells.reverse();
-      // smooth: skip points with clear line
       const clear = (a: THREE.Vector3, b: THREE.Vector3) => {
-        const n = Math.ceil(a.distanceTo(b) / .22);
+        const n = Math.ceil(a.distanceTo(b) / .25);
         for (let i = 1; i < n; i++) if (collide(a.clone().lerp(b, i / n))) return false;
         return true;
       };
       const out: THREE.Vector3[] = []; let from = pos.clone();
-      for (let i = 0; i < cells.length; i++) {
+      for (let i = 0; i < cells.length; i++)
         if (i === cells.length - 1 || !clear(from, cells[i + 1])) { out.push(cells[i]); from = cells[i]; }
-      }
       return out;
+    };
+    // route line
+    const routeGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+    const routeLine = new THREE.Line(routeGeo,
+      new THREE.LineBasicMaterial({ color: '#ffd76a', transparent: true, opacity: .85 }));
+    routeLine.position.y = .06; scene.add(routeLine);
+
+    const interact = () => {
+      if (!nearObj) return;
+      localStorage.setItem('lc-3d-pos', JSON.stringify({ x: pos.x, z: pos.z }));
+      if (nearObj.kind === 'game' && nearObj.gameId) onOpenGame(nearObj.gameId);
+      else if (nearObj.kind === 'shop') (onOpenShop ?? (() => onOpenMenu?.('inventory')))();
+      else if (nearObj.kind === 'rewards') onOpenMenu?.('rewards');
+      else if (nearObj.kind === 'bar') onOpenMenu?.('menu');
+    };
+    const teleportTo = (o: WorldObject) => {
+      const spots = [[0, 3.4], [0, -3.4], [3.4, 0], [-3.4, 0], [2.6, 2.6], [-2.6, 2.6]];
+      for (const [dx, dz] of spots) {
+        const p = new THREE.Vector3(o.x + dx, 0, o.z + dz);
+        if (!collide(p)) { pos.copy(p); path = []; heading = Math.atan2(o.x - p.x, o.z - p.z); return; }
+      }
     };
 
     const el = renderer.domElement;
     const pointers = new Map<number, { x: number; y: number; btn: number }>();
     let downAt = 0, downPos = { x: 0, y: 0 }, pinchD = 0, pinchA = 0;
-    const onKey = (down: boolean) => (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      if (down) keys.add(k); else keys.delete(k);
-      if (down && (k === 'e' || k === 'у')) {
-        const t = tablePos.find(t => Math.hypot(pos.x - t.x, pos.z - t.z) < 3.1);
-        if (t) onOpenGame('poker');
-      }
+    const kd = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const k = e.key.toLowerCase(); keys.add(k);
+      if (k === 'e' || k === 'у') interact();
+      if (k === 'v' || k === 'м') apiRef.current?.toggleCamera();
+      if (k === 'm' || k === 'ь') apiRef.current?.toggleMap();
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
     };
-    const kd = onKey(true), ku = onKey(false);
+    const ku = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
     window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
     el.addEventListener('contextmenu', e => e.preventDefault());
     el.addEventListener('pointerdown', e => {
@@ -332,45 +550,52 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
         p.x = e.clientX; p.y = e.clientY;
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
-        if (pinchD) viewH = THREE.MathUtils.clamp(viewH * pinchD / d, 7, 30);
-        yaw -= (ang - pinchA) * 1.4;
-        pinchD = d; pinchA = ang;
-        return;
+        if (pinchD) {
+          viewH = THREE.MathUtils.clamp(viewH * pinchD / d, 7, 34);
+          thirdDist = THREE.MathUtils.clamp(thirdDist * pinchD / d, 3.5, 14);
+        }
+        yaw -= (ang - pinchA) * 1.4; pinchD = d; pinchA = ang; return;
       }
-      if (p.btn === 2) { yaw -= dx * .008; pitch = THREE.MathUtils.clamp(pitch + dy * .005, .42, 1.25); }
+      if (p.btn === 2 || (mode === 'third' && p.btn === 0 && performance.now() - downAt > 220)) {
+        yaw -= dx * .008;
+        pitch = THREE.MathUtils.clamp(pitch + dy * .005, mode === 'third' ? .08 : .42, 1.25);
+      }
       p.x = e.clientX; p.y = e.clientY;
     });
     el.addEventListener('pointerup', e => {
       const p = pointers.get(e.pointerId); pointers.delete(e.pointerId);
       if (!p || p.btn !== 0) return;
       if (performance.now() - downAt > 260 || Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 7) return;
-      // click to floor
       const rect = el.getBoundingClientRect();
-      const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-      const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, camera);
+      const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, mode === 'iso' ? isoCam : perspCam);
       const hit = new THREE.Vector3();
       if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit)) {
-        hit.x = THREE.MathUtils.clamp(hit.x, -10.5, 10.5);
-        hit.z = THREE.MathUtils.clamp(hit.z, -25.5, 23.5);
-        target = hit; path = findPath(hit);
+        hit.x = THREE.MathUtils.clamp(hit.x, -35, 35);
+        hit.z = THREE.MathUtils.clamp(hit.z, -31, 31);
+        path = findPath(hit);
       }
     });
     el.addEventListener('wheel', e => {
       e.preventDefault();
-      viewH = THREE.MathUtils.clamp(viewH * (e.deltaY > 0 ? 1.1 : .91), 7, 30);
+      const f = e.deltaY > 0 ? 1.1 : .91;
+      viewH = THREE.MathUtils.clamp(viewH * f, 7, 34);
+      thirdDist = THREE.MathUtils.clamp(thirdDist * f, 3.5, 14);
     }, { passive: false });
 
     const resize = () => {
       const w = mount.clientWidth || 1, h = mount.clientHeight || 1;
       renderer.setSize(w, h);
       const aspect = w / h;
-      camera.left = -viewH * aspect / 2; camera.right = viewH * aspect / 2;
-      camera.top = viewH / 2; camera.bottom = -viewH / 2;
-      camera.updateProjectionMatrix();
+      isoCam.left = -viewH * aspect / 2; isoCam.right = viewH * aspect / 2;
+      isoCam.top = viewH / 2; isoCam.bottom = -viewH / 2;
+      isoCam.updateProjectionMatrix();
+      perspCam.aspect = aspect; perspCam.updateProjectionMatrix();
     };
     resize();
     const ro = new ResizeObserver(resize); ro.observe(mount);
-
     const applyQuality = (q: 'low' | 'med' | 'high') => {
       renderer.setPixelRatio(q === 'low' ? 1 : q === 'med' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2));
       const shadows = q !== 'low';
@@ -382,27 +607,73 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
       resize();
     };
-    applyQuality('med');
+    applyQuality(quality);
     apiRef.current = {
-      setQuality: applyQuality,
-      zoom: (f: number) => { viewH = THREE.MathUtils.clamp(viewH * f, 7, 30); },
+      setQuality: applyQuality, joy, interact, teleportTo,
+      objects: WORLD3D_OBJECTS,
+      zoom: (f: number) => {
+        viewH = THREE.MathUtils.clamp(viewH * f, 7, 34);
+        thirdDist = THREE.MathUtils.clamp(thirdDist * f, 3.5, 14);
+      },
       rotate: (d: number) => { yaw += d; },
-      reset: () => { yaw = DEFAULT.yaw; pitch = DEFAULT.pitch; viewH = DEFAULT.viewH; },
-      joy,
-      interact: () => { const t = tablePos.find(t => Math.hypot(pos.x - t.x, pos.z - t.z) < 3.1); if (t) onOpenGame('poker'); },
+      center: () => { yaw = heading + Math.PI; pitch = mode === 'third' ? .32 : .92; },
+      toggleCamera: () => {
+        mode = mode === 'iso' ? 'third' : 'iso';
+        if (mode === 'third') { yaw = heading + Math.PI; pitch = .32; }
+        localStorage.setItem('lc-3d-camera', mode);
+        setCamMode(mode);
+      },
+      toggleMap: () => setMapOpen(v => !v),
+      routeTo: (o: WorldObject) => { path = findPath(new THREE.Vector3(o.x, 0, o.z)); },
     };
 
-    let raf = 0, last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0, roomName = '', nearNum: number | null = null, zoomShown = 0;
-    const clockT = { t: 0 };
+    // ---------- minimap ----------
+    const drawMap = () => {
+      const cv = mapRef.current; if (!cv) return;
+      const g = cv.getContext('2d'); if (!g) return;
+      const W = cv.width, Hh = cv.height;
+      g.clearRect(0, 0, W, Hh);
+      g.fillStyle = 'rgba(10,10,20,.88)'; g.fillRect(0, 0, W, Hh);
+      const sx = W / 76, sz = Hh / 68;
+      const px = (x: number) => (x + 38) * sx, pz = (z: number) => (z + 34) * sz;
+      g.save();
+      if (mapRotateRef.current) {
+        g.translate(px(pos.x), pz(pos.z)); g.rotate(-(heading + Math.PI)); g.translate(-px(pos.x), -pz(pos.z));
+      }
+      for (const r of ROOMS) {
+        g.fillStyle = r.id === 'vip' ? 'rgba(90,60,140,.5)' : r.id === 'hall' ? 'rgba(201,164,74,.35)' : 'rgba(70,80,110,.45)';
+        g.fillRect(px(r.x1), pz(r.z1), (r.x2 - r.x1) * sx, (r.z2 - r.z1) * sz);
+        g.strokeStyle = 'rgba(212,175,55,.5)'; g.lineWidth = 1;
+        g.strokeRect(px(r.x1), pz(r.z1), (r.x2 - r.x1) * sx, (r.z2 - r.z1) * sz);
+      }
+      g.fillStyle = '#ffd76a';
+      for (const o of WORLD3D_OBJECTS) { g.beginPath(); g.arc(px(o.x), pz(o.z), 2.4, 0, 7); g.fill(); }
+      g.fillStyle = '#9fb4d8';
+      for (const n of NPCS) { g.beginPath(); g.arc(px(n.x), pz(n.z), 1.8, 0, 7); g.fill(); }
+      if (path.length) {
+        g.strokeStyle = '#ffd76a'; g.lineWidth = 1.6; g.beginPath();
+        g.moveTo(px(pos.x), pz(pos.z));
+        for (const p of path) g.lineTo(px(p.x), pz(p.z));
+        g.stroke();
+      }
+      // player arrow
+      g.save(); g.translate(px(pos.x), pz(pos.z)); g.rotate(Math.atan2(Math.sin(heading), -Math.cos(heading)) + Math.PI);
+      g.fillStyle = '#4ade80'; g.beginPath();
+      g.moveTo(0, -6); g.lineTo(4, 5); g.lineTo(-4, 5); g.closePath(); g.fill(); g.restore();
+      g.restore();
+    };
+    const mapRotateRef = { current: false };
+    (apiRef.current as any).setMapRotate = (v: boolean) => { mapRotateRef.current = v; };
+    (apiRef.current as any).getPos = () => ({ x: pos.x, z: pos.z, room: roomAt(pos.x, pos.z).id });
+    onApiRef.current?.(apiRef.current);
+
+    let raf = 0, last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0;
+    let roomName = '', nearId: string | null = null, t = 0, saveT = 0, remoteT = 0, posT = 0, lastSent = { x: 1e9, z: 1e9 };
     const loop = (now: number) => {
-      camera.position.set(pos.x + Math.sin(yaw) * Math.cos(pitch) * 42, Math.sin(pitch) * 42, pos.z + Math.cos(yaw) * Math.cos(pitch) * 42);
-    camera.lookAt(pos.x, .8, pos.z);
-    raf = requestAnimationFrame(loop);
+      raf = requestAnimationFrame(loop);
       const rawDt = (now - last) / 1000; const dt = Math.min(.05, rawDt); last = now;
       if (document.hidden) return;
-      clockT.t += dt; const t = clockT.t;
-      // movement input (camera-relative)
-      let mx = 0, mz = 0;
+      t += dt;
       const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
       const iv = new THREE.Vector3();
@@ -410,78 +681,125 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
       if (keys.has('s') || keys.has('ы') || keys.has('arrowdown')) iv.sub(fwd);
       if (keys.has('d') || keys.has('в') || keys.has('arrowright')) iv.add(right);
       if (keys.has('a') || keys.has('ф') || keys.has('arrowleft')) iv.sub(right);
-      if (joy.active && (Math.abs(joy.x) > .12 || Math.abs(joy.y) > .12)) {
+      if (joy.active && (Math.abs(joy.x) > .12 || Math.abs(joy.y) > .12))
         iv.add(right.clone().multiplyScalar(joy.x)).add(fwd.clone().multiplyScalar(-joy.y));
-      }
-      const speed = 3.4;
+      running = keys.has('shift') || joy.run;
+      const speed = running ? 6.2 : 3.6;
+      let mx = 0, mz = 0;
       if (iv.lengthSq() > 0) {
-        iv.normalize(); path = []; target = null;
+        iv.normalize(); path = [];
         mx = iv.x * speed * dt; mz = iv.z * speed * dt;
-        player.rotation.y = Math.atan2(iv.x, iv.z);
-        moving = true;
+        heading = Math.atan2(iv.x, iv.z); moving = true;
       } else if (path.length) {
-        const goal = path[0];
-        const d = goal.clone().sub(pos); d.y = 0;
-        if (d.length() < .14) path.shift();
+        const goal = path[0], d = goal.clone().sub(pos); d.y = 0;
+        if (d.length() < .16) path.shift();
         else {
           d.normalize(); mx = d.x * speed * dt; mz = d.z * speed * dt;
-          const want = Math.atan2(d.x, d.z);
-          let diff = want - player.rotation.y;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          player.rotation.y += diff * Math.min(1, dt * 10);
-          moving = true;
+          heading = Math.atan2(d.x, d.z); moving = true;
         }
       } else moving = false;
-      if (moving) { moveStep(mx, mz); phase += dt * 9.5; }
+      if (moving) { moveStep(mx, mz); phase += dt * (running ? 13 : 9.5); }
+      let diff = heading - player.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      player.rotation.y += diff * Math.min(1, dt * 12);
       player.position.set(pos.x, 0, pos.z);
-      animatePerson(player, phase, moving, t);
-      player.position.y += 0; // animatePerson sets bob on group y (already at pos)
-      for (const n of npcs) animatePerson(n.g, n.phase, false, t);
-      // fountain water shimmer + jets pulse
+      animateCharacter(player, phase, moving, t, running);
+      playerLabel.position.set(pos.x, 2.3, pos.z);
+      for (const n of npcs) animateCharacter(n.g, n.phase, false, t, false);
+      remoteT += dt;
+      if (remoteT > .8) { remoteT = 0; syncRemote(); }
+      for (const r of remote.values()) {
+        const d = new THREE.Vector3(r.tx - r.g.position.x, 0, r.tz - r.g.position.z);
+        const dist = d.length();
+        if (dist > .05) {
+          d.normalize();
+          r.g.position.add(d.multiplyScalar(Math.min(dist, dt * 3.6)));
+          r.g.rotation.y = Math.atan2(d.x, d.z);
+          animateCharacter(r.g, t * 9, true, t, false);
+        } else animateCharacter(r.g, 0, false, t, false);
+        r.label.position.set(r.g.position.x, 2.3, r.g.position.z);
+      }
       fount.traverse(o => {
         if (o.name === 'water') (o as THREE.Mesh).position.y += Math.sin(t * 2.4 + o.id) * .00035;
-        if (o.name === 'jet') { const m = (o as THREE.Mesh).material as THREE.MeshPhysicalMaterial; m.opacity = .42 + Math.sin(t * 3.2 + o.id) * .1; }
+        if (o.name === 'jet') ((o as THREE.Mesh).material as THREE.MeshPhysicalMaterial).opacity =
+          .42 + Math.sin(t * 3.2 + o.id) * .1;
       });
       chand.rotation.y = Math.sin(t * .12) * .05;
-      // camera follow
-      const dist = 42;
-      const camPos = new THREE.Vector3(
-        pos.x + Math.sin(yaw) * Math.cos(pitch) * dist,
-        Math.sin(pitch) * dist,
-        pos.z + Math.cos(yaw) * Math.cos(pitch) * dist);
-      camera.position.lerp(camPos, Math.min(1, dt * 7));
-      camera.lookAt(pos.x, .8, pos.z);
-      sun.position.set(pos.x + 14, 26, pos.z + 10);
+      // route line
+      if (path.length) {
+        routeLine.visible = true;
+        routeGeo.setFromPoints([pos.clone(), ...path]);
+      } else routeLine.visible = false;
+      // nearest interactable + highlight pulse
+      let best: WorldObject | null = null, bd = 1e9;
+      for (const o of WORLD3D_OBJECTS) {
+        const d = Math.hypot(pos.x - o.x, pos.z - o.z);
+        if (d < o.radius && d < bd) { bd = d; best = o; }
+      }
+      nearObj = best;
+      for (const [id, ring] of highlights) {
+        const target = best && id === best.id ? .75 + Math.sin(t * 5) * .25 : 0;
+        (ring.material as THREE.MeshBasicMaterial).opacity +=
+          (target - (ring.material as THREE.MeshBasicMaterial).opacity) * Math.min(1, dt * 10);
+        if (best && id === best.id) { const s = 1 + Math.sin(t * 5) * .08; ring.scale.set(s, s, 1); }
+      }
+      // cameras (clamped to building + margin so no void framing)
+      if (mode === 'iso') {
+        const dist = 55;
+        const camPos = new THREE.Vector3(
+          pos.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+          Math.sin(pitch) * dist,
+          pos.z + Math.cos(yaw) * Math.cos(pitch) * dist);
+        isoCam.position.lerp(camPos, Math.min(1, dt * 7));
+        isoCam.lookAt(pos.x, .8, pos.z);
+      } else {
+        const back = new THREE.Vector3(
+          pos.x + Math.sin(yaw) * Math.cos(pitch) * thirdDist,
+          1.7 + Math.sin(pitch) * thirdDist,
+          pos.z + Math.cos(yaw) * Math.cos(pitch) * thirdDist);
+        back.x = THREE.MathUtils.clamp(back.x, -37.5, 37.5);
+        back.z = THREE.MathUtils.clamp(back.z, -33.5, 33.5);
+        back.y = Math.max(1.1, back.y);
+        perspCam.position.lerp(back, Math.min(1, dt * 9));
+        perspCam.lookAt(pos.x, 1.55, pos.z);
+      }
+      sun.position.set(pos.x + 16, 30, pos.z + 12);
       sun.target.position.copy(pos);
-      // fade walls between camera and player
       const toCam = new THREE.Vector2(Math.sin(yaw), Math.cos(yaw));
       for (const w of fadeWalls) {
         const off = new THREE.Vector2(w.cx - pos.x, w.cz - pos.z);
-        const between = off.dot(toCam) > 2.2 && (w.nx * toCam.x + w.nz * toCam.y) > .35;
-        const goal = between ? .13 : 1;
+        const between = off.dot(toCam) > 2.4 && (w.nx * toCam.x + w.nz * toCam.y) > .3;
+        const goal = between ? .1 : 1;
         w.mat.opacity += (goal - w.mat.opacity) * Math.min(1, dt * 8);
         w.mat.depthWrite = w.mat.opacity > .6;
       }
       resize();
-      renderer.render(scene, camera);
-      // HUD state (throttled)
+      renderer.render(scene, mode === 'iso' ? isoCam : perspCam);
+      drawMap();
       fpsAcc += rawDt; fpsN++; fpsT += rawDt;
       if (fpsT > .5) { setFps(Math.round(fpsN / fpsAcc)); fpsAcc = 0; fpsN = 0; fpsT = 0; }
-      const rn = pos.z > 10 ? 'Главный вход' : pos.z > -8 ? 'Центральный холл' : 'Покерный зал';
+      const rn = roomAt(pos.x, pos.z).name;
       if (rn !== roomName) { roomName = rn; setRoom(rn); }
-      const nt = tablePos.find(tt => Math.hypot(pos.x - tt.x, pos.z - tt.z) < 3.1)?.num ?? null;
-      if (nt !== nearNum) { nearNum = nt; setNearTable(nt); }
-      const zp = Math.round(DEFAULT.viewH / viewH * 100);
-      if (Math.abs(zp - zoomShown) > 2) { zoomShown = zp; setZoomPct(zp); }
+      const nid = best?.id ?? null;
+      if (nid !== nearId) { nearId = nid; setNear(best); }
+      saveT += dt;
+      if (saveT > 4) { saveT = 0; localStorage.setItem('lc-3d-pos', JSON.stringify({ x: pos.x, z: pos.z })); }
+      posT += dt;
+      if (posT > .7 && Math.hypot(pos.x - lastSent.x, pos.z - lastSent.z) > .15) {
+        posT = 0; lastSent = { x: pos.x, z: pos.z };
+        onPositionRef.current?.(pos.x, pos.z, roomAt(pos.x, pos.z).id, moving);
+      }
     };
-    camera.position.set(pos.x + Math.sin(yaw) * Math.cos(pitch) * 42, Math.sin(pitch) * 42, pos.z + Math.cos(yaw) * Math.cos(pitch) * 42);
-    camera.lookAt(pos.x, .8, pos.z);
+    isoCam.position.set(pos.x + 30, 45, pos.z + 30);
+    isoCam.lookAt(pos.x, .8, pos.z);
+    perspCam.position.set(pos.x, 4, pos.z + 8);
     raf = requestAnimationFrame(loop);
 
     return () => {
       cancelAnimationFrame(raf); ro.disconnect();
       window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku);
+      localStorage.setItem('lc-3d-pos', JSON.stringify({ x: pos.x, z: pos.z }));
       scene.traverse(o => {
         const m = o as THREE.Mesh;
         if (m.geometry) m.geometry.dispose();
@@ -496,6 +814,13 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
   }, []);
 
   useEffect(() => { apiRef.current?.setQuality(quality); }, [quality]);
+  useEffect(() => {
+    const onSettings = () => setQuality(qualityFromSettings());
+    window.addEventListener('lc-settings-changed', onSettings);
+    return () => window.removeEventListener('lc-settings-changed', onSettings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { apiRef.current?.setMapRotate?.(mapRotate); }, [mapRotate]);
 
   const joyRef = useRef<HTMLDivElement>(null);
   const joyKnob = useRef<HTMLDivElement>(null);
@@ -507,10 +832,11 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
     let dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
     const len = Math.hypot(dx, dy); if (len > 1) { dx /= len; dy /= len; }
     apiRef.current.joy.x = dx; apiRef.current.joy.y = dy; apiRef.current.joy.active = true;
+    apiRef.current.joy.run = len > .92;
     if (joyKnob.current) joyKnob.current.style.transform = `translate(${dx * 34}px,${dy * 34}px)`;
   };
   const joyEnd = () => {
-    if (apiRef.current) { apiRef.current.joy.active = false; apiRef.current.joy.x = 0; apiRef.current.joy.y = 0; }
+    if (apiRef.current) { apiRef.current.joy.active = false; apiRef.current.joy.run = false; }
     if (joyKnob.current) joyKnob.current.style.transform = 'translate(0,0)';
   };
 
@@ -519,32 +845,50 @@ export default function World3D({ onExit, onOpenGame, me }: Props) {
     borderRadius: 12, padding: '8px 12px', fontWeight: 800, fontSize: 14, cursor: 'pointer', backdropFilter: 'blur(6px)',
   };
   return (
-    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: '#0a0d18', fontFamily: 'system-ui, sans-serif' }}>
+    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: '#070b18', fontFamily: 'system-ui, sans-serif' }}>
       <div ref={mountRef} style={{ position: 'absolute', inset: 0 }} />
-      <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 8, alignItems: 'center', pointerEvents: 'none' }}>
-        <div style={{ ...btn, pointerEvents: 'none' }}>🧊 3D Beta · {room}</div>
+      <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 8, pointerEvents: 'none' }}>
+        <div style={{ ...btn, pointerEvents: 'none' }}>🏛 {room}</div>
         <div style={{ ...btn, pointerEvents: 'none', color: '#9fe8b0' }}>{fps} FPS</div>
       </div>
-      <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+      <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: '62vw' }}>
+        <button style={btn} onClick={() => apiRef.current?.toggleCamera()} title="Камера (V)">
+          {camMode === 'iso' ? '🎥 Изометрия' : '🎥 От третьего лица'}
+        </button>
+        <button style={btn} onClick={() => apiRef.current?.center()} title="Центрировать">⌖</button>
         <button style={btn} onClick={() => apiRef.current?.zoom(.82)}>＋</button>
         <button style={btn} onClick={() => apiRef.current?.zoom(1.22)}>－</button>
         <button style={btn} onClick={() => apiRef.current?.rotate(Math.PI / 4)}>⟳</button>
-        <button style={btn} onClick={() => apiRef.current?.reset()}>⌂ {zoomPct}%</button>
-        <select value={quality} onChange={e => setQuality(e.target.value as any)} style={{ ...btn, appearance: 'none' }}>
-          <option value="low">Низкая</option><option value="med">Средняя</option><option value="high">Высокая</option>
-        </select>
-        <button style={{ ...btn, borderColor: 'rgba(255,120,120,.6)' }} onClick={onExit}>✕ Выйти</button>
+        {onOpenMenu && <button style={btn} onClick={() => onOpenMenu('menu')}>☰ Меню</button>}
       </div>
-      <div style={{ position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', ...btn, pointerEvents: 'none', fontSize: 12.5, whiteSpace: 'nowrap' }}>
-        WASD · клик по полу — идти · правая кнопка — вращать камеру · колесо — зум
+      {/* minimap */}
+      <div style={{ position: 'absolute', right: 12, bottom: 56, textAlign: 'right' }}>
+        {mapOpen && (
+          <canvas ref={mapRef} width={190} height={170}
+            style={{ borderRadius: 14, border: '1px solid rgba(212,175,55,.5)', display: 'block' }} />
+        )}
+        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 6 }}>
+          <button style={{ ...btn, padding: '5px 9px', fontSize: 12 }} onClick={() => setMapRotate(v => !v)}>
+            {mapRotate ? '🧭 Вращается' : '🧭 Фикс.'}
+          </button>
+          <button style={{ ...btn, padding: '5px 9px', fontSize: 12 }} onClick={() => setMapOpen(v => !v)}>
+            {mapOpen ? 'Свернуть карту' : '🗺 Карта'}
+          </button>
+        </div>
       </div>
-      {nearTable !== null && (
+      <div style={{
+        position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', ...btn,
+        pointerEvents: 'none', fontSize: 12.5, whiteSpace: 'nowrap', maxWidth: '96vw', overflow: 'hidden', textOverflow: 'ellipsis',
+      }}>
+        WASD · Shift бег · E действие · V камера · M карта · клик — идти · правая кнопка — обзор
+      </div>
+      {near && (
         <button onClick={() => apiRef.current?.interact()} style={{
           position: 'absolute', bottom: 64, left: '50%', transform: 'translateX(-50%)',
           background: 'linear-gradient(180deg,#e8c766,#b98a2e)', color: '#241a05', border: 'none',
           borderRadius: 14, padding: '13px 22px', fontWeight: 900, fontSize: 16, cursor: 'pointer',
-          boxShadow: '0 10px 28px rgba(0,0,0,.55)',
-        }}>E · Сесть за покерный стол №{nearTable}</button>
+          boxShadow: '0 10px 28px rgba(0,0,0,.55)', whiteSpace: 'nowrap',
+        }}>E · {near.name}</button>
       )}
       {isTouch && (
         <div ref={joyRef}

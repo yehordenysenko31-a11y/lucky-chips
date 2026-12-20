@@ -686,18 +686,18 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [history, setHistory] = useState<number[]>([]);
-  const cubeRefs = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
-  const liftRefs = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)];
+  const cubeRefs = [useRef<HTMLDivElement>(null)];
+  const liftRefs = [useRef<HTMLDivElement>(null)];
   const shadowRef = useRef<HTMLDivElement>(null);
-  const anglesRef = useRef<[number, number, number][]>([[0, 0, 0], [0, 0, 0]]);
+  const anglesRef = useRef<[number, number, number][]>([[0, 0, 0]]);
   const rafRef = useRef(0);
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   const value = betType === 'exact' ? exact : betType === 'parity' ? parity : range;
   const mult = betType === 'exact' ? 5.7 : 1.94;
 
-  // Сервер отдаёт одно число 1–6 (правила ставок прежние): оба кубика
-  // одинаковой 3D-модели останавливаются этой гранью вверх.
+  // Сервер отдаёт одно число 1–6 — ставка на результат ОДНОЙ кости,
+  // поэтому визуально тоже одна кость (10.5.1).
   const animateRoll = (roll: number) => new Promise<void>(resolve => {
     const base = DICE_TOP[roll] ?? [0, 0, 0];
     const starts = anglesRef.current;
@@ -707,7 +707,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
       const want = start[i] + dir * turns * 360;
       return b + Math.round((want - b) / 360) * 360;
     }) as [number, number, number]);
-    const drifts = [(Math.random() - 0.5) * 36, (Math.random() - 0.5) * 36];
+    const drifts = [(Math.random() - 0.5) * 36];
     const DUR = 2300;
     const impacts = [0.46, 0.68, 0.84];
     let impactIdx = 0;
@@ -725,7 +725,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
         impactIdx++;
       }
       const p = 1 - Math.pow(1 - t, 2.4);
-      for (let d = 0; d < 2; d++) {
+      for (let d = 0; d < 1; d++) {
         let [ax, ay, az] = starts[d].map((v, i) => v + (targets[d][i] - v) * p);
         if (t > impacts[2]) {
           const q = (t - impacts[2]) / (1 - impacts[2]);
@@ -734,7 +734,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
         }
         const cube = cubeRefs[d].current, lift = liftRefs[d].current;
         if (cube) cube.style.transform = `rotateX(${ax}deg) rotateY(${ay}deg) rotateZ(${az}deg)`;
-        if (lift) lift.style.transform = `translate(${drifts[d] * p}px, ${-h * (d ? 0.92 : 1)}px)`;
+        if (lift) lift.style.transform = `translate(${drifts[d] * p}px, ${-h}px)`;
       }
       if (shadowRef.current) {
         const k = Math.min(1, h / 112);
@@ -744,7 +744,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
       }
       if (t < 1) { rafRef.current = requestAnimationFrame(frame); return; }
       anglesRef.current = targets;
-      for (let d = 0; d < 2; d++) {
+      for (let d = 0; d < 1; d++) {
         const cube = cubeRefs[d].current;
         if (cube) cube.style.transform =
           `rotateX(${targets[d][0]}deg) rotateY(${targets[d][1]}deg) rotateZ(${targets[d][2]}deg)`;
@@ -780,8 +780,8 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
       <div className="card felt mech-dice-stage">
         <div className="mech-dice-scene">
           <div className="mech-dice-cam">
-            {[0, 1].map(d => (
-              <div key={d} className={`mech-dice-lift mech-dice-lift-${d}`} ref={liftRefs[d]}>
+            {[0].map(d => (
+              <div key={d} className="mech-dice-lift" ref={liftRefs[d]} style={{ marginLeft: -55 }}>
                 <div className="mech-die" ref={cubeRefs[d]}>
                   <DiceFace value={1} transform="rotateX(90deg) translateZ(55px)" />
                   <DiceFace value={6} transform="rotateX(-90deg) translateZ(55px)" />
@@ -796,7 +796,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
           <div className="mech-dice-shadow" ref={shadowRef} />
         </div>
         <div className="mech-dice-result" aria-live="polite">
-          {busy ? 'Кубики в воздухе…' : result ? `Выпало число ${result.roll}` : 'Сделайте ставку и бросьте кубики'}
+          {busy ? 'Кость в воздухе…' : result ? `Выпало число ${result.roll}` : 'Сделайте ставку и бросьте кость'}
         </div>
         {history.length > 0 && (
           <div className="mech-history">
@@ -836,7 +836,7 @@ export function Dice3D({ ctx }: { ctx: Ctx }) {
       <Banner data={result} />
       <BetBox bet={bet} setBet={setBet} disabled={busy} />
       <button className="btn btn-gold" disabled={busy} onClick={() => void doRoll()}>
-        {busy ? 'Кубики летят…' : `Бросить кубики · ${fmt(bet)}`}
+        {busy ? 'Кость летит…' : `Бросить кость · ${fmt(bet)}`}
       </button>
     </GameShell>
   );

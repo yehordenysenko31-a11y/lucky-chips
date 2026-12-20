@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, fmt } from '../api';
 import { flagOf } from '../Social';
+import { audio } from '../audio';
 import {
   ROOMS, OBJECTS, NPCS, DRINKS, SPAWN, roomAt, isBlocked,
   type WorldObject, type RoomId,
@@ -201,6 +202,11 @@ const ICONS = {
   pearl: 'M7 4h10l3 5-8 11L4 9l3-5zm-3 5h16M12 20 8.5 9 12 4l3.5 5L12 20',
   pin: 'M12 21s-7-5.5-7-11a7 7 0 0 1 14 0c0 5.5-7 11-7 11zm0-8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   bolt: 'M13 2 4 14h6l-1 8 9-12h-6l1-8z',
+  bell: 'M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9zm-4.5 11a2.7 2.7 0 0 1-5 0',
+  gift: 'M4 11h16v10H4V11zm0 0h16M12 11v10M12 11H7.5a2.5 2.5 0 1 1 2.5-2.5c1.2 0 2 1.2 2 2.5zm0 0h4.5a2.5 2.5 0 1 0-2.5-2.5c-1.2 0-2 1.2-2 2.5z',
+  sound: 'M4 9v6h4l5 4V5L8 9H4zm12.5-.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
+  mute: 'M4 9v6h4l5 4V5L8 9H4zm13 1 5 5m0-5-5 5',
+  expand: 'M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5',
 };
 
 /* ---------- search synonyms (owner dictionary) ---------- */
@@ -244,6 +250,43 @@ const GAME_NAMES: Record<string, string> = {
   poker: 'Покер', slots: 'Gold Seven', plinko: 'Плинко', keno: 'Кено', scratch: 'Скретч',
   billiard: 'Бильярд', wheel: 'Колесо фортуны', mines: 'Мины', coin: 'Орёл и решка',
 };
+/** Unified game registry: one record per game, several categories allowed.
+ *  Map search and quick access both read names/synonyms/categories from here,
+ *  so a game can never appear twice inside one result list. */
+const GAME_CATEGORIES: Record<string, string[]> = {
+  blackjack: ['cards'], poker: ['cards'], durak: ['cards'], hilo: ['cards'],
+  roulette: ['table'], dice: ['table'], billiard: ['table'],
+  slots: ['slots'], plinko: ['slots', 'arcade'], mines: ['slots', 'arcade'],
+  coin: ['arcade'], wheel: ['arcade'],
+  keno: ['lottery'], scratch: ['lottery'],
+};
+const QUICK_FILTERS: [string, string][] = [
+  ['all', 'Все'], ['fav', 'Избранное'], ['recent', 'Недавние'],
+  ['cards', 'Карточные'], ['table', 'Настольные'], ['slots', 'Автоматы'],
+  ['arcade', 'Аркады'], ['lottery', 'Лотереи'],
+];
+/** Relevance score for the shared search: 0 = no match, higher = better.
+ *  Exact synonym > prefix > partial > typo, so games/tables outrank NPCs. */
+function searchScore(query: string, label: string, gameId?: string): number {
+  const q = normQ(query);
+  if (!q) return 1;
+  const words = [normQ(label), ...(gameId ? (GAME_SYNONYMS[gameId] ?? []).map(normQ) : []),
+    ...(gameId && GAME_NAMES[gameId] ? [normQ(GAME_NAMES[gameId])] : []), gameId ?? ''];
+  let best = 0;
+  for (const w of words) {
+    if (!w) continue;
+    if (w === q) best = Math.max(best, 100);
+    else if (w.startsWith(q)) best = Math.max(best, 80);
+    else if (w.includes(q)) best = Math.max(best, 60);
+    else if (q.includes(w) && w.length >= 3) best = Math.max(best, 50);
+    else {
+      const tol = q.length <= 4 ? 1 : 2;
+      if (w.split(/\s+/).some(part => editDist(q, part) <= tol) || editDist(q, w) <= tol)
+        best = Math.max(best, 30);
+    }
+  }
+  return best;
+}
 const GAME_ICONS: Record<string, string> = {
   roulette: '◎', blackjack: '♠', durak: '♥', dice: '⚄', hilo: '↕', poker: '♦',
   slots: '7', plinko: '●', keno: '✦', scratch: '▦', billiard: '⬤', wheel: '☸',
@@ -358,9 +401,25 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
   const selectedRef = useRef<string | null>(null); selectedRef.current = selectedId;
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
-  const [miniCollapsed, setMiniCollapsed] = useState(false);
+  const [quickFilter, setQuickFilter] = useState('all');
+  const [giftsOpen, setGiftsOpen] = useState(false);
+  const [muted, setMuted] = useState(() => !!(audio as any).muted);
+  // minimap: collapsed icon / standard / fullscreen map; persisted,
+  // compact by default on small screens
+  const [miniMode, setMiniModeState] = useState<'collapsed' | 'standard'>(() => {
+    try {
+      const saved = localStorage.getItem('lc-world-minimap');
+      if (saved === 'collapsed' || saved === 'standard') return saved;
+    } catch { /* noop */ }
+    return typeof window !== 'undefined' && window.innerWidth < 640 ? 'collapsed' : 'standard';
+  });
+  const setMiniMode = useCallback((m: 'collapsed' | 'standard') => {
+    setMiniModeState(m);
+    try { localStorage.setItem('lc-world-minimap', m); } catch { /* noop */ }
+  }, []);
   const [notices, setNotices] = useState<{ id: number; text: string }[]>([]);
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 640);
+  const [vw, setVw] = useState(() => typeof window !== 'undefined' ? window.innerWidth : 1200);
   const [favGames, setFavGames] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('lc-world-fav-games') ?? '[]'); } catch { return []; }
   });
@@ -404,7 +463,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
   }, []);
 
   useEffect(() => {
-    const onR = () => setNarrow(window.innerWidth < 640);
+    const onR = () => { setNarrow(window.innerWidth < 640); setVw(window.innerWidth); };
     window.addEventListener('resize', onR);
     return () => window.removeEventListener('resize', onR);
   }, []);
@@ -1267,9 +1326,23 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
       label: `Задание: ${q.name}`, room: 'hall' as RoomId, cat: 'quests', x: 63, y: 44,
     })),
   ];
-  const mapTargets = mapTargetsAll.filter(t =>
-    (mapCat === 'all' || t.cat === mapCat) &&
-    searchMatch(mapQuery, t.label, t.obj?.gameId));
+  const mapQueryTrim = mapQuery.trim();
+  const mapTargets = mapTargetsAll
+    .filter(t => mapCat === 'all' || t.cat === mapCat)
+    .map(t => ({ t, score: searchScore(mapQuery, t.label, t.obj?.gameId ?? t.obj?.action?.target) }))
+    .filter(x => x.score > 0)
+    // games/tables first, then rooms/shops, NPCs and quests below;
+    // empty query: grouped by category and NPCs are not flooded in
+    .filter(x => mapQueryTrim || mapCat !== 'all' || x.t.cat !== 'npc')
+    .sort((a, b) => {
+      const rank = (x: any) => x.t.obj?.action?.type === 'game' ? 0
+        : x.t.cat === 'npc' ? 3 : x.t.cat === 'quests' ? 4 : x.t.cat === 'friends' ? 2 : 1;
+      const catOrder = ['cards', 'table', 'slots', 'fun', 'rooms', 'shops', 'friends', 'quests', 'npc'];
+      return rank(a) - rank(b) || b.score - a.score
+        || catOrder.indexOf(a.t.cat) - catOrder.indexOf(b.t.cat)
+        || String(a.t.label).localeCompare(String(b.t.label), 'ru');
+    })
+    .map(x => x.t);
 
   const friendsList: any[] = Array.isArray(me.friends) ? me.friends : [];
 
@@ -1296,13 +1369,14 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
 
   const navBtn = (icon: string, label: string, onClick: () => void, active = false) => (
     <button key={label} onClick={onClick} aria-label={label} title={label} style={{
-      ...glass, borderRadius: 16, width: 54, padding: '7px 0 5px', cursor: 'pointer',
-      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2,
+      ...glass, borderRadius: 16, flex: '1 1 0', minWidth: 52, maxWidth: 76,
+      minHeight: 52, padding: '7px 2px 5px', cursor: 'pointer',
+      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2,
       color: active ? GOLD : '#e9e4d8',
       borderColor: active ? 'rgba(232,196,106,.55)' : 'rgba(255,255,255,.10)',
     }}>
       <Ico d={icon} />
-      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: .2 }}>{label}</span>
+      <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: .1, whiteSpace: 'nowrap' }}>{label}</span>
     </button>
   );
 
@@ -1352,16 +1426,18 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
     try { localStorage.setItem('lc-world-fav-games', JSON.stringify(next)); } catch { /* noop */ }
     return next;
   });
-  const QUICK_CATS: [string, string, string[]][] = [
-    ['recent', 'Недавние', recentGames],
-    ['fav', 'Избранное', favGames],
-    ['cards', 'Карточные', ['blackjack', 'poker', 'durak', 'hilo']],
-    ['table', 'Настольные', ['roulette', 'dice', 'billiard']],
-    ['slots', 'Автоматы', ['slots', 'plinko', 'mines']],
-    ['arcade', 'Аркадные', ['plinko', 'coin', 'wheel']],
-    ['lottery', 'Лотереи', ['keno', 'scratch']],
-    ['all', 'Все развлечения', Object.keys(GAME_NAMES)],
-  ];
+  // one unique game list; the active filter only narrows it (no duplicates)
+  const quickGames = [...new Set(Object.keys(GAME_NAMES))]
+    .filter(g => quickFilter === 'all' ? true
+      : quickFilter === 'fav' ? favGames.includes(g)
+      : quickFilter === 'recent' ? recentGames.includes(g)
+      : (GAME_CATEGORIES[g] ?? []).includes(quickFilter))
+    .map(g => ({ g, score: searchScore(quickQuery, GAME_NAMES[g], g) }))
+    .filter(x => x.score > 0)
+    .sort((a, b) => quickFilter === 'recent'
+      ? recentGames.indexOf(a.g) - recentGames.indexOf(b.g)
+      : b.score - a.score || GAME_NAMES[a.g].localeCompare(GAME_NAMES[b.g], 'ru'))
+    .map(x => x.g);
 
   return (
     <div ref={wrapRef} style={{
@@ -1371,65 +1447,152 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
       <canvas ref={canvasRef} style={{ display: 'block', cursor: 'pointer' }}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onWheel={onWheel} />
 
-      {/* HUD top-left: player */}
+      {/* ===== unified world HUD =====
+          One flex row: profile | balances | actions. UI clicks never move
+          the character (canvas handlers live on the canvas only) and the
+          row itself is click-through except on its own controls. */}
       <div style={{
-        ...glass, position: 'absolute', top: 10, left: 10, zIndex: 20, borderRadius: 18,
-        padding: '8px 14px 9px 8px', display: 'flex', alignItems: 'center', gap: 10,
-        maxWidth: narrow ? '58vw' : 'min(300px,52vw)',
+        position: 'absolute', top: 'calc(10px + env(safe-area-inset-top, 0px))',
+        left: 10, right: 10, zIndex: 30, pointerEvents: 'none',
+        display: 'flex', alignItems: 'flex-start', gap: 8,
       }}>
-        <canvas ref={avatarRef} width={48} height={48} style={{
-          width: 46, height: 46, borderRadius: '50%', flex: '0 0 auto',
-          border: '2px solid rgba(232,196,106,.65)', background: '#171126',
-        }} />
-        <div style={{ minWidth: 0 }}>
-          <div style={{
-            fontSize: 15, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden',
-            textOverflow: 'ellipsis', lineHeight: 1.15,
+        {/* left: avatar / nickname / level / xp */}
+        <button onClick={() => { savePos(); onOpenMenu ? onOpenMenu('profile') : toast('Профиль'); }}
+          aria-label="Профиль" title="Профиль"
+          style={{
+            ...glass, pointerEvents: 'auto', borderRadius: 18, cursor: 'pointer',
+            padding: narrow ? '6px 10px 7px 6px' : '8px 14px 9px 8px',
+            display: 'flex', alignItems: 'center', gap: 9, textAlign: 'left',
+            maxWidth: vw < 400 ? '29vw' : narrow ? '38vw' : 'min(280px,34vw)', minWidth: 0, flex: '0 1 auto',
           }}>
-            {country ? flagOf(country) + ' ' : ''}{nickname}
-          </div>
-          <div style={{ fontSize: 11.5, color: 'rgba(244,241,232,.72)', whiteSpace: 'nowrap' }}>
-            Ур. {level}{gameId != null ? ` · ID ${gameId}` : ''}
-            {rankLabel ? ` · ${rankLabel}` : ''}
-          </div>
-          <div style={{ height: 5, background: 'rgba(255,255,255,.14)', borderRadius: 3, marginTop: 5, width: 128, maxWidth: '34vw' }}>
-            <div style={{
-              height: '100%', width: xpPct + '%', borderRadius: 3,
-              background: 'linear-gradient(90deg,#b8860b,#ffd76a)',
-            }} />
-          </div>
-        </div>
-      </div>
+          <canvas ref={avatarRef} width={48} height={48} style={{
+            width: narrow ? 38 : 46, height: narrow ? 38 : 46, borderRadius: '50%', flex: '0 0 auto',
+            border: '2px solid rgba(232,196,106,.65)', background: '#171126',
+          }} />
+          <span style={{ minWidth: 0, display: 'block' }}>
+            <span style={{
+              display: 'block', fontSize: narrow ? 13.5 : 15, fontWeight: 800,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.15,
+            }}>
+              {country ? flagOf(country) + ' ' : ''}{nickname}
+            </span>
+            <span style={{ display: 'block', fontSize: 11.5, color: 'rgba(244,241,232,.72)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              Ур. {level}{!narrow && gameId != null ? ` · ID ${gameId}` : ''}
+              {!narrow && rankLabel ? ` · ${rankLabel}` : ''}
+            </span>
+            <span style={{ display: 'block', height: 5, background: 'rgba(255,255,255,.14)', borderRadius: 3, marginTop: 5, width: narrow ? 72 : 128, maxWidth: '26vw' }}>
+              <span style={{
+                display: 'block', height: '100%', width: xpPct + '%', borderRadius: 3,
+                background: 'linear-gradient(90deg,#b8860b,#ffd76a)',
+              }} />
+            </span>
+          </span>
+        </button>
 
-      {/* HUD top-center: balances + location */}
-      <div style={narrow ? {
-        position: 'absolute', top: 82, left: 10, zIndex: 20, textAlign: 'left', pointerEvents: 'none',
-      } : {
-        position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
-        zIndex: 20, textAlign: 'center', pointerEvents: 'none',
-      }}>
-        <div style={{ display: 'flex', gap: 7, justifyContent: 'center' }}>
-          <span style={{ ...chipBtn, cursor: 'default', color: '#ffd76a' }}>
-            <Ico d={ICONS.chip} size={16} />{fmt(chips)}
-          </span>
-          <span style={{ ...chipBtn, cursor: 'default', color: '#a5e3ff' }}>
-            <Ico d={ICONS.pearl} size={16} />{fmt(pearls)}
-          </span>
-        </div>
+        {/* center: chips / pearls (+ room under, wide screens) */}
         <div style={{
-          marginTop: 6, fontSize: 14.5, fontWeight: 800, letterSpacing: .4,
-          color: '#f7efdb', textShadow: '0 2px 10px rgba(0,0,0,.85)',
-          display: 'flex', alignItems: 'center', gap: 5, justifyContent: narrow ? 'flex-start' : 'center',
+          flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column',
+          alignItems: 'center', gap: 5, paddingTop: 2,
         }}>
-          <Ico d={ICONS.pin} size={15} />{roomName}
+          <div style={{ display: 'flex', gap: 6, pointerEvents: 'auto' }}>
+            <span style={{ ...chipBtn, cursor: 'default', color: '#ffd76a', padding: narrow ? '7px 10px' : '7px 13px' }}
+              title="Фишки">
+              <Ico d={ICONS.chip} size={16} />{fmt(chips)}
+            </span>
+            {vw >= 400 && (
+              <span style={{ ...chipBtn, cursor: 'default', color: '#a5e3ff', padding: narrow ? '7px 10px' : '7px 13px' }}
+                title="Жемчужины">
+                <Ico d={ICONS.pearl} size={16} />{fmt(pearls)}
+              </span>
+            )}
+          </div>
+          {!narrow && (
+            <div style={{
+              fontSize: 14.5, fontWeight: 800, letterSpacing: .4, color: '#f7efdb',
+              textShadow: '0 2px 10px rgba(0,0,0,.85)',
+              display: 'flex', alignItems: 'center', gap: 5,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%',
+            }}>
+              <Ico d={ICONS.pin} size={15} />{roomName}
+            </div>
+          )}
+        </div>
+
+        {/* right: notifications / gifts / sound / settings */}
+        <div style={{ display: 'flex', gap: 6, pointerEvents: 'auto', flex: '0 0 auto', position: 'relative' }}>
+          {(() => {
+            const unread = typeof me.notificationsUnread === 'number' ? me.notificationsUnread : 0;
+            const iconBtn = (icon: string, label: string, onClick: () => void, badge = 0, active = false) => (
+              <button key={label} onClick={onClick} aria-label={label} title={label} style={{
+                ...chipBtn, width: vw < 400 ? 40 : 44, height: vw < 400 ? 40 : 44, padding: 0, justifyContent: 'center',
+                borderRadius: 14, position: 'relative',
+                color: active ? GOLD : '#f4f1e8',
+                borderColor: active ? 'rgba(232,196,106,.55)' : undefined,
+              }}>
+                <Ico d={icon} size={20} />
+                {badge > 0 && (
+                  <span style={{
+                    position: 'absolute', top: -5, right: -5, minWidth: 18, height: 18,
+                    padding: '0 5px', borderRadius: 999, background: '#e5484d', color: '#fff',
+                    fontSize: 11, fontWeight: 800, display: 'flex', alignItems: 'center',
+                    justifyContent: 'center', border: '2px solid rgba(10,8,18,.9)',
+                  }}>{badge > 99 ? '99+' : badge}</span>
+                )}
+              </button>
+            );
+            const bonusReady = me.dailyBonus?.canClaim !== false;
+            return (<>
+              {iconBtn(ICONS.bell, 'Уведомления', () => { savePos(); onOpenMenu ? onOpenMenu('notifications') : toast('Уведомления'); }, unread)}
+              {iconBtn(ICONS.gift, 'Подарки и бонусы', () => setGiftsOpen(v => !v), bonusReady ? 1 : 0, giftsOpen)}
+              {!narrow && iconBtn(muted ? ICONS.mute : ICONS.sound, muted ? 'Включить звук' : 'Выключить звук', () => {
+                const next = !muted; setMuted(next); (audio as any).setMuted?.(next);
+              })}
+              {iconBtn(ICONS.gear, 'Настройки', () => { savePos(); onOpenMenu ? onOpenMenu('settings') : setSettingsOpen(v => !v); })}
+              {giftsOpen && (
+                <div style={{
+                  ...glass, position: 'absolute', top: 52, right: 0, zIndex: 45,
+                  borderRadius: 16, padding: 8, width: 'min(264px,86vw)',
+                  display: 'flex', flexDirection: 'column', gap: 4,
+                }}>
+                  <button style={{ ...chipBtn, justifyContent: 'flex-start', padding: '11px 13px', borderRadius: 12 }}
+                    onClick={() => { setGiftsOpen(false); savePos(); onOpenMenu ? onOpenMenu('rewards') : toast('Ежедневный бонус'); }}>
+                    🎁 Ежедневный бонус{bonusReady && me.dailyBonus?.nextReward
+                      ? ` · +${fmt(me.dailyBonus.nextReward)}` : bonusReady ? ' · доступен' : ' · получен'}
+                  </button>
+                  <button style={{ ...chipBtn, justifyContent: 'flex-start', padding: '11px 13px', borderRadius: 12 }}
+                    onClick={() => { setGiftsOpen(false); savePos(); onOpenGame('wheel'); }}>
+                    🎡 Колесо фортуны
+                  </button>
+                  <button style={{ ...chipBtn, justifyContent: 'flex-start', padding: '11px 13px', borderRadius: 12 }}
+                    onClick={() => { setGiftsOpen(false); setQuestsOpen(true); }}>
+                    📋 Задания и награды
+                  </button>
+                  {narrow && (
+                    <button style={{ ...chipBtn, justifyContent: 'flex-start', padding: '11px 13px', borderRadius: 12 }}
+                      onClick={() => { const next = !muted; setMuted(next); (audio as any).setMuted?.(next); }}>
+                      {muted ? '🔇 Звук выключен — включить' : '🔊 Звук включён — выключить'}
+                    </button>
+                  )}
+                  <button style={{ ...chipBtn, justifyContent: 'flex-start', padding: '11px 13px', borderRadius: 12 }}
+                    onClick={() => { setGiftsOpen(false); setSettingsOpen(v => !v); }}>
+                    ⚙️ Настройки мира
+                  </button>
+                </div>
+              )}
+            </>);
+          })()}
         </div>
       </div>
 
-      {/* HUD top-right: minimap + channel + settings */}
-      <div style={{ position: 'absolute', top: 10, right: 10, zIndex: 20, textAlign: 'right' }}>
-        {miniCollapsed ? (
+      {/* below-right: minimap (collapsed / standard / fullscreen) + server + online.
+          Sits under the HUD row, so it can never cover profile or balances. */}
+      <div style={{
+        position: 'absolute', right: 10, zIndex: 20, textAlign: 'right',
+        top: 'calc(76px + env(safe-area-inset-top, 0px))',
+      }}>
+        {miniMode === 'collapsed' ? (
           <button style={{ ...chipBtn, width: 44, height: 44, justifyContent: 'center', padding: 0, borderRadius: 14 }}
-            onClick={() => setMiniCollapsed(false)} aria-label="Показать мини-карту" title="Мини-карта">
+            onClick={() => setMiniMode('standard')} aria-label="Показать мини-карту" title="Мини-карта">
             <Ico d={ICONS.map} size={20} />
           </button>
         ) : (
@@ -1440,18 +1603,39 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
                 border: '1px solid rgba(255,255,255,.16)', cursor: 'pointer', display: 'block',
                 boxShadow: '0 10px 26px rgba(0,0,0,.5)', background: '#0a0912',
               }}
-              onClick={() => setMapOpen(true)} title="Карта казино" />
-            <button onClick={() => setMiniCollapsed(true)} aria-label="Свернуть мини-карту" title="Свернуть"
+              onClick={() => setMapOpen(true)} title="Карта казино — открыть полностью" />
+            <button onClick={() => setMapOpen(true)} aria-label="Карта на весь экран" title="На весь экран"
               style={{
-                position: 'absolute', top: 4, right: 4, width: 24, height: 24, padding: 0,
+                position: 'absolute', top: 4, left: 4, width: 28, height: 28, padding: 0,
                 borderRadius: 8, border: '1px solid rgba(255,255,255,.25)', cursor: 'pointer',
-                background: 'rgba(10,8,18,.75)', color: '#f4f1e8', fontSize: 13, lineHeight: 1,
+                background: 'rgba(10,8,18,.75)', color: '#f4f1e8',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}><Ico d={ICONS.expand} size={14} /></button>
+            <button onClick={() => setMiniMode('collapsed')} aria-label="Свернуть мини-карту" title="Свернуть"
+              style={{
+                position: 'absolute', top: 4, right: 4, width: 28, height: 28, padding: 0,
+                borderRadius: 8, border: '1px solid rgba(255,255,255,.25)', cursor: 'pointer',
+                background: 'rgba(10,8,18,.75)', color: '#f4f1e8', fontSize: 15, lineHeight: 1,
               }}>−</button>
           </div>
         )}
-        <div style={{ marginTop: 7, display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center' }}>
+        <div style={{
+          ...glass, marginTop: 7, borderRadius: 12, padding: '5px 6px 5px 10px',
+          display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center',
+        }}>
+          <span style={{ color: '#bfe3ff', fontSize: 11.5, fontWeight: 700, whiteSpace: 'nowrap' }}
+            title="Игроков в мире">
+            <span style={{
+              display: 'inline-block', width: 7, height: 7, borderRadius: '50%',
+              background: '#4ade80', marginRight: 5, verticalAlign: 1,
+            }} />{onlineCount}
+          </span>
           <select value={channel} onChange={e => switchChannel(Number(e.target.value))}
-            style={{ ...chipBtn, padding: '7px 9px', fontSize: 12.5 }} aria-label="Сервер">
+            style={{
+              background: 'rgba(255,255,255,.07)', color: '#f4f1e8', border: 'none',
+              borderRadius: 8, padding: '5px 4px', fontSize: 12.5, fontWeight: 700,
+              fontFamily: FONT, cursor: 'pointer', maxWidth: narrow ? 118 : 150,
+            }} aria-label="Сервер">
             {(channels.length ? channels : [1, 2, 3, 4].map(id => ({ id, players: id === 1 ? onlineCount : 0 })))
               .map((c: any) => (
                 <option key={c.id ?? c.channel} value={c.id ?? c.channel} style={{ color: '#111' }}>
@@ -1459,21 +1643,14 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
                 </option>
               ))}
           </select>
-          <button style={{ ...chipBtn, padding: 8, borderRadius: 12 }} aria-label="Настройки мира"
-            onClick={() => setSettingsOpen(v => !v)}>
-            <Ico d={ICONS.gear} size={17} />
-          </button>
         </div>
-        <div style={{
-          color: '#bfe3ff', fontSize: 11.5, fontWeight: 600, marginTop: 5,
-          textShadow: '0 1px 6px #000',
-        }}>
-          <span style={{
-            display: 'inline-block', width: 7, height: 7, borderRadius: '50%',
-            background: '#4ade80', marginRight: 5, verticalAlign: 1,
-          }} />
-          В мире: {onlineCount}
-        </div>
+        {narrow && (
+          <div style={{
+            marginTop: 6, fontSize: 13, fontWeight: 800, color: '#f7efdb',
+            textShadow: '0 2px 10px rgba(0,0,0,.85)', whiteSpace: 'nowrap',
+            overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '46vw', marginLeft: 'auto',
+          }}>{roomName}</div>
+        )}
       </div>
 
       {/* joystick — touch only */}
@@ -1568,18 +1745,23 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
         </div>
       )}
 
-      {/* bottom navigation */}
+      {/* bottom navigation: Меню / Игры / Чат / Карта / Вещи / Друзья / Задания.
+          Narrow screens keep five; Друзья/Задания stay reachable via menu+gifts. */}
       <div style={{
-        position: 'absolute', left: 0, right: 0, bottom: 12, zIndex: 20,
-        display: 'flex', justifyContent: 'center', gap: 7, padding: '0 8px',
+        position: 'absolute', left: 0, right: 0, zIndex: 20,
+        bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
+        display: 'flex', justifyContent: 'center', gap: 6, padding: '0 8px',
+        pointerEvents: 'none',
       }}>
-        {navBtn(ICONS.bolt, 'Быстрый доступ', () => setQuickOpen(v => !v), quickOpen)}
-        {navBtn(ICONS.menu, 'Меню', () => { savePos(); if (onOpenMenu) onOpenMenu('menu'); else onExit(); })}
-        {navBtn(ICONS.chat, 'Чат', () => setChatOpen(v => !v), chatOpen)}
-        {navBtn(ICONS.map, 'Карта', () => setMapOpen(true), mapOpen)}
-        {navBtn(ICONS.bag, 'Инвентарь', () => { savePos(); onOpenShop('all'); })}
-        {navBtn(ICONS.friends, 'Друзья', () => setFriendsOpen(v => !v), friendsOpen)}
-        {navBtn(ICONS.quests, 'Задания', () => setQuestsOpen(v => !v), questsOpen)}
+        <div style={{ display: 'flex', gap: 6, width: 'min(560px,100%)', pointerEvents: 'auto' }}>
+          {navBtn(ICONS.menu, 'Меню', () => { savePos(); if (onOpenMenu) onOpenMenu('menu'); else onExit(); })}
+          {navBtn(ICONS.bolt, 'Игры', () => setQuickOpen(v => !v), quickOpen)}
+          {navBtn(ICONS.chat, 'Чат', () => setChatOpen(v => !v), chatOpen)}
+          {navBtn(ICONS.map, 'Карта', () => setMapOpen(true), mapOpen)}
+          {navBtn(ICONS.bag, 'Вещи', () => { savePos(); onOpenShop('all'); })}
+          {vw >= 560 && navBtn(ICONS.friends, 'Друзья', () => setFriendsOpen(v => !v), friendsOpen)}
+          {vw >= 560 && navBtn(ICONS.quests, 'Задания', () => setQuestsOpen(v => !v), questsOpen)}
+        </div>
       </div>
 
       {/* settings */}
@@ -1844,7 +2026,10 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
 
       {/* big map */}
       {mapOpen && (
-        <div style={{ ...panelS, bottom: 84, width: 'min(620px,96vw)' }}>
+        <div style={{ ...panelS, inset: 0, left: 0, transform: 'none', width: '100%',
+          maxHeight: 'none', borderRadius: 0, boxSizing: 'border-box', zIndex: 50,
+          padding: 'calc(14px + env(safe-area-inset-top, 0px)) 16px calc(14px + env(safe-area-inset-bottom, 0px))',
+          overflowY: 'auto' }}>
           <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 4 }}>Карта Grand Casino</div>
           <div style={{ fontSize: 12.5, opacity: .72, marginBottom: 10 }}>
             Нажмите на место на карте — персонаж сам построит маршрут.
@@ -1897,7 +2082,15 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
             </div>
           )}
           <div style={{ maxHeight: 168, overflowY: 'auto', marginTop: 6 }}>
-            {mapTargets.slice(0, 40).map((t: any, i) => (
+            {mapTargets.slice(0, 40).map((t: any, i: number, arr: any[]) => (<>
+              {!mapQueryTrim && mapCat === 'all' && (i === 0 || arr[i - 1].cat !== t.cat) && (
+                <div key={'h' + t.cat} style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: .8,
+                  textTransform: 'uppercase', color: 'rgba(244,241,232,.55)', margin: '12px 2px 2px' }}>
+                  {{ cards: 'Карточные', table: 'Настольные', slots: 'Автоматы', fun: 'Развлечения',
+                     rooms: 'Помещения', shops: 'Магазины', friends: 'Игроки', quests: 'Задания',
+                     npc: 'Сотрудники' }[t.cat as string] ?? t.cat}
+                </div>
+              )}
               <button key={i} style={{
                 display: 'flex', width: '100%', justifyContent: 'space-between', textAlign: 'left',
                 background: mapSel === t ? 'rgba(232,196,106,.14)' : 'transparent',
@@ -1909,7 +2102,7 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
                   {Math.round(Math.hypot(t.x - player.current.x, t.y - player.current.y))} м
                 </span>
               </button>
-            ))}
+            </>))}
             {mapTargets.length === 0 && (
               <div style={{ opacity: .7, fontSize: 13.5, padding: '8px 4px' }}>Ничего не нашлось.</div>
             )}
@@ -2038,63 +2231,76 @@ export default function World({ ctx, onExit, onOpenGame, onOpenShop, me: meProp,
         ))}
       </div>
 
-      {/* quick access */}
+      {/* quick access: one unique game list + filters (shared registry/search) */}
       {quickOpen && (
         <div style={{ ...panelS, bottom: 84, width: 'min(560px,96vw)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ fontWeight: 800, fontSize: 17 }}>⚡ Быстрый доступ</div>
-            <button style={{ ...chipBtn, width: 32, height: 32, padding: 0, justifyContent: 'center' }}
+            <div style={{ fontWeight: 800, fontSize: 17 }}>⚡ Игры — быстрый доступ</div>
+            <button style={{ ...chipBtn, width: 36, height: 36, padding: 0, justifyContent: 'center' }}
               onClick={() => setQuickOpen(false)} aria-label="Закрыть меню">✕</button>
           </div>
           <input value={quickQuery} onChange={e => setQuickQuery(e.target.value)}
             placeholder="Поиск игры: монета, плинко, 777…"
             style={{ ...inputStyle, width: '100%', boxSizing: 'border-box', marginTop: 11 }} />
-          <div style={{ maxHeight: '52vh', overflowY: 'auto', marginTop: 6 }}>
-            {QUICK_CATS.map(([cat, title, games]) => {
-              const shown = [...new Set(games)].filter(g => GAME_NAMES[g] && searchMatch(quickQuery, GAME_NAMES[g], g));
-              if (!shown.length) return null;
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+            {QUICK_FILTERS.map(([v, label]) => (
+              <button key={v} onClick={() => setQuickFilter(v)} style={{
+                ...chipBtn, padding: '7px 12px', fontSize: 12.5, minHeight: 36,
+                color: quickFilter === v ? '#2a1c05' : '#f4f1e8',
+                background: quickFilter === v ? 'linear-gradient(180deg,#ffe29a,#e0aa3e)' : undefined,
+              }}>{label}{v === 'fav' && favGames.length ? ` · ${favGames.length}` : ''}
+                {v === 'recent' && recentGames.length ? ` · ${recentGames.length}` : ''}</button>
+            ))}
+          </div>
+          <div style={{ maxHeight: '50vh', overflowY: 'auto', marginTop: 10 }}>
+            {quickGames.map(g => {
+              const tables = gameObjects(g).length;
+              const near = nearestGameObject(g);
               return (
-                <div key={cat}>
-                  <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: .8, textTransform: 'uppercase',
-                    color: 'rgba(244,241,232,.6)', margin: '13px 2px 6px' }}>{title}</div>
-                  {shown.map(g => {
-                    const tables = gameObjects(g).length;
-                    const near = nearestGameObject(g);
-                    return (
-                      <div key={g} style={{ display: 'flex', alignItems: 'center', gap: 9,
-                        background: 'rgba(255,255,255,.05)', border: '1px solid rgba(255,255,255,.09)',
-                        borderRadius: 14, padding: '9px 11px', marginBottom: 7, flexWrap: 'wrap' }}>
-                        <span style={{ width: 34, height: 34, borderRadius: 10, flex: '0 0 auto',
-                          display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17,
-                          background: 'rgba(232,196,106,.16)', color: GOLD }}>{GAME_ICONS[g] ?? '◆'}</span>
-                        <div style={{ flex: '1 1 130px', minWidth: 0 }}>
-                          <div style={{ fontWeight: 800, fontSize: 14.5 }}>{GAME_NAMES[g]}</div>
-                          <div style={{ fontSize: 12, opacity: .75 }}>
-                            {STAKES[g] ?? ''} · столов: {tables} · игроков рядом: {playersNearGame(g)}
-                            {near ? ` · ближайший: ${near.label}` : ''}
-                          </div>
-                        </div>
-                        <button aria-label={favGames.includes(g) ? 'Убрать из избранного' : 'В избранное'}
-                          onClick={() => toggleFav(g)}
-                          style={{ ...chipBtn, width: 34, height: 34, padding: 0, justifyContent: 'center',
-                            color: favGames.includes(g) ? GOLD : 'rgba(244,241,232,.55)' }}>
-                          {favGames.includes(g) ? '★' : '☆'}
-                        </button>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <button style={{ ...chipBtn, padding: '7px 10px', fontSize: 12.5 }}
-                            onClick={() => quickGo(g, 'route')}>Маршрут</button>
-                          <button style={{ ...chipBtn, padding: '7px 10px', fontSize: 12.5 }}
-                            onClick={() => quickGo(g, 'auto')}>Идти автоматически</button>
-                          <button style={{ ...chipBtn, padding: '7px 10px', fontSize: 12.5,
-                            color: '#2a1c05', background: 'linear-gradient(180deg,#ffe29a,#e0aa3e)', border: 'none' }}
-                            onClick={() => quickGo(g, 'teleport')}>Переместиться</button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div key={g} style={{ display: 'flex', alignItems: 'center', gap: 9,
+                  background: 'rgba(255,255,255,.05)', border: '1px solid rgba(255,255,255,.09)',
+                  borderRadius: 14, padding: '9px 11px', marginBottom: 7, flexWrap: 'wrap' }}>
+                  <span style={{ width: 34, height: 34, borderRadius: 10, flex: '0 0 auto',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17,
+                    background: 'rgba(232,196,106,.16)', color: GOLD }}>{GAME_ICONS[g] ?? '◆'}</span>
+                  <div style={{ flex: '1 1 130px', minWidth: 0 }}>
+                    <div style={{ fontWeight: 800, fontSize: 14.5 }}>
+                      {GAME_NAMES[g]}
+                      {recentGames.includes(g) && (
+                        <span style={{ fontSize: 11, fontWeight: 700, color: 'rgba(244,241,232,.55)', marginLeft: 7 }}>недавняя</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, opacity: .75 }}>
+                      {STAKES[g] ?? ''} · столов: {tables} · игроков рядом: {playersNearGame(g)}
+                      {near ? ` · ближайший: ${near.label}` : ''}
+                    </div>
+                  </div>
+                  <button aria-label={favGames.includes(g) ? 'Убрать из избранного' : 'В избранное'}
+                    title={favGames.includes(g) ? 'Убрать из избранного' : 'В избранное'}
+                    onClick={() => toggleFav(g)}
+                    style={{ ...chipBtn, width: 40, height: 40, padding: 0, justifyContent: 'center',
+                      color: favGames.includes(g) ? GOLD : 'rgba(244,241,232,.55)' }}>
+                    {favGames.includes(g) ? '★' : '☆'}
+                  </button>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button style={{ ...chipBtn, padding: '8px 11px', fontSize: 12.5, minHeight: 40 }}
+                      onClick={() => quickGo(g, 'route')}>Маршрут</button>
+                    <button style={{ ...chipBtn, padding: '8px 11px', fontSize: 12.5, minHeight: 40 }}
+                      onClick={() => quickGo(g, 'auto')}>Идти автоматически</button>
+                    <button style={{ ...chipBtn, padding: '8px 11px', fontSize: 12.5, minHeight: 40,
+                      color: '#2a1c05', background: 'linear-gradient(180deg,#ffe29a,#e0aa3e)', border: 'none' }}
+                      onClick={() => quickGo(g, 'teleport')}>Переместиться</button>
+                  </div>
                 </div>
               );
             })}
+            {quickGames.length === 0 && (
+              <div style={{ opacity: .75, fontSize: 14, padding: '10px 4px' }}>
+                {quickFilter === 'fav' ? 'В избранном пока пусто — нажмите ☆ у игры.'
+                  : quickFilter === 'recent' ? 'Вы ещё не посещали игры из мира.'
+                  : 'Ничего не нашлось. Попробуйте «монета» или «плинко».'}
+              </div>
+            )}
           </div>
           <button style={{ ...chipBtn, width: '100%', justifyContent: 'center', padding: 12, marginTop: 8 }}
             onClick={() => setQuickOpen(false)}>Закрыть меню</button>

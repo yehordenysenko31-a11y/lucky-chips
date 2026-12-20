@@ -4,7 +4,7 @@ import { haptic, tg } from './telegram';
 import Character, { type Item } from './Character';
 import { flagOf } from './Social';
 import type { Ctx } from './Games';
-import { formatRewardLabel } from './Screens';
+import { formatRewardLabel, humanLabel, isTechnicalLabel, Profile } from './Screens';
 
 /**
  * 8.0: профиль-визитка, статистика, история, операции, уведомления,
@@ -62,7 +62,8 @@ const dOnly = (x: any) => {
 export const GAME_NAMES8: Record<string, string> = {
   poker: 'Покер', blackjack: 'Блэкджек', hilo: 'Hi-Lo', roulette: 'Рулетка',
   slots: 'Gold Seven', keno: 'Кено', scratch: 'Скретч', mines: 'Мины',
-  plinko: 'Плинко', dice: 'Кости', coin: 'Орёл и решка', wheel: 'Колесо',
+  plinko: 'Плинко', dice: 'Кости', coin: 'Орёл и решка', wheel: 'Колесо фортуны',
+  durak: 'Дурак', billiard: 'Бильярд', billiard8: 'Бильярд 8 Ball', billiard9: 'Бильярд 9 Ball',
 };
 const gold = '#d4af37';
 const chipBtn = (active: boolean): React.CSSProperties => ({
@@ -173,9 +174,89 @@ const NOTIF_CATS: [string, string][] = [
   ['friends', 'Друзья и приглашения'], ['rewards', 'Награды и уровни'],
   ['tournaments', 'Турниры'], ['messages', 'Сообщения'], ['system', 'Системные'],
 ];
+/* Категории фильтра центра уведомлений */
+const NOTIF_FILTERS: [string, string][] = [
+  ['all', 'Все'], ['rewards', '🎁 Награды'], ['friends', '👥 Друзья'],
+  ['games', '🃏 Игровые события'], ['system', '📣 Системные'],
+];
+function notifCategory(n: any): string {
+  const t = String(n.type ?? '');
+  if (/friend|message|referral/.test(t)) return 'friends';
+  if (/reward|level|achievement|bonus|promo|quest|wheel/.test(t)) return 'rewards';
+  if (/table|room|tournament|game|match|invite/.test(t)) return 'games';
+  return 'system';
+}
+const NOTIF_ACTION: Record<string, string> = {
+  friends: 'Открыть друзей', messages: 'Открыть сообщения', tournaments: 'Открыть турниры',
+  games: 'Перейти к игре', support: 'Открыть поддержку', profile: 'Открыть профиль',
+  rewards: 'Забрать награду', wheel: 'К колесу фортуны',
+};
+
+/** Центр доступных наград: бонус, уровни, задания, колесо.
+ *  «Забрать доступные» — последовательно, с защитой от повтора (busy +
+ *  серверная идемпотентность/409 на уже полученное). */
+export function RewardsCenter({ ctx, claimingAll, setClaimingAll, onNavigate }: {
+  ctx: Ctx; claimingAll?: boolean; setClaimingAll?: (v: boolean) => void;
+  onNavigate?: (target: string) => void;
+}) {
+  const [localBusy, setLocalBusy] = useState(false);
+  const busy = claimingAll ?? localBusy;
+  const setBusy = setClaimingAll ?? setLocalBusy;
+  const me = ctx.me ?? {};
+  const bonusReady = me.dailyBonus?.canClaim === true;
+  const bonusAmount = num(me.dailyBonus?.nextReward ?? me.dailyBonus?.reward);
+  const levelRewards = (me.levelRewards ?? []).filter((r: any) => r.available);
+  const questRewards = (me.quests ?? []).filter((q: any) => q.done && !q.claimed);
+  const wheelReady = me.wheel?.available === true || me.fortuneWheel?.available === true;
+  const claimable = (bonusReady ? 1 : 0) + levelRewards.length + questRewards.length;
+  const claimAll = async () => {
+    if (busy || claimable === 0) return;
+    setBusy(true);
+    let got = 0;
+    try {
+      if (bonusReady) { await api.post('/api/daily-bonus/claim'); got++; }
+    } catch { /* уже получен — не ошибка для остальных */ }
+    try {
+      if (levelRewards.length) { await api.post('/api/levels/claim-all'); got += levelRewards.length; }
+    } catch { /* noop */ }
+    for (const q of questRewards) {
+      try { await api.post('/api/quests/claim', { questId: q.id }); got++; } catch { /* noop */ }
+    }
+    setBusy(false);
+    await ctx.refresh().catch(() => {});
+    ctx.toast(got > 0 ? `Награды получены: ${got}` : 'Доступных наград больше нет');
+  };
+  const rows: [string, string, boolean][] = [
+    ['🎁 Ежедневный бонус', bonusReady ? `+${fmt(bonusAmount)} фишек` : 'уже получен сегодня', bonusReady],
+    ['⭐ Награды за уровни', levelRewards.length ? `доступно: ${levelRewards.length}` : 'нет доступных', levelRewards.length > 0],
+    ['📋 Награды за задания', questRewards.length ? `доступно: ${questRewards.length}` : 'нет доступных', questRewards.length > 0],
+    ['🎡 Колесо фортуны', wheelReady ? 'доступно' : 'по таймеру активной игры', wheelReady],
+  ];
+  return (
+    <div className="card" style={{ marginTop: 10, borderColor: 'rgba(212,175,55,.55)' }}>
+      <h3 style={{ marginTop: 0 }}>Доступно к получению</h3>
+      {rows.map(([name, note, ready]) => (
+        <div key={name} className="lb-row">
+          <span>{name}</span>
+          <span style={{ fontWeight: 800, color: ready ? '#ffe9b0' : undefined }}>{note}</span>
+        </div>
+      ))}
+      <div className="btn-row" style={{ marginTop: 10 }}>
+        <button className="btn btn-gold" disabled={busy || claimable === 0} onClick={claimAll}>
+          {busy ? 'Начисляем…' : `Забрать доступные награды${claimable ? ` (${claimable})` : ''}`}
+        </button>
+        {wheelReady && onNavigate && (
+          <button className="btn btn-ghost" onClick={() => onNavigate('wheel')}>К колесу фортуны</button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export function NotificationsCenter({ ctx, onNavigate }: { ctx: Ctx; onNavigate?: (target: string) => void }) {
   const [list, setList] = useState<any[] | null>(null);
+  const [filter, setFilter] = useState('all');
+  const [claimingAll, setClaimingAll] = useState(false);
   const [prefs, setPrefs] = useState<Record<string, boolean>>(
     () => ctx.me.settings?.notificationPrefs ?? ctx.me.settings?.notifications ?? {});
   const load = useCallback(async () => {
@@ -209,21 +290,44 @@ export function NotificationsCenter({ ctx, onNavigate }: { ctx: Ctx; onNavigate?
         <button className="btn btn-ghost" style={{ padding: '8px 12px' }}
           onClick={() => act(() => api.post('/api/notifications/read-all'))}>Прочитать все</button>
       </div>
+      <RewardsCenter ctx={ctx} claimingAll={claimingAll} setClaimingAll={setClaimingAll} onNavigate={onNavigate} />
+      <div className="cat-row" style={{ marginTop: 10 }}>
+        {NOTIF_FILTERS.map(([id, name]) => {
+          const count = id === 'all' ? (list ?? []).length
+            : (list ?? []).filter((n: any) => notifCategory(n) === id).length;
+          return (
+            <button key={id} className={`cat-chip ${filter === id ? 'active' : ''}`} onClick={() => setFilter(id)}>
+              {name}{count ? ` · ${count}` : ''}
+            </button>
+          );
+        })}
+      </div>
       {list === null && <div className="card">Загружаем…</div>}
       {list !== null && list.length === 0 && <div className="card" style={{ textAlign: 'center' }}>Пока пусто. Здесь появятся заявки в друзья, приглашения за стол, награды и новости игры.</div>}
-      {(list ?? []).map((n: any) => {
+      {list !== null && list.length > 0 && (list ?? []).filter((n: any) => filter === 'all' || notifCategory(n) === filter).length === 0 &&
+        <div className="card" style={{ marginTop: 8, textAlign: 'center' }}>В этой категории уведомлений нет.</div>}
+      {(list ?? []).filter((n: any) => filter === 'all' || notifCategory(n) === filter).map((n: any) => {
         const unread = !n.read && !n.readAt;
         return (
           <div key={n.id} className="card" style={{ marginTop: 8, opacity: unread ? 1 : 0.72, borderColor: unread ? 'rgba(212,175,55,.55)' : undefined }}>
             <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
               <div style={{ fontSize: 22 }}>{NOTIF_ICONS[n.type] ?? '🔔'}</div>
               <button onClick={() => open(n)} style={{ flex: 1, textAlign: 'left', background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0 }}>
-                <div style={{ fontWeight: 900 }}>{n.title ?? n.text ?? 'Уведомление'}</div>
-                {n.body && <div className="muted">{n.body}</div>}
+                <div style={{ fontWeight: 900 }}>{isTechnicalLabel(n.title ?? n.text) ? humanLabel(n.type, undefined, 'Уведомление') : (n.title ?? n.text)}</div>
+                {n.body && !isTechnicalLabel(n.body) && <div className="muted">{n.body}</div>}
                 <div className="muted" style={{ fontSize: 12 }}>{dt(n.createdAt ?? n.ts)}</div>
               </button>
+              {(() => {
+                const target = String(n.data?.link ?? n.target ?? n.link ?? n.section ?? '');
+                const label = NOTIF_ACTION[target] ?? (notifCategory(n) === 'rewards' ? 'Забрать награду' : '');
+                return label ? (
+                  <button className="btn btn-ghost" style={{ padding: '6px 10px', flex: 'none', fontSize: 12.5 }}
+                    onClick={() => open(n)}>{label}</button>
+                ) : null;
+              })()}
               {unread && <span style={{ width: 9, height: 9, borderRadius: '50%', background: gold, flex: 'none', marginTop: 6 }} />}
-              <button aria-label="Удалить" className="btn btn-ghost" style={{ padding: '4px 10px' }}
+              <button aria-label="Закрыть уведомление" className="btn btn-ghost"
+                style={{ width: 32, height: 32, padding: 0, flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 10 }}
                 onClick={() => act(() => del(`/api/notifications/${n.id}`))}>✕</button>
             </div>
           </div>
@@ -363,6 +467,9 @@ function HistoryBlock({ ctx }: { ctx: Ctx }) {
   const [game, setGame] = useState('all');
   const [result, setResult] = useState('all');
   const [minBet, setMinBet] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [openId, setOpenId] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [fairMsg, setFairMsg] = useState<Record<string, string>>({});
 
@@ -373,6 +480,8 @@ function HistoryBlock({ ctx }: { ctx: Ctx }) {
       if (game !== 'all') q.set('game', game);
       if (result !== 'all') q.set('result', result);
       if (minBet) q.set('minBet', minBet);
+      if (dateFrom) q.set('from', dateFrom);
+      if (dateTo) q.set('to', dateTo);
       const r = await api.get(`/api/history?${q}`);
       const list = arr(r, 'rounds');
       setRows(prev => replace ? list : [...prev, ...list]);
@@ -380,7 +489,7 @@ function HistoryBlock({ ctx }: { ctx: Ctx }) {
       setPage(pg);
     } catch (e: any) { ctx.toast(e.message); setHasMore(false); }
     finally { setBusy(false); }
-  }, [game, result, minBet]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [game, result, minBet, dateFrom, dateTo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(1, true); }, [game, result]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const verify = async (r: any) => {
@@ -413,15 +522,30 @@ function HistoryBlock({ ctx }: { ctx: Ctx }) {
           value={minBet} onChange={e => setMinBet(e.target.value)} />
         <button className="btn btn-ghost" onClick={() => load(1, true)}>Применить</button>
       </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
+        <input style={inputStyle} type="date" aria-label="Дата с" value={dateFrom}
+          onChange={e => setDateFrom(e.target.value)} />
+        <span className="muted">—</span>
+        <input style={inputStyle} type="date" aria-label="Дата по" value={dateTo}
+          onChange={e => setDateTo(e.target.value)} />
+        {(dateFrom || dateTo) && (
+          <button className="btn btn-ghost" onClick={() => { setDateFrom(''); setDateTo(''); }}>Сбросить</button>
+        )}
+      </div>
       {rows.length === 0 && !busy && <div className="card" style={{ marginTop: 10, textAlign: 'center' }}>Раундов по этим фильтрам нет.</div>}
-      {rows.map((r: any) => {
+      {rows.filter((r: any) => {
+        const t = new Date(r.createdAt ?? r.ts).getTime();
+        if (dateFrom && t < new Date(`${dateFrom}T00:00:00`).getTime()) return false;
+        if (dateTo && t > new Date(`${dateTo}T23:59:59`).getTime()) return false;
+        return true;
+      }).map((r: any) => {
         const bet = num(r.bet ?? r.stake), payout = num(r.payout);
         const net = r.net != null ? num(r.net) : payout - bet;
         const fair = r.provablyFair ?? null;
         return (
           <div key={r.id} className="card" style={{ marginTop: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-              <b>{GAME_NAMES8[r.game] ?? r.game} — раунд №{r.id}</b>
+              <b>{humanLabel(`${r.game}:${r.id}`)}</b>
               <span style={{ fontWeight: 900, color: net >= 0 ? '#7be3a8' : '#ff9d9d' }}>{net >= 0 ? '+' : ''}{fmt(net)}</span>
             </div>
             <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
@@ -431,6 +555,21 @@ function HistoryBlock({ ctx }: { ctx: Ctx }) {
               {r.balanceBefore != null && r.balanceAfter != null
                 ? ` · баланс ${fmt(num(r.balanceBefore))} → ${fmt(num(r.balanceAfter))}` : ''}
             </div>
+            <button className="btn btn-ghost" style={{ marginTop: 8, padding: '7px 12px' }}
+              onClick={() => setOpenId(openId === r.id ? null : r.id)}>
+              {openId === r.id ? 'Скрыть подробности' : 'Подробности раунда'}
+            </button>
+            {openId === r.id && (
+              <div className="muted" style={{ fontSize: 13, marginTop: 8, lineHeight: 1.6 }}>
+                Игра: {GAME_NAMES8[r.game] ?? humanLabel(r.game)}<br />
+                Дата: {dt(r.createdAt ?? r.ts)}<br />
+                Ставка: {fmt(bet)} · Выплата: {fmt(payout)} · Чистый результат: {net >= 0 ? '+' : ''}{fmt(net)}
+                {r.multiplier != null && <><br />Множитель: ×{num(r.multiplier).toFixed(2)}</>}
+                {r.balanceBefore != null && r.balanceAfter != null &&
+                  <><br />Баланс: {fmt(num(r.balanceBefore))} → {fmt(num(r.balanceAfter))}</>}
+                {r.status && <><br />Статус: {humanLabel(r.status, undefined, 'завершён')}</>}
+              </div>
+            )}
             {fair?.serverSeed && (
               <button className="btn btn-ghost" style={{ marginTop: 8, padding: '7px 12px' }} onClick={() => verify(r)}>
                 Проверить provably fair
@@ -454,17 +593,9 @@ const OP_ICONS: [RegExp, string][] = [
   [/pearl/i, '💎'], [/compens/i, '🛟'], [/refund/i, '↩️'], [/promo/i, '🎟'], [/referral/i, '👥'],
 ];
 
-const OP_NAMES: Record<string, string> = {
-  bet: 'Ставка', payout: 'Выплата', shop: 'Покупка в магазине', daily_bonus: 'Ежедневный бонус',
-  achievement: 'Награда за достижение', level_reward: 'Награда за уровень', tournament: 'Турнир',
-  tournament_reward: 'Награда турнира', promocode: 'Промокод', referral_reward: 'Реферальная награда',
-  referral_bonus: 'Реферальный бонус', admin_grant: 'Компенсация администрации',
-  collection_bonus: 'Бонус коллекции', rescue: 'Помощь казино', wheel: 'Колесо фортуны',
-  scratch: 'Скретч-билет', nickname: 'Смена никнейма', vip: 'VIP', quest: 'Квест',
-  poker_buyin: 'Бай-ин покера', poker_rebuy: 'Докупка покера', poker_cashout: 'Вывод со стола покера',
-};
 
 function OperationsBlock({ ctx }: { ctx: Ctx }) {
+  const [filter, setFilter] = useState('all');
   const [rows, setRows] = useState<any[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -484,9 +615,21 @@ function OperationsBlock({ ctx }: { ctx: Ctx }) {
   return (
     <div>
       <h2 style={{ margin: '8px 0' }}>Мои операции</h2>
-      <div className="muted">Баланс: {fmt(ctx.me.wallet.chips)} фишек · {fmt(ctx.me.wallet.pearls)} жемчужин. Каждая операция записана в серверный леджер.</div>
+      <div className="muted">Баланс: {fmt(ctx.me.wallet.chips)} фишек · {fmt(ctx.me.wallet.pearls)} жемчужин. Каждая операция записана в историю операций сервера.</div>
+      <div className="cat-row" style={{ marginTop: 8 }}>
+        {[['all', 'Все'], ['in', 'Начисления'], ['out', 'Списания'], ['rewards', 'Награды'], ['purchases', 'Покупки']].map(([id, name]) => (
+          <button key={id} className={`cat-chip ${filter === id ? 'active' : ''}`} onClick={() => setFilter(id)}>{name}</button>
+        ))}
+      </div>
       {rows.length === 0 && !busy && <div className="card" style={{ marginTop: 10, textAlign: 'center' }}>Операций пока нет.</div>}
-      {rows.map((o: any) => {
+      {rows.filter((o: any) => {
+        const amount = num(o.amount); const t = String(o.type ?? '');
+        if (filter === 'in') return amount > 0;
+        if (filter === 'out') return amount < 0;
+        if (filter === 'rewards') return /bonus|reward|achievement|quest|level|wheel|promo|referral|collection|rescue/.test(t);
+        if (filter === 'purchases') return /shop|buy|vip|nickname|scratch_buy|entry/.test(t);
+        return true;
+      }).map((o: any) => {
         const delta = o.currency === 'pearls' ? 0 : num(o.amount);
         const pearls = o.currency === 'pearls' ? num(o.amount) : 0;
         const icon = OP_ICONS.find(([re]) => re.test(`${o.type ?? ''} ${o.description ?? ''}`))?.[1] ?? '•';
@@ -494,8 +637,11 @@ function OperationsBlock({ ctx }: { ctx: Ctx }) {
           <div key={o.id} className="card" style={{ marginTop: 8, display: 'flex', gap: 10, alignItems: 'center' }}>
             <div style={{ fontSize: 20 }}>{icon}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontWeight: 800 }}>{OP_NAMES[o.type] ?? o.type ?? 'Операция'}{o.ref ? ` · ${o.ref}` : ''}</div>
-              <div className="muted" style={{ fontSize: 12 }}>#{o.id} · {dt(o.createdAt ?? o.ts)}{o.balanceAfter != null ? ` · баланс ${fmt(num(o.balanceAfter))}` : ''}</div>
+              <div style={{ fontWeight: 800 }}>{o.source && !isTechnicalLabel(o.source) ? o.source : humanLabel(o.type, undefined, 'Операция')}{o.ref ? ` · ${humanLabel(o.ref, undefined, '')}` : ''}</div>
+              <div className="muted" style={{ fontSize: 12 }}>№{o.id} · {dt(o.createdAt ?? o.ts)}
+                {o.balanceBefore != null && o.balanceAfter != null
+                  ? ` · баланс ${fmt(num(o.balanceBefore))} → ${fmt(num(o.balanceAfter))}`
+                  : o.balanceAfter != null ? ` · баланс ${fmt(num(o.balanceAfter))}` : ''}</div>
             </div>
             <div style={{ textAlign: 'right', fontWeight: 900 }}>
               {delta !== 0 && <div style={{ color: delta > 0 ? '#7be3a8' : '#ff9d9d' }}>{delta > 0 ? '+' : ''}{fmt(delta)}</div>}
@@ -852,7 +998,7 @@ function AdminBlock({ ctx, items }: { ctx: Ctx; items: Item[] }) {
                   onClick={() => userAction('grant', { itemId: giftItem })}>Выдать предмет</button>
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-                Изменения баланса идут через леджер и записываются в журнал. Скрытого изменения исходов игр в панели нет и не будет.
+                Изменения баланса идут через историю операций и записываются в журнал. Скрытого изменения исходов игр в панели нет и не будет.
               </div>
             </div>
           )}
@@ -1053,7 +1199,22 @@ function AdminBlock({ ctx, items }: { ctx: Ctx; items: Item[] }) {
 
 /* ---------------- Профиль-визитка и хаб разделов ---------------- */
 
-export type ProfileSection = 'card' | 'competitions' | 'history' | 'operations' | 'notifications' | 'support' | 'admin';
+export type ProfileSection =
+  | 'overview' | 'character' | 'achievements' | 'stats' | 'history'
+  | 'operations' | 'competitions'
+  | 'card' | 'notifications' | 'support' | 'admin';
+/** Алиасы старых разделов и внешних переходов -> вкладка профиля. */
+export const PROFILE_SECTION_ALIASES: Record<string, ProfileSection> = {
+  card: 'overview', profile: 'overview', overview: 'overview',
+  wardrobe: 'character', character: 'character', editor: 'character',
+  achievements: 'achievements', stats: 'stats', statistics: 'stats',
+  history: 'history', operations: 'operations', ledger: 'operations',
+  competitions: 'competitions', tournaments: 'competitions', rating: 'competitions',
+  notifications: 'notifications', support: 'support', admin: 'admin',
+};
+export function resolveProfileSection(target: string): ProfileSection {
+  return PROFILE_SECTION_ALIASES[target] ?? 'overview';
+}
 
 function ProfileCard({ ctx, items, user, isMe }: { ctx: Ctx; items: Item[]; user?: any; isMe?: boolean }) {
   const me = ctx.me;
@@ -1087,9 +1248,17 @@ function ProfileCard({ ctx, items, user, isMe }: { ctx: Ctx; items: Item[]; user
       )}
       <div className="muted">
         ID {u.gameId ?? u.id} · уровень {u.level ?? '—'}
+        {u.country ? ` · ${flagOf(u.country)} ${u.country}` : ''}
         {u.createdAt ? ` · с нами с ${dOnly(u.createdAt)}` : ''}
         {' · '}{u.online === false || u.status === 'offline' ? 'не в сети' : 'в сети'}
       </div>
+      {isMe && (
+        <div className="muted" style={{ marginTop: 4 }}>
+          {me.rankLabel ?? me.user.rankLabel ? `Ранг: ${me.rankLabel ?? me.user.rankLabel} · ` : ''}
+          Любимая игра: {GAME_NAMES8[me.stats?.favoriteGame] ?? humanLabel(me.stats?.favoriteGame, undefined, 'пока нет')}
+          {' · '}{fmt(num(me.user.xp))} XP
+        </div>
+      )}
       <div className="levelbar" style={{ maxWidth: 260, margin: '10px auto 0' }}>
         <div style={{ height: '100%', width: `${xpPct}%` }} />
       </div>
@@ -1146,6 +1315,48 @@ export function RankEmblem({ rank, icon, size = 54 }: { rank?: string; icon?: st
   );
 }
 
+function TournamentsLists({ ctx }: { ctx: Ctx }) {
+  const [list, setList] = useState<any[]>([]);
+  const [history, setHistory] = useState<any[]>([]);
+  useEffect(() => {
+    api.get('/api/tournaments').then(r => {
+      setList(arr(r, 'tournaments'));
+      if (Array.isArray(r.history)) setHistory(r.history);
+    }).catch(() => {});
+    api.get('/api/tournaments/history')
+      .then(r => setHistory(arr(r, 'history', 'tournaments'))).catch(() => {});
+  }, []);
+  const now = Date.now();
+  const active = list.filter(t => num(t.startsAt, 0) <= now && num(t.endsAt, Infinity) > now && t.status !== 'finished');
+  const upcoming = list.filter(t => num(t.startsAt, 0) > now);
+  const finished = [...list.filter(t => num(t.endsAt, Infinity) <= now || t.status === 'finished'), ...history];
+  const names: Record<string, string> = { poker: 'Покерный турнир', blackjack: 'Турнир по блэкджеку', roulette: 'Турнир по рулетке', mixed: 'Турнир по нескольким играм', private: 'Приватный турнир' };
+  const block = (title: string, tours: any[], empty: string) => (
+    <div className="card" style={{ marginTop: 12 }}>
+      <h3 style={{ marginTop: 0 }}>{title}</h3>
+      {tours.length === 0 && <div className="muted">{empty}</div>}
+      {tours.map((t: any, i: number) => (
+        <div key={t.id ?? i} className="lb-row">
+          <span>{t.name && !isTechnicalLabel(t.name) ? t.name : (names[t.kind] ?? humanLabel(t.kind ?? t.game, undefined, 'Турнир'))}</span>
+          <span className="muted">
+            {t.entry != null ? `вход ${fmt(num(t.entry))} · ` : ''}
+            {t.participants != null ? `участников: ${t.participants} · ` : ''}
+            {t.endsAt ? `до ${dt(t.endsAt)}` : t.startsAt ? `старт ${dt(t.startsAt)}` : ''}
+            {t.place != null ? ` · ваше место: ${t.place}` : ''}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+  return (
+    <div>
+      {block('Активные турниры', active, 'Сейчас активных турниров нет.')}
+      {block('Предстоящие турниры', upcoming, 'Предстоящих турниров пока нет.')}
+      {block('Завершённые турниры', finished.slice(0, 10), 'Завершённых турниров пока нет.')}
+    </div>
+  );
+}
+
 function CompetitionsBlock({ ctx }: { ctx: Ctx }) {
   const [data, setData] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
@@ -1166,7 +1377,7 @@ function CompetitionsBlock({ ctx }: { ctx: Ctx }) {
       haptic('light'); load(); ctx.refresh?.();
     } catch (e: any) { ctx.toast(e.message); }
   };
-  if (err) return <div className="card" style={{ marginTop: 12 }}>Рейтинги пока недоступны: {err}</div>;
+  if (err) return <><div className="card" style={{ marginTop: 12 }}>Рейтинги пока недоступны.</div><TournamentsLists ctx={ctx} /></>;
   if (!data) return <div className="card" style={{ marginTop: 12 }}>Загружаем рейтинги…</div>;
   const ratings: any[] = data.ratings ?? [];
   return (
@@ -1198,6 +1409,7 @@ function CompetitionsBlock({ ctx }: { ctx: Ctx }) {
         </div>
       ))}
 
+      <TournamentsLists ctx={ctx} />
       <div className="card" style={{ marginTop: 12 }}>
         <h3 style={{ marginTop: 0 }}>🏆 Лидерборд рейтингов</h3>
         <div className="cat-row">
@@ -1250,6 +1462,7 @@ export function ProfileHub({ ctx, items, section, setSection, onNavigate, public
   const [publicUser, setPublicUser] = useState<any>(null);
   const [lookupId, setLookupId] = useState('');
   const isAdmin = !!ctx.me.isAdmin; // сервер отдаёт флаг в /api/me; права всё равно проверяются на каждом /api/admin/*
+  const tab = resolveProfileSection(section);
   const loadPublic = useCallback(async (id: string) => {
     if (!id.trim()) return;
     try {
@@ -1259,22 +1472,30 @@ export function ProfileHub({ ctx, items, section, setSection, onNavigate, public
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (publicId) loadPublic(publicId); }, [publicId, loadPublic]);
 
-  const sections: [ProfileSection, string][] = [
-    ['card', 'Визитка'], ['competitions', '🏆 Соревнования'], ['history', 'История игр'], ['operations', 'Мои операции'],
+  const tabs: [ProfileSection, string][] = [
+    ['overview', 'Обзор'], ['character', 'Персонаж'], ['achievements', 'Достижения'],
+    ['stats', 'Статистика'], ['history', 'История игр'], ['operations', 'Операции'],
+    ['competitions', 'Соревнования'],
     ['notifications', 'Уведомления'], ['support', 'Поддержка'],
     ...(isAdmin ? [['admin', 'Админка'] as [ProfileSection, string]] : []),
   ];
   return (
     <div>
-      <div className="cat-row" style={{ marginTop: 10 }}>
-        {sections.map(([id, name]) => (
-          <button key={id} className={`cat-chip ${section === id ? 'active' : ''}`} onClick={() => setSection(id)}>{name}</button>
+      {/* Вкладки: горизонтальная прокрутка на мобильных, виден только
+          выбранный раздел — никакой огромной общей страницы. */}
+      <div className="cat-row" role="tablist" aria-label="Разделы профиля"
+        style={{ marginTop: 10, flexWrap: 'nowrap', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+        {tabs.map(([id, name]) => (
+          <button key={id} role="tab" aria-selected={tab === id}
+            className={`cat-chip ${tab === id ? 'active' : ''}`}
+            style={{ flex: 'none', whiteSpace: 'nowrap' }}
+            onClick={() => setSection(id)}>{name}</button>
         ))}
       </div>
-      {section === 'card' && (
+      {tab === 'overview' && (
         <>
           <ProfileCard ctx={ctx} items={items} isMe />
-          <StatsBlock ctx={ctx} />
+          <StatGrid s={ctx.me.stats ?? {}} />
           <ShowcaseEditor ctx={ctx} items={items} />
           <PromoBlock ctx={ctx} />
           <ReferralBlock ctx={ctx} />
@@ -1290,12 +1511,15 @@ export function ProfileHub({ ctx, items, section, setSection, onNavigate, public
           </div>
         </>
       )}
-      {section === 'competitions' && <CompetitionsBlock ctx={ctx} />}
-      {section === 'history' && <HistoryBlock ctx={ctx} />}
-      {section === 'operations' && <OperationsBlock ctx={ctx} />}
-      {section === 'notifications' && <NotificationsCenter ctx={ctx} onNavigate={onNavigate} />}
-      {section === 'support' && <SupportBlock ctx={ctx} />}
-      {section === 'admin' && <AdminBlock ctx={ctx} items={items} />}
+      {tab === 'character' && <Profile ctx={ctx} items={items} view="character" />}
+      {tab === 'achievements' && <Profile ctx={ctx} items={items} view="achievements" />}
+      {tab === 'stats' && <StatsBlock ctx={ctx} />}
+      {tab === 'competitions' && <CompetitionsBlock ctx={ctx} />}
+      {tab === 'history' && <HistoryBlock ctx={ctx} />}
+      {tab === 'operations' && <OperationsBlock ctx={ctx} />}
+      {tab === 'notifications' && <NotificationsCenter ctx={ctx} onNavigate={onNavigate} />}
+      {tab === 'support' && <SupportBlock ctx={ctx} />}
+      {tab === 'admin' && <AdminBlock ctx={ctx} items={items} />}
     </div>
   );
 }

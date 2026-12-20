@@ -113,6 +113,8 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   const [calledPocket, setCalledPocket] = useState<number | null>(null);
   const [queue, setQueue] = useState<any>(null);
   const [showRules, setShowRules] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 360, h: 480 });
@@ -153,6 +155,11 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   const applyState = useCallback((r: any) => {
     const s = normState(r);
     if (s.gameId) gameIdRef.current = s.gameId;
+    // 10.5.1: App exit-confirm reads lc-billiard-game; clear on finish.
+    try {
+      if (s.gameId && !s.finished) localStorage.setItem('lc-billiard-game', String(s.gameId));
+      else if (s.finished) localStorage.removeItem('lc-billiard-game');
+    } catch { /* noop */ }
     setState(s);
     if (s.balls.length) setBalls(s.balls);
     if (s.gameId) setScreen('table');
@@ -533,7 +540,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
               {ranked ? 'Найти рейтинговый матч' : opponent === 'training' ? 'Свободная тренировка' : 'К столу'}
             </button>
           )}
-          <button className="btn btn-ghost" style={{ width: 'calc(100% - 68px)', marginTop: 10 }} onClick={() => setShowRules(true)}>Правила</button>
+          <button className="btn btn-ghost" style={{ width: '100%', marginTop: 10 }} onClick={() => setShowRules(true)}>Правила</button>
         </div>
         <div className="card" style={{ padding: 16, marginTop: 14 }}>
           <div style={{ fontWeight: 900, fontSize: 16 }}>Открытые столы</div>
@@ -555,8 +562,6 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
               onClick={() => call(() => api.post('/api/billiard/join', { code: joinCode.trim() }))}>По коду</button>
           </div>
         </div>
-        {/* запас снизу: настройки/кнопки не уезжают под чат и нижнюю навигацию */}
-        <div style={{ height: 64 }} aria-hidden />
         {showRules && <RulesOverlay mode={mode} onClose={() => setShowRules(false)} />}
       </GameShell>
     );
@@ -572,16 +577,16 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
     : state?.code ? `Код стола: ${state.code}` : '';
   return (
     <GameShell ctx={ctx} title={`Бильярд · ${state?.mode === '9ball' ? '9 Ball' : '8 Ball'}`}>
-    {/* Весь стол+управление в одном экране: 100dvh минус шапка GameShell,
-        нижняя навигация и safe-area. Прокрутки страницы нет. */}
+    {/* Весь стол+управление в одном экране: 100dvh минус шапка игры (в потоке)
+        и safe-area. Прокрутки страницы нет, перекрытий нет. */}
     <div style={{
       display: 'flex', flexDirection: 'column', overflow: 'hidden',
       height: landscape
-        ? 'calc(100dvh - 108px - env(safe-area-inset-bottom))'
-        : 'calc(100dvh - 166px - env(safe-area-inset-top) - env(safe-area-inset-bottom))',
-      marginTop: landscape ? -56 : 0, minHeight: 0,
+        ? 'calc(100dvh - 76px - env(safe-area-inset-bottom))'
+        : 'calc(100dvh - 132px - env(safe-area-inset-bottom))',
+      minHeight: 0,
     }}>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 6, paddingLeft: landscape ? 176 : 0, minHeight: landscape ? 52 : undefined, pointerEvents: landscape ? 'none' : undefined }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 6, flex: '0 0 auto' }}>
         {(state?.players ?? []).map((p: any) => (
           <div key={p.index} style={{
             flex: 1, minWidth: 0, padding: compact ? '5px 8px' : '8px 10px', borderRadius: 14, textAlign: 'center',
@@ -619,8 +624,8 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
           </div>
           {state.net !== null && <div style={{ fontWeight: 800, color: state.net >= 0 ? '#3ef0b2' : '#ff8a8e' }}>{state.net >= 0 ? '+' : ''}{fmt(state.net)} фишек</div>}
           {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}
-          <button className="btn btn-gold" style={{ marginTop: 8, width: 'calc(100% - 68px)', padding: 12 }}
-            onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>В лобби</button>
+          <button className="btn btn-gold" style={{ marginTop: 8, width: '100%', padding: 12 }}
+            onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>Новый матч</button>
         </div>
       ) : (
         <div style={{
@@ -688,15 +693,15 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
               disabled={!myTurn || busy || animating} onClick={shoot}>
               {animating ? 'Шары катятся…' : myTurn ? 'Удар' : 'Ход соперника…'}
             </button>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-ghost" style={{ flex: 1, padding: compact ? '7px 4px' : undefined }} onClick={() => setGuides(!guides)}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-ghost" style={{ flex: '1 1 90px', minHeight: 42, padding: '8px 4px' }} onClick={() => setGuides(!guides)}>
                 Прицел: {guides ? 'вкл' : 'выкл'}
               </button>
-              <button className="btn btn-ghost" style={{ flex: 1, padding: compact ? '7px 4px' : undefined }} onClick={() => setShowRules(true)}>
+              <button className="btn btn-ghost" style={{ flex: '1 1 90px', minHeight: 42, padding: '8px 4px' }} onClick={() => setShowRules(true)}>
                 Правила
               </button>
-              <button className="btn btn-ghost" style={{ flex: 1, padding: compact ? '7px 4px' : undefined }} disabled={busy || animating}
-                onClick={() => { if (window.confirm('Покинуть матч?')) { api.post('/api/billiard/leave', { gameId: gameIdRef.current }).catch(() => {}); setScreen('setup'); setState(null); } }}>
+              <button className="btn btn-ghost" style={{ flex: '1 1 110px', minHeight: 42, padding: '8px 4px' }}
+                onClick={() => setConfirmLeave(true)}>
                 Покинуть матч
               </button>
             </div>
@@ -705,6 +710,26 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
       )}
       </div>
     </div>
+    {confirmLeave && (
+      <div className="modal-backdrop" onClick={() => !leaving && setConfirmLeave(false)}>
+        <div className="modal" onClick={e => e.stopPropagation()}>
+          <h2>Покинуть матч?</h2>
+          <p className="muted">Матч будет завершён на сервере и засчитан как поражение, даже если сейчас ход соперника.</p>
+          <div className="btn-row">
+            <button className="btn btn-ghost" disabled={leaving} onClick={() => setConfirmLeave(false)}>Продолжить игру</button>
+            <button className="btn btn-red" disabled={leaving} onClick={async () => {
+              if (leaving) return;
+              setLeaving(true);
+              try { await api.post('/api/billiard/leave', { gameId: gameIdRef.current }); }
+              catch { /* сервер мог уже завершить матч */ }
+              try { localStorage.removeItem('lc-billiard-game'); } catch { /* noop */ }
+              setLeaving(false); setConfirmLeave(false);
+              setScreen('setup'); setState(null); void ctx.refresh();
+            }}>{leaving ? 'Выходим…' : 'Покинуть'}</button>
+          </div>
+        </div>
+      </div>
+    )}
     {showRules && <RulesOverlay mode={state?.mode ?? mode} onClose={() => setShowRules(false)} />}
     </GameShell>
   );

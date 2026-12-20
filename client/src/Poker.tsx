@@ -103,11 +103,28 @@ function handHint(hole: any[] | null, board: any[]): string {
   return board.length ? 'Старшая карта' : hole[0].rank === hole[1].rank ? 'Карманная пара' : 'Старшая карта';
 }
 
+const POKER_SETUP_KEY = 'lc-poker-setup';
+type PokerSetup = { botCount: number; difficulty: string; smallBlind: number; buyIn: number; tableTheme: string };
+const POKER_QUICK: PokerSetup = { botCount: 5, difficulty: 'normal', smallBlind: 10, buyIn: 1000, tableTheme: 'emerald' };
+function loadPokerSetup(): PokerSetup | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(POKER_SETUP_KEY) ?? 'null');
+    if (v && [3,4,5,6].includes(v.botCount) && [5,10,25,50].includes(v.smallBlind) && Number(v.buyIn) > 0) return v;
+  } catch { /* ignore */ }
+  return null;
+}
+const DIFF_RU: Record<string,string> = { easy: 'лёгкие боты', normal: 'обычные боты', hard: 'сложные боты' };
+const THEME_RU: Record<string,string> = { emerald: 'Изумруд', burgundy: 'Бордо', sapphire: 'Сапфир', black: 'Black Room' };
+
 export function Poker({ ctx }: { ctx: Ctx }) {
-  const [botCount, setBotCount] = useState(5);
-  const [difficulty, setDifficulty] = useState('normal');
-  const [smallBlind, setSmallBlind] = useState(10);
-  const [buyIn, setBuyIn] = useState(1000);
+  const [savedSetup, setSavedSetup] = useState<PokerSetup | null>(loadPokerSetup);
+  const [entryMode, setEntryMode] = useState<'quick' | 'last' | 'custom'>(() => loadPokerSetup() ? 'last' : 'quick');
+  const [botCount, setBotCount] = useState(() => savedSetup?.botCount ?? 5);
+  const [difficulty, setDifficulty] = useState(() => savedSetup?.difficulty ?? 'normal');
+  const [smallBlind, setSmallBlind] = useState(() => savedSetup?.smallBlind ?? 10);
+  const [buyIn, setBuyIn] = useState(() => savedSetup?.buyIn ?? 1000);
+  const [showStats, setShowStats] = useState(false);
+  const [showChat, setShowChat] = useState(false);
   const [session, setSession] = useState<any>(null);
   const [table, setTable] = useState<any>(null);
   const [busy, setBusy] = useState(false);
@@ -116,7 +133,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [botProfiles, setBotProfiles] = useState<any[]>([]);
   const [history, setHistory] = useState<any[]>([]);
-  const [tableTheme, setTableTheme] = useState('emerald');
+  const [tableTheme, setTableTheme] = useState(() => savedSetup?.tableTheme ?? 'emerald');
   const [message, setMessage] = useState('');
   const [botSpeed, setBotSpeedState] = useState<PokerBotSpeed>(loadBotSpeed);
   const [leaving, setLeaving] = useState(false);
@@ -160,8 +177,18 @@ export function Poker({ ctx }: { ctx: Ctx }) {
     playingSteps.current = false;
   };
 
+  const applySetup = (v: PokerSetup) => {
+    setBotCount(v.botCount); setDifficulty(v.difficulty);
+    setSmallBlind(v.smallBlind); setBuyIn(v.buyIn); setTableTheme(v.tableTheme);
+  };
+  const setupSummary = (v: PokerSetup) =>
+    `${v.botCount} ботов · ${DIFF_RU[v.difficulty] ?? v.difficulty} · блайнды ${v.smallBlind}/${v.smallBlind * 2} · бай-ин ${fmt(v.buyIn)} · стол «${THEME_RU[v.tableTheme] ?? v.tableTheme}»`;
+
   const start = async () => {
     if (busy || busyRef.current) return;
+    const setup: PokerSetup = { botCount, difficulty, smallBlind, buyIn, tableTheme };
+    try { localStorage.setItem(POKER_SETUP_KEY, JSON.stringify(setup)); } catch { /* ignore */ }
+    setSavedSetup(setup);
     busyRef.current = true;
     setBusy(true); setMessage('');
     try {
@@ -259,6 +286,28 @@ export function Poker({ ctx }: { ctx: Ctx }) {
       {!session && (
         <div className="card" style={{ marginTop: 12 }}>
           <h3 style={{ marginTop: 0 }}>Выберите стол</h3>
+          <div className="cat-row" role="tablist" aria-label="Способ входа">
+            <button className={`cat-chip ${entryMode === 'quick' ? 'active' : ''}`}
+              onClick={() => { setEntryMode('quick'); applySetup(POKER_QUICK); }}>Быстрая игра</button>
+            <button className={`cat-chip ${entryMode === 'last' ? 'active' : ''}`} disabled={!savedSetup}
+              onClick={() => { if (savedSetup) { setEntryMode('last'); applySetup(savedSetup); } }}>Последние настройки</button>
+            <button className={`cat-chip ${entryMode === 'custom' ? 'active' : ''}`}
+              onClick={() => setEntryMode('custom')}>Настроить стол</button>
+          </div>
+          {entryMode !== 'custom' ? (
+            <>
+              <div className="muted" style={{ margin: '8px 0', lineHeight: 1.5 }}>
+                {entryMode === 'quick' ? 'Быстрая игра: ' : 'Ваши последние настройки: '}
+                {setupSummary({ botCount, difficulty, smallBlind, buyIn, tableTheme })}.
+                Скорость ботов — {BOT_SPEEDS.find(([id]) => id === botSpeed)?.[1].toLowerCase()}.
+              </div>
+              <div className="cat-row">
+                {BOT_SPEEDS.map(([id, name]) => (
+                  <button key={id} className={`cat-chip ${botSpeed === id ? 'active' : ''}`} onClick={() => setBotSpeed(id)}>{name}</button>
+                ))}
+              </div>
+            </>
+          ) : (<>
           <div className="muted">Количество ботов</div>
           <div className="cat-row">
             {[3, 4, 5, 6].map(n => (
@@ -299,8 +348,9 @@ export function Poker({ ctx }: { ctx: Ctx }) {
           <div className="muted" style={{ fontSize: 12.5 }}>
             Боты сядут со стеками 85–100% от вашего бай-ина. Блайнды одинаковы для всех и не зависят от стека.
           </div>
-          <button className="btn btn-gold" disabled={busy} onClick={start} style={{ marginTop: 10 }}>
-            Сесть за стол · {fmt(buyIn)}
+          </>)}
+          <button className="btn btn-gold" disabled={busy} onClick={start} style={{ marginTop: 10, width: '100%' }}>
+            Сесть за стол · бай-ин {fmt(buyIn)}
           </button>
           {history.length > 0 && (
             <div style={{ marginTop: 14 }}>
@@ -322,8 +372,20 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               <button key={id} className={`cat-chip ${botSpeed === id ? 'active' : ''}`} onClick={() => setBotSpeed(id)}>{name}</button>
             ))}
           </div>
-          {/* Деньги раздельно: кошелёк ≠ стек ≠ банк ≠ мои ставки ≠ итог сессии */}
-          <div className="stat-grid" style={{ marginTop: 4 }}>
+          {/* Компактно: стек и банк одной строкой, детали — по кнопке */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+            <span style={{ fontWeight: 900 }}>Стек {fmt(me?.stack ?? 0)}</span>
+            <span className="muted">банк {fmt(table.pot ?? 0)}</span>
+            <span style={{ fontWeight: 800, color: (me?.stack ?? 0) - (session.buyIn ?? buyIn) >= 0 ? '#2ee6a8' : '#ff8a8e' }}>
+              итог {(me?.stack ?? 0) - (session.buyIn ?? buyIn) >= 0 ? '+' : ''}{fmt((me?.stack ?? 0) - (session.buyIn ?? buyIn))}
+            </span>
+            <button className="btn btn-ghost" style={{ padding: '5px 12px', fontSize: 12.5, marginLeft: 'auto' }}
+              aria-expanded={showStats} onClick={() => setShowStats(v => !v)}>
+              {showStats ? 'Скрыть детали' : 'Деньги подробно'}
+            </button>
+          </div>
+          {showStats && (<>
+          <div className="stat-grid" style={{ marginTop: 8 }}>
             <div className="stat-box"><b>{fmt(ctx.me.wallet?.chips ?? 0)}</b><span>кошелёк</span></div>
             <div className="stat-box"><b>{fmt(me?.stack ?? 0)}</b><span>стек за столом</span></div>
             <div className="stat-box"><b>{fmt(table.pot ?? 0)}</b><span>банк</span></div>
@@ -338,6 +400,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
           <div className="muted" style={{ fontSize: 12 }}>
             Ставки в банке уже не входят в стек: при выходе посреди раздачи возвращается только стек.
           </div>
+          </>)}
           <div className="poker-table" style={{ aspectRatio: '1 / 1.18', ...(tableTheme === 'burgundy' ? { filter: 'hue-rotate(-55deg) saturate(1.1)' } : tableTheme === 'sapphire' ? { filter: 'hue-rotate(65deg)' } : tableTheme === 'black' ? { filter: 'saturate(.35) brightness(.75)' } : {}) }} data-theme={tableTheme}>
             {/* Фиксированная зона банка в центре: фон-плашка, поверх мест (z 6),
                 места игроков по геометрии до неё не достают. */}
@@ -369,7 +432,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               const displayName = dedupeNames(table.players.map((x: any) => x.name))[i];
               return (
                 <div key={p.id} data-poker-seat className={`poker-seat ${p.isCurrent ? 'turn' : ''} ${p.folded ? 'folded' : ''}`}
-                  style={{ left: pos.left, top: pos.top, width: 58 }}>
+                  style={{ left: pos.left, top: pos.top, width: 76 }}>
                   <div style={{ display: 'flex', justifyContent: 'center', marginBottom: -10, minHeight: i === 0 ? 0 : 22, height: i === 0 ? 0 : 22, position: 'relative', zIndex: 1 }}>
                     {i !== 0 && p.holeCards && p.holeCards.map((c: any, ci: number) => (
                       <div key={ci} style={{ marginLeft: ci ? -12 : 0, transform: `rotate(${ci ? 7 : -7}deg)` }}>
@@ -389,7 +452,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                       : <Character appearance={botProfiles[i - 1]?.appearance} size={36} variant="avatar" bare />}
                     {p.isDealer && <span className="dealer-btn" style={{ position: 'absolute', right: 2, bottom: 0 }}>D</span>}
                   </div>
-                  <div className="pname" title={p.name} onClick={() => ctx.toast(p.name)} style={{ cursor: 'pointer' }}>{displayName}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
+                  <div className="pname" title={p.name} style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', wordBreak: 'break-word', lineHeight: 1.15, fontSize: 10.5 }}>{displayName}{p.isBot ? <span style={{ color: '#f0b429', fontWeight: 900 }}> · BOT</span> : null}</div>
                   <div className="pstack">{fmt(p.stack)}{p.allIn ? ' · ALL-IN' : ''}</div>
                   {p.betThisRound > 0 && (
                     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4 }}>
@@ -397,7 +460,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                       <span style={{ fontSize: 11, fontWeight: 900, color: '#ffe9b0', textShadow: '0 2px 6px #000' }}>{fmt(p.betThisRound)}</span>
                     </div>
                   )}
-                  {p.lastAction && <div className="pact" data-poker-action style={{ maxWidth: 58, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortAction(p.lastAction)}</div>}
+                  {p.lastAction && <div className="pact" data-poker-action style={{ maxWidth: 76, whiteSpace: 'normal', wordBreak: 'break-word' }}>{shortAction(p.lastAction)}</div>}
                 </div>
               );
             })}
@@ -436,8 +499,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
                   </div>
                 )}
                 <div className="btn-row" style={{ marginTop: 12 }}>
-                  <button className="btn btn-gold" disabled={busy || (me?.stack ?? 0) <= 0} onClick={next}>Следующая раздача</button>
-                  <button className="btn btn-ghost" disabled={leaving} onClick={leave}>{leaving ? 'Выходим…' : 'Покинуть стол'}</button>
+                  <button className="btn btn-gold" disabled={busy || (me?.stack ?? 0) <= 0} onClick={next} style={{ width: '100%' }}>Следующая раздача</button>
                 </div>
                 {(me?.stack ?? 0) <= 0 && <div className="muted" style={{ marginTop: 8 }}>Стек закончился — докупите фишки ниже или покиньте стол.</div>}
               </motion.div>
@@ -482,11 +544,11 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               Ход: {table.players[table.currentPlayer]?.name}…
             </div>
           )}
-          {/* Липкая панель выхода: выше bottomnav, правая полоса 68px свободна
-              под фиксированную кнопку чата — выход не перекрыт и всегда активен. */}
+          {/* Единственный выход со стола (возврат стека): липкая панель
+              в потоке страницы, ничего не перекрывает. */}
           <div style={{
-            position: 'sticky', bottom: 'calc(92px + env(safe-area-inset-bottom))', zIndex: 30,
-            marginTop: 12, paddingRight: 68,
+            position: 'sticky', bottom: 'calc(12px + env(safe-area-inset-bottom))', zIndex: 30,
+            marginTop: 12,
           }}>
             <button className="btn btn-red" disabled={leaving}
               style={{ width: '100%', boxShadow: '0 8px 24px rgba(0,0,0,.55)' }}
@@ -509,8 +571,14 @@ export function Poker({ ctx }: { ctx: Ctx }) {
               Докупить {fmt(buyIn)} фишек
             </button>
           )}
-          <ChatPanel ctx={ctx} scope="global" scopeId={`poker-solo-${session.sessionId}`}
-            botIds={botProfiles.slice(0, botCount).map((b: any) => b.id)} game="poker" compact />
+          <button className="btn btn-ghost" style={{ width: '100%', marginTop: 12 }}
+            aria-expanded={showChat} onClick={() => setShowChat(v => !v)}>
+            {showChat ? 'Скрыть чат стола' : 'Чат стола'}
+          </button>
+          {showChat && (
+            <ChatPanel ctx={ctx} scope="global" scopeId={`poker-solo-${session.sessionId}`}
+              botIds={botProfiles.slice(0, botCount).map((b: any) => b.id)} game="poker" compact />
+          )}
         </>
       )}
 
@@ -518,7 +586,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
         <div className="modal-backdrop">
           <div className="modal">
             <h2>Покинуть стол?</h2>
-            <p className="muted">Вы действительно хотите покинуть стол? Текущая рука будет сброшена. Фишки, уже внесённые в банк, останутся в раздаче.</p>
+            <p className="muted">Текущая рука будет сброшена. Вернётся стек {fmt(me?.stack ?? 0)} фишек; ваши ставки в этой раздаче ({fmt(me?.totalBet ?? 0)}) останутся в банке.</p>
             <div className="btn-row">
               <button className="btn btn-red" disabled={leaving} onClick={leave}>{leaving ? 'Выходим…' : 'Покинуть стол'}</button>
               <button className="btn btn-ghost" disabled={leaving} onClick={() => setConfirmLeave(false)}>Остаться</button>
@@ -526,8 +594,7 @@ export function Poker({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       )}
-      <div style={{ height: 56 }} aria-hidden />
-      <button className="btn btn-ghost" style={{ marginTop: 14, width: 'calc(100% - 68px)' }} onClick={() => setShowCombos(s => !s)}>
+      <button className="btn btn-ghost" style={{ marginTop: 14, width: '100%' }} onClick={() => setShowCombos(s => !s)}>
         {showCombos ? 'Скрыть комбинации' : 'Справочник комбинаций'}
       </button>
       {showCombos && (

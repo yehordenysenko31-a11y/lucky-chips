@@ -32,6 +32,7 @@ import {
 } from './ratings.js';
 import { randomBytes as randBytes9 } from 'node:crypto';
 import { registerWorld, WORLD_ACHIEVEMENTS, worldMetrics } from './world.js';
+import { registerSettings } from './settings.js';
 
 // 9.0: billiard shop items merge into the shared catalog (cosmetic only).
 const ALL_ITEMS = [...ITEMS, ...BILLIARD_ITEMS.filter(b => !ITEMS.some(i => i.id === b.id))];
@@ -1292,6 +1293,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     },
   });
   registerWorld(app, db);
+  // 10.6: account social/privacy settings (own additive table).
+  registerSettings(app, db, { body });
   // Client aliases for the ranked queue (Durak.tsx/Billiard.tsx poll these).
   app.get('/api/ranked/status', async (req) => {
     const q = db.prepare('SELECT * FROM ranked_queue WHERE user_id=?').get(req.user!.id) as any;

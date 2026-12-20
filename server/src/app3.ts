@@ -14,6 +14,7 @@ import {
 import { createTable, startHand, applyAction, botDecide, viewerView, type PokerTable, type PokerAction } from './poker.js';
 import { seedBots, botById, randomBots, botPublic, botReply, botEventLine, type BotProfile, type BotChatContext, type BotStatsContext } from './bots.js';
 import { randFloat } from './rng.js';
+import { canView } from './settings.js';
 
 export interface App3Ctx {
   body: (req: FastifyRequest) => Record<string, any>;
@@ -142,15 +143,23 @@ export function registerApp3(app: FastifyInstance, db: DB, ctx: App3Ctx) {
     const gid = Number((req.params as any).gameId);
     const u = db.prepare('SELECT * FROM users WHERE game_id=?').get(gid) as UserRow | undefined;
     if (u) {
+      // 10.6 privacy, enforced server-side.
+      const viewerId = req.user!.id;
+      const isFriend = !!db.prepare(`SELECT 1 FROM friends WHERE status='accepted' AND
+        ((user_id=? AND friend_id=?) OR (user_id=? AND friend_id=?))`).get(viewerId, u.id, u.id, viewerId);
+      if (!canView(db, u.id, viewerId, 'profile', isFriend))
+        return { profile: { gameId: u.game_id, nickname: u.nickname, private: true } };
+      const showStats = canView(db, u.id, viewerId, 'statistics', isFriend);
+      const showAch = canView(db, u.id, viewerId, 'achievements', isFriend);
       const stats = db.prepare(`SELECT
         (SELECT COUNT(*) FROM game_rounds WHERE user_id=? AND status='finished') rounds,
         (SELECT SUM(CASE WHEN payout>bet THEN 1 ELSE 0 END) FROM game_rounds WHERE user_id=? AND status='finished') wins,
         (SELECT COUNT(*) FROM user_achievements WHERE user_id=?) ach`).get(u.id, u.id, u.id) as any;
       const sc = db.prepare('SELECT title, showcase_achievements, showcase_items, showcase_background, showcase_outfit FROM settings WHERE user_id=?').get(u.id) as any;
-      return { profile: { ...publicUser(u), rounds: stats.rounds, wins: stats.wins ?? 0,
-        losses: Math.max(0, stats.rounds - (stats.wins ?? 0)),
-        winRate: stats.rounds ? Math.round(((stats.wins ?? 0) / stats.rounds) * 1000) / 10 : 0,
-        achievements: stats.ach,
+      return { profile: { ...publicUser(u), rounds: showStats ? stats.rounds : null, wins: showStats ? (stats.wins ?? 0) : null,
+        losses: showStats ? Math.max(0, stats.rounds - (stats.wins ?? 0)) : null,
+        winRate: showStats && stats.rounds ? Math.round(((stats.wins ?? 0) / stats.rounds) * 1000) / 10 : null,
+        achievements: showAch ? stats.ach : null,
         showcase: { achievements: JSON.parse(sc?.showcase_achievements || '[]'), items: JSON.parse(sc?.showcase_items || '[]'),
           background: sc?.showcase_background || '', outfit: sc?.showcase_outfit || '', title: sc?.title || '' } } };
     }

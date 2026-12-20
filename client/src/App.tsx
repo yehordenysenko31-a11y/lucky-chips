@@ -9,8 +9,11 @@ import { Hilo, Keno, Scratch, FortuneWheel } from './NewGames';
 import { Poker } from './Poker';
 import { DurakGame } from './Durak';
 import { BilliardGame } from './Billiard';
-import { Shop, Quests, Profile, Path } from './Screens';
-import { ProfileHub, type ProfileSection } from './Profile8';
+import { Shop, Quests, Profile, Path, MainMenu, type MenuTarget } from './Screens';
+import { SettingsScreen } from './Settings';
+import { QuickAccess, NpcPanel } from './QuickAccess';
+import { WORLD3D_OBJECTS } from './world3d/layout';
+import { ProfileHub, resolveProfileSection, type ProfileSection } from './Profile8';
 import {
   Registration, FriendsScreen, ChatPanel, RoomsLobby, OnlinePoker, OnlineRoulette,
   TournamentsScreen, LeaderboardsScreen, FeedScreen, HallsBar, flagOf,
@@ -33,6 +36,7 @@ const GAME_LIST = [
   { id: 'coin', nameKey: 'game.coin', desc: 'Орёл и решка · ×1.94', rtp: 97, cats: ['arcade'] },
   { id: 'durak', nameKey: 'game.durak', name: 'Дурак', desc: 'Подкидной и переводной · боты и онлайн · рейтинг', rtp: 0, cats: ['cards', 'table', 'online'] },
   { id: 'billiard', nameKey: 'game.billiard', name: 'Бильярд', desc: '8 Ball и 9 Ball · физика, боты и онлайн · рейтинг', rtp: 0, cats: ['table', 'online'] },
+  { id: 'wheel', nameKey: 'game.wheel', name: 'Колесо фортуны', desc: 'Вращения за активное время в игре', rtp: 0, cats: ['arcade'] },
 ];
 const CATS = [
   ['all', 'Все игры'], ['fav', '★ Избранное'], ['recent', 'Недавние'],
@@ -40,9 +44,16 @@ const CATS = [
   ['lottery', 'Лотереи'], ['online', 'Онлайн'],
 ] as const;
 type Tab = 'games' | 'shop' | 'character' | 'friends' | 'activities';
-// 10.0: world engine is a separate lazy chunk — the quick menu never loads it.
-const CasinoWorld = lazy(() => import('./world/World'));
-const World3DBeta = lazy(() => import('./world3d/World3D'));
+// 10.6: one 3D world, lazy chunk. The 2D world is out of the active bundle
+// (files stay in the repo for rollback, nothing imports them).
+const CasinoWorld3D = lazy(() => import('./world3d/World3D'));
+// 3D coords x[-36,36] z[-32,32] <-> server presence tiles 120x80.
+const toServerXY = (x: number, z: number) => ({ x: (x + 36) / 72 * 120, y: (z + 32) / 64 * 80 });
+const fromServerXY = (x: number, y: number) => ({ x: x / 120 * 72 - 36, z: y / 80 * 64 - 32 });
+const ROOM_TO_SERVER: Record<string, string> = {
+  entrance: 'entrance', hall: 'hall', main: 'game_hall', poker: 'poker', card: 'poker',
+  slots: 'slots', billiard: 'billiard', bar: 'bar', boutique: 'gallery', vip: 'vip',
+};
 
 export default function App() {
   const [me, setMe] = useState<any>(null);
@@ -64,11 +75,14 @@ export default function App() {
   const [publicProfileId, setPublicProfileId] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
   const [inWorld, setInWorld] = useState(false);
-  const [in3D, setIn3D] = useState(false);
   const [fromWorld, setFromWorld] = useState(false);
   const [shopCat, setShopCat] = useState<string | undefined>(undefined);
   const [menuSection, setMenuSection] = useState<string | null>(null);
   const [worldKey, setWorldKey] = useState(0);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [worldPlayers, setWorldPlayers] = useState<any[]>([]);
+  const worldApiRef = useRef<any>(null);
+  const worldChannelRef = useRef<number>(1);
   const [channels, setChannels] = useState<any[]>([]);
   const [unfinished, setUnfinished] = useState<any[]>([]);
   const [unfinishedBusy, setUnfinishedBusy] = useState(false);
@@ -78,6 +92,14 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem('lc-fav-order') ?? '[]'); } catch { return []; }
   });
   const toastTimer = useRef<number>();
+  // 10.5.1: game header / exit / level notice / mute
+  const [muted, setMutedState] = useState(false);
+  const [exitConfirm, setExitConfirm] = useState<string | null>(null);
+  const [levelNotice, setLevelNotice] = useState<number | null>(null);
+  const [levelDetail, setLevelDetail] = useState(false);
+  const exitingRef = useRef(false);
+  const prevLevelRef = useRef<number | null>(null);
+  const exitGameRef = useRef<() => void>(() => {});
   const gameRef = useRef<string | null>(null);
   gameRef.current = game;
   const fromWorldRef = useRef(false);
@@ -93,6 +115,16 @@ export default function App() {
     setMe(data);
     if (data.settings.language) setLangState(data.settings.language as Lang);
     audio.setVolumes(data.settings.musicEnabled ? data.settings.musicVolume : 0, data.settings.sfxVolume, data.settings.muted);
+    setMutedState(!!data.settings.muted);
+    const lvl = data.user?.level;
+    if (typeof lvl === 'number') {
+      if (prevLevelRef.current !== null && lvl > prevLevelRef.current) {
+        // During a round: small non-blocking notice only; detail on tap.
+        setLevelNotice(lvl);
+        if (!gameRef.current) setLevelDetail(true);
+      }
+      prevLevelRef.current = lvl;
+    }
     audio.setUiVolume(data.settings.uiVolume ?? 0.5);
     audio.setMusicEnabled(!!data.settings.musicEnabled);
     if (data.settings.musicVolume) audio.setMusicVolume(data.settings.musicVolume);
@@ -187,10 +219,7 @@ export default function App() {
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
     const bb = (tg as any)?.BackButton;
-    const onBack = () => {
-      setGame(null); setOnlineRoom(null); setShowRooms(null);
-      if (fromWorldRef.current) { fromWorldRef.current = false; setFromWorld(false); setInWorld(true); }
-    };
+    const onBack = () => exitGameRef.current();
     try { bb?.onClick?.(onBack); } catch { /* noop */ }
     return () => {
       window.removeEventListener('pointerdown', startAudio);
@@ -207,6 +236,74 @@ export default function App() {
     try { if (game || onlineRoom) bb?.show?.(); else bb?.hide?.(); } catch { /* noop */ }
     (audio as any).stopGameSounds?.();
   }, [game, tab]);
+
+  // 10.5.1: Telegram viewport + safe areas -> CSS vars (applied once via
+  // max(env(...), var) in styles.css), browser fallback = env()/dvh.
+  useEffect(() => {
+    const root = document.documentElement;
+    const apply = () => {
+      const w = tg as any;
+      const content = w?.contentSafeAreaInset;
+      const safe = w?.safeAreaInset;
+      const inset = content && (content.top || content.bottom) ? content : safe;
+      if (inset) {
+        root.style.setProperty('--tg-safe-top', `${Math.max(0, inset.top || 0)}px`);
+        root.style.setProperty('--tg-safe-bottom', `${Math.max(0, inset.bottom || 0)}px`);
+      }
+      const h = w?.viewportStableHeight || w?.viewportHeight;
+      if (h) root.style.setProperty('--app-height', `${h}px`);
+    };
+    apply();
+    const w = tg as any;
+    try {
+      w?.onEvent?.('viewportChanged', apply);
+      w?.onEvent?.('safeAreaChanged', apply);
+      w?.onEvent?.('contentSafeAreaChanged', apply);
+    } catch { /* older SDK */ }
+    const vv = window.visualViewport;
+    const onVv = () => {
+      // Keyboard: shrink app height so bottom controls stay reachable.
+      const kb = Math.max(0, window.innerHeight - (vv?.height ?? window.innerHeight));
+      root.style.setProperty('--kb', `${kb}px`);
+      if (kb > 80) root.style.setProperty('--app-height', `${vv!.height}px`);
+      else apply();
+    };
+    vv?.addEventListener('resize', onVv);
+    window.addEventListener('resize', apply);
+    return () => {
+      try {
+        w?.offEvent?.('viewportChanged', apply);
+        w?.offEvent?.('safeAreaChanged', apply);
+        w?.offEvent?.('contentSafeAreaChanged', apply);
+      } catch { /* noop */ }
+      vv?.removeEventListener('resize', onVv);
+      window.removeEventListener('resize', apply);
+    };
+  }, []);
+
+  // 10.6: online players in the 3D world via existing presence API.
+  useEffect(() => {
+    if (!inWorld || !me?.user?.registered) return;
+    let alive = true;
+    const mapPlayers = (rows: any[]) => (rows ?? [])
+      .filter((r: any) => r.gameId !== me.user.gameId)
+      .map((r: any) => ({ id: r.gameId, nickname: r.nickname, appearance: r.appearance,
+        equipped: r.equipped, ...fromServerXY(r.x, r.y) }));
+    const channel = Number(localStorage.getItem('lc-world-channel')) || undefined;
+    api.post('/api/world/enter', channel ? { channel } : {})
+      .then(r => { if (!alive) return; worldChannelRef.current = r.channel; setWorldPlayers(mapPlayers(r.players)); })
+      .catch(() => {});
+    const iv = window.setInterval(() => {
+      if (document.hidden) return;
+      api.get(`/api/world/state?channel=${worldChannelRef.current}`)
+        .then(r => { if (alive) setWorldPlayers(mapPlayers(r.players)); }).catch(() => {});
+    }, 2500);
+    return () => { alive = false; window.clearInterval(iv); };
+  }, [inWorld, worldKey, me?.user?.registered, me?.user?.gameId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const reportWorldPosition = useCallback((x: number, z: number, roomId: string) => {
+    const xy = toServerXY(x, z);
+    api.post('/api/world/move', { ...xy, room: ROOM_TO_SERVER[roomId] ?? 'hall', status: 'walking' }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!me?.user?.registered) return;
@@ -228,6 +325,17 @@ export default function App() {
   // silently restoring them inside a game. Server scopes by user, so a
   // foreign round can never appear here; the bet was already deducted at
   // round start and continuing never charges it again.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (exitConfirm) { setExitConfirm(null); return; }
+      if (menuSection) { setMenuSection(null); return; }
+      if (gameRef.current) exitGameRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [exitConfirm, menuSection]);
+
   useEffect(() => {
     if (!me?.user?.registered) return;
     const key = String(me.user.gameId ?? me.user.id ?? '');
@@ -253,6 +361,55 @@ export default function App() {
     <div className="muted">Загружаем Lucky Chips…</div></div>;
 
   const backToWorld = () => { setGame(null); setOnlineRoom(null); setShowRooms(null); setFromWorld(false); fromWorldRef.current = false; setInWorld(true); };
+  // 10.5.1: single exit path for every game (header, Esc, Telegram back).
+  const doExitGame = () => {
+    if (exitingRef.current) return;
+    exitingRef.current = true;
+    setExitConfirm(null);
+    const g = gameRef.current;
+    if (g === 'durak') {
+      const id = localStorage.getItem('lc-durak-game');
+      if (id) {
+        api.post('/api/durak/action', { gameId: id, action: 'leave' }).catch(() => {});
+        localStorage.removeItem('lc-durak-game');
+      }
+    }
+    if (g === 'billiard') {
+      const id = localStorage.getItem('lc-billiard-game');
+      if (id) api.post('/api/billiard/leave', { gameId: id }).catch(() => {});
+      localStorage.removeItem('lc-billiard-game');
+    }
+    setGame(null); setOnlineRoom(null); setShowRooms(null);
+    if (fromWorldRef.current) { fromWorldRef.current = false; setFromWorld(false); setInWorld(true); }
+    refresh().catch(() => {});
+    window.setTimeout(() => { exitingRef.current = false; }, 600);
+  };
+  const requestExitGame = async () => {
+    if (exitingRef.current || exitConfirm) return;
+    const g = gameRef.current;
+    if (!g && !onlineRoom) { doExitGame(); return; }
+    // Active party? durak/billiard keep a saved game id; round games are
+    // checked against the server's own active-round list.
+    let active = false;
+    if (g === 'durak') active = !!localStorage.getItem('lc-durak-game');
+    else if (g === 'billiard') active = !!localStorage.getItem('lc-billiard-game');
+    else if (g === 'poker') active = true; // stack at table / blinds
+    else if (['blackjack', 'mines', 'hilo', 'scratch'].includes(g ?? '')) {
+      try {
+        const r = await api.get('/api/games/active');
+        active = (r.active ?? []).some((a: any) => a.game === g);
+      } catch { active = false; }
+    }
+    if (active) setExitConfirm(g ?? 'game');
+    else doExitGame();
+  };
+  exitGameRef.current = () => { void requestExitGame(); };
+  const toggleMute = () => {
+    const next = !muted;
+    setMutedState(next);
+    audio.setMuted(next); // instant; stored volumes are preserved
+    api.post('/api/settings', { muted: next }).catch(() => {});
+  };
   const ctx: Ctx = { me, config, refresh, toast, back: () => {
     if (fromWorld) { backToWorld(); return; }
     setGame(null); setOnlineRoom(null); setShowRooms(null);
@@ -298,7 +455,6 @@ export default function App() {
   };
   const worldOpenGame = (id: string) => {
     setInWorld(false); setFromWorld(true); fromWorldRef.current = true;
-    if (id === 'wheel') { setTab('activities'); setActivityView('wheel'); setGame(null); return; }
     setTab('games'); openGame(id);
   };
   const worldOpenShop = (category: string) => {
@@ -314,10 +470,35 @@ export default function App() {
   // closing returns to the exact same spot.
   const openMenu = (section: string = 'menu') => {
     audio.click(); haptic('light');
-    setMenuSection(section === 'profile' ? 'character' : section);
+    if (['profile', 'character', 'wardrobe', 'achievements', 'history', 'operations', 'competitions'].includes(section)) {
+      setProfileSection(resolveProfileSection(section));
+      setMenuSection('character');
+    } else setMenuSection(section);
     if (section === 'server') api.get('/api/world/channels').then(r => setChannels(r.channels ?? [])).catch(() => {});
   };
   const closeMenu = () => { setMenuSection(null); refresh().catch(() => {}); };
+  // 10.5.1: MainMenu targets -> existing screens / profile tabs directly.
+  // World stays mounted under the overlay, so position is preserved.
+  const handleMenuTarget = (target: MenuTarget) => {
+    audio.click(); haptic('light');
+    switch (target) {
+      case 'profile': case 'wardrobe': case 'achievements':
+      case 'history': case 'operations':
+        setProfileSection(resolveProfileSection(target)); setMenuSection('character'); break;
+      case 'tournaments':
+        setProfileSection(resolveProfileSection('competitions')); setMenuSection('character'); break;
+      case 'settings': setMenuSection('settings'); break;
+      case 'inventory': setMenuSection('inventory'); break;
+      case 'rewards': setMenuSection('rewards'); break;
+      case 'quests': setMenuSection('quests'); break;
+      case 'wheel': setMenuSection(null); worldOpenGame('wheel'); break;
+      case 'friends': case 'messages': setFriendsView(target === 'messages' ? 'chat' : 'friends'); setMenuSection('friends'); break;
+      case 'rating': setMenuSection('rating'); break;
+      case 'notifications': setMenuSection('notifications'); break;
+      case 'help': setMenuSection('help'); break;
+      case 'rules': setMenuSection('rules'); break;
+    }
+  };
   const chooseChannel = (id: number) => {
     try { localStorage.setItem('lc-world-channel', String(id)); } catch { /* noop */ }
     setMenuSection(null); setWorldKey(k => k + 1); toast(`Сервер Casino #${id}`);
@@ -347,8 +528,12 @@ export default function App() {
     : GAME_LIST.filter(g => g.cats.includes(cat)))
     .filter(g => !(config?.disabledGames ?? []).includes(g.id));
 
+  const mode = inWorld ? 'world' : game ? 'game' : 'menu';
+  const gameTitle = game
+    ? ((GAME_LIST.find(g => g.id === game) as any)?.name ?? t(lang, GAME_LIST.find(g => g.id === game)?.nameKey ?? ''))
+    : '';
   return (
-    <div>
+    <div className={`mode-${mode}`} data-mode={mode}>
       <div className="topbar">
         <button className="avatar-chip" onClick={() => { if (!worldDisabled && !game) openMenu('character'); else { setTab('character'); setCharacterView('card'); setProfileSection('card'); setGame(null); } }} aria-label="Профиль"
           style={{ border: `2px solid ${items.find(i => i.id === me.equipped.frame)?.visual.c2 ?? 'rgba(212,175,55,.6)'}`, borderRadius: '50%' }}>
@@ -372,7 +557,7 @@ export default function App() {
           <div className="pill pearl">💎 {fmt(me.wallet.pearls)}</div>
         </div>
         <button className="icon-btn" aria-label="Колесо фортуны"
-          onClick={() => { if (!worldDisabled && !game) worldOpenGame('wheel'); else { setTab('activities'); setActivityView('wheel'); setGame(null); } }}>🎡</button>
+          onClick={() => { if (!worldDisabled && !game) worldOpenGame('wheel'); else { setTab('games'); openGame('wheel'); } }}>🎡</button>
         <button className="icon-btn" aria-label="Ежедневный бонус"
           onClick={() => { if (!worldDisabled && !game) openMenu('rewards'); else { setTab('activities'); setActivityView('quests'); setGame(null); } }}>
           🎁<span className="dot" />
@@ -396,6 +581,19 @@ export default function App() {
         </div>
       )}
 
+      {game && (
+        <div className="game-header">
+          <button className="gh-back" onClick={() => void requestExitGame()} aria-label="Назад в мир">
+            ←<span className="gh-back-label"> Назад</span>
+          </button>
+          <div className="gh-title">{gameTitle}</div>
+          <div className="gh-balance"><Chip value={100} size={16} /> {fmt(me.wallet.chips)}</div>
+          <button className="gh-icon" onClick={toggleMute} aria-label={muted ? 'Включить звук' : 'Выключить звук'}>
+            {muted ? '🔇' : '🔊'}
+          </button>
+          <button className="gh-icon" onClick={() => openMenu('settings')} aria-label="Настройки">⚙️</button>
+        </div>
+      )}
       <AnimatePresence mode="wait">
         <motion.main key={tab + (game ?? '') + (onlineRoom?.id ?? '') + activityView + friendsView}
           initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
@@ -527,6 +725,7 @@ export default function App() {
           {tab === 'games' && game === 'coin' && <CoinFlip ctx={ctx} />}
           {tab === 'games' && game === 'durak' && <DurakGame ctx={ctx} />}
           {tab === 'games' && game === 'billiard' && <BilliardGame ctx={ctx} />}
+          {tab === 'games' && game === 'wheel' && <FortuneWheel ctx={ctx} />}
 
           {tab === 'shop' && <Shop ctx={ctx} items={items} initialCat={shopCat} />}
           {tab === 'character' && (
@@ -592,35 +791,42 @@ export default function App() {
         </motion.main>
       </AnimatePresence>
 
-      {fromWorld && !inWorld && (
-        <button onClick={backToWorld} style={{
-          position: 'fixed', left: 12, bottom: 118, zIndex: 60, padding: '10px 14px', borderRadius: 14,
-          border: '1px solid rgba(212,175,55,.8)', background: 'rgba(16,13,24,.92)', color: '#f5e7c1',
-          fontWeight: 900, fontSize: 13.5, cursor: 'pointer', boxShadow: '0 8px 24px rgba(0,0,0,.5)',
-        }}>🏛 Вернуться в Grand Casino</button>
-      )}
       {inWorld && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 70, background: '#0a0812' }}>
+        <div style={{ position: 'fixed', inset: 0, zIndex: 70, background: '#070b18' }}>
           <Suspense fallback={<div style={{ textAlign: 'center', marginTop: '40vh', color: '#f5e7c1' }}>
             <div style={{ fontSize: 44 }}>🏛</div>Открываем Grand Casino…</div>}>
-            <CasinoWorld key={worldKey} ctx={ctx} me={me}
+            <CasinoWorld3D key={worldKey} ctx={ctx} me={me} items={items}
+              players={worldPlayers}
+              onApi={(a: any) => { worldApiRef.current = a; (window as any).__lcWorldApi = a; }}
+              onPosition={reportWorldPosition}
               onExit={() => openMenu('menu')}
-              onOpenGame={worldOpenGame} onOpenShop={worldOpenShop}
-              {...({ onOpenMenu: openMenu } as any)} />
+              onOpenMenu={openMenu}
+              onOpenShop={() => openMenu('inventory')}
+              onOpenGame={worldOpenGame} />
           </Suspense>
+          {/* compact panel over 3D: quick access / chat / NPC, clear of joystick+minimap */}
+          <div style={{ position: 'absolute', top: 64, left: 12, display: 'flex', flexDirection: 'column', gap: 7, zIndex: 75 }}>
+            {([['⚡', 'Игры', () => setQuickOpen(true)],
+               ['💬', 'Чат', () => { setFriendsView('chat'); openMenu('friends'); }],
+               ['👥', 'NPC', () => openMenu('npc')]] as const).map(([icon, label, fn]) => (
+              <button key={label} onClick={fn} aria-label={label} style={{
+                background: 'rgba(16,12,28,.78)', color: '#f5e7c1', border: '1px solid rgba(212,175,55,.45)',
+                borderRadius: 12, padding: '8px 11px', fontWeight: 800, fontSize: 13.5, cursor: 'pointer',
+                backdropFilter: 'blur(6px)', textAlign: 'left',
+              }}>{icon} {label}</button>
+            ))}
+          </div>
         </div>
       )}
-
-
-      {in3D && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 80, background: '#0a0d18' }}>
-          <Suspense fallback={<div style={{ textAlign: 'center', marginTop: '40vh', color: '#f5e7c1' }}>
-            <div style={{ fontSize: 44 }}>🧊</div>Загружаем 3D World Beta…</div>}>
-            <World3DBeta ctx={ctx} me={me}
-              onExit={() => { setIn3D(false); if (!worldDisabled) setInWorld(true); }}
-              onOpenGame={(id: string) => { setIn3D(false); worldOpenGame(id); }} />
-          </Suspense>
-        </div>
+      {quickOpen && inWorld && (
+        <QuickAccess
+          games={GAME_LIST.map(g => ({ id: g.id, name: (g as any).name ?? t(lang, g.nameKey), desc: g.desc, cats: g.cats }))}
+          favorites={favorites} recent={recent} disabled={config?.disabledGames ?? []}
+          onToggleFav={toggleFav}
+          onTeleport={(o) => worldApiRef.current?.teleportTo(o)}
+          onRoute={(o) => worldApiRef.current?.routeTo(o)}
+          onPlay={(id) => { setQuickOpen(false); worldOpenGame(id); }}
+          onClose={() => setQuickOpen(false)} />
       )}
 
       {menuSection && (
@@ -631,53 +837,50 @@ export default function App() {
                 <button className="icon-btn" aria-label="Назад в меню" onClick={() => setMenuSection('menu')}>‹</button>
               )}
               <div style={{ fontSize: 20, fontWeight: 900, flex: 1 }}>
-                {{ menu: 'Меню', character: 'Персонаж', inventory: 'Инвентарь и магазин', achievements: 'Достижения',
+                {{ menu: 'Меню', character: 'Профиль', inventory: 'Инвентарь и магазин', achievements: 'Достижения',
                    quests: 'Задания', friends: 'Друзья', rating: 'Рейтинг', rewards: 'Ежедневные награды',
                    operations: 'История операций', settings: 'Настройки', server: 'Выбор сервера',
-                   help: 'Помощь', rules: 'Правила игры', notifications: 'Уведомления', tournaments: 'Турниры' }[menuSection] ?? 'Меню'}
+                   help: 'Помощь', rules: 'Правила игры', notifications: 'Уведомления', tournaments: 'Турниры', npc: 'Персонажи казино' }[menuSection] ?? 'Меню'}
               </div>
               <button className="icon-btn" aria-label="Закрыть меню" onClick={closeMenu}>✕</button>
             </div>
             {menuSection === 'menu' && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(150px,1fr))', gap: 10 }}>
-                {([['character', '👤', 'Персонаж'], ['inventory', '🎒', 'Инвентарь'], ['achievements', '🏅', 'Достижения'],
-                   ['quests', '🎯', 'Задания'], ['friends', '👥', 'Друзья'], ['rating', '👑', 'Рейтинг'],
-                   ['rewards', '🎁', 'Награды'], ['operations', '🧾', 'Операции'], ['settings', '⚙️', 'Настройки'],
-                   ['server', '🌐', 'Сервер'], ['help', '🛟', 'Помощь'], ['rules', '📖', 'Правила']] as const).map(([id, icon, name]) => (
-                  <button key={id} className="card" style={{ textAlign: 'left', cursor: 'pointer', padding: 16 }}
-                    onClick={() => openMenu(id)}>
-                    <div style={{ fontSize: 26 }}>{icon}</div>
-                    <div style={{ fontWeight: 900, marginTop: 6 }}>{name}</div>
+              <div>
+                <MainMenu ctx={ctx} onNavigate={handleMenuTarget} />
+                <div style={{ display: 'flex', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+                  <button className="btn btn-gold" style={{ flex: '1 1 200px' }} onClick={closeMenu}>
+                    🏛 Вернуться в мир
                   </button>
-                ))}
-                <button className="card" style={{ textAlign: 'left', cursor: 'pointer', padding: 16, borderColor: 'rgba(212,175,55,.7)' }}
-                  onClick={closeMenu}>
-                  <div style={{ fontSize: 26 }}>🏛</div>
-                  <div style={{ fontWeight: 900, marginTop: 6 }}>Вернуться в казино</div>
-                </button>
-                <button className="card" style={{ textAlign: 'left', cursor: 'pointer', padding: 16, borderColor: 'rgba(120,190,255,.7)' }}
-                  onClick={() => { setMenuSection(null); setIn3D(true); }}>
-                  <div style={{ fontSize: 26 }}>🧊</div>
-                  <div style={{ fontWeight: 900, marginTop: 6 }}>3D World Beta</div>
-                  <div className="muted" style={{ fontSize: 12.5 }}>Экспериментальный 3D-мир: вход, холл, покер</div>
-                </button>
+                  <button className="btn btn-ghost" style={{ flex: '1 1 200px' }} onClick={() => openMenu('server')}>
+                    🌐 Сервер
+                  </button>
+                </div>
               </div>
             )}
             {menuSection === 'character' && (
-              <ProfileHub ctx={ctx} items={items} section="card" setSection={() => {}}
+              <ProfileHub ctx={ctx} items={items} section={profileSection} setSection={setProfileSection}
                 onNavigate={(target) => {
-                  if (target === 'friends' || target === 'messages') openMenu('friends');
-                  else if (target === 'tournaments') openMenu('rating');
-                  else if (target === 'support') openMenu('help');
+                  if (target === 'friends' || target === 'messages') { setFriendsView(target === 'messages' ? 'chat' : 'friends'); openMenu('friends'); }
+                  else if (target === 'tournaments') { setProfileSection(resolveProfileSection('competitions')); }
+                  else if (target === 'support') setProfileSection('support');
                   else if (target === 'games') closeMenu();
                 }} />
             )}
             {menuSection === 'inventory' && <Shop ctx={ctx} items={items} initialCat={shopCat} />}
-            {menuSection === 'settings' && (
-              <button className="btn btn-gold" style={{ width: '100%', marginBottom: 12 }}
-                onClick={() => { setMenuSection(null); setIn3D(true); }}>🧊 Открыть 3D World Beta</button>
-            )}
-            {(menuSection === 'achievements' || menuSection === 'settings') && <Profile ctx={ctx} items={items} />}
+            {menuSection === 'settings' && <SettingsScreen ctx={ctx} />}
+            {menuSection === 'npc' && <NpcPanel onAction={(a: any) => {
+              if (a.id === 'open_game' && a.game) { setMenuSection(null); worldOpenGame(a.game); }
+              else if (a.id === 'open_shop') openMenu('inventory');
+              else if (a.id === 'open_bonus') openMenu('rewards');
+              else if (a.id === 'show_route') {
+                const roomObjs: Record<string, string> = { game_hall: 'roulette', poker: 'poker', slots: 'slots',
+                  billiard: 'billiard', bar: 'bar', gallery: 'shop', vip: 'vip', hall: 'wheel', entrance: 'rewards' };
+                const obj = WORLD3D_OBJECTS.find(o => o.id.startsWith(roomObjs[a.room] ?? ''));
+                setMenuSection(null);
+                if (obj) worldApiRef.current?.routeTo(obj);
+                toast('Маршрут построен на мини-карте');
+              } else toast(a.label ?? '');
+            }} />}
             {menuSection === 'quests' && <Quests ctx={ctx} />}
             {menuSection === 'rewards' && (<><Quests ctx={ctx} /><Path ctx={ctx} items={items} /></>)}
             {menuSection === 'friends' && (
@@ -701,14 +904,14 @@ export default function App() {
             {menuSection === 'rating' && (<><LeaderboardsScreen ctx={ctx} items={items} /><TournamentsScreen ctx={ctx} /></>)}
             {menuSection === 'tournaments' && <TournamentsScreen ctx={ctx} />}
             {menuSection === 'operations' && (
-              <ProfileHub ctx={ctx} items={items} section="operations" setSection={() => {}} />
+              <ProfileHub ctx={ctx} items={items} section="operations" setSection={(sec) => { setProfileSection(sec); setMenuSection('character'); }} />
             )}
             {menuSection === 'notifications' && (
-              <ProfileHub ctx={ctx} items={items} section="notifications" setSection={() => {}}
+              <ProfileHub ctx={ctx} items={items} section="notifications" setSection={(sec) => { setProfileSection(sec); setMenuSection('character'); }}
                 onNavigate={() => openMenu('friends')} />
             )}
             {menuSection === 'help' && (
-              <ProfileHub ctx={ctx} items={items} section="support" setSection={() => {}} />
+              <ProfileHub ctx={ctx} items={items} section="support" setSection={(sec) => { setProfileSection(sec); setMenuSection('character'); }} />
             )}
             {menuSection === 'server' && (
               <div className="card">
@@ -797,6 +1000,41 @@ export default function App() {
         </div>
       )}
 
+      {exitConfirm && (
+        <div className="modal-backdrop" style={{ zIndex: 125 }}>
+          <div className="modal" role="dialog" aria-label="Покинуть партию">
+            <h1 style={{ fontSize: 20 }}>Покинуть партию?</h1>
+            <p className="muted">
+              {exitConfirm === 'durak' && 'При выходе текущая партия будет засчитана как поражение.'}
+              {exitConfirm === 'poker' && 'Остаток стека вернётся в кошелёк, текущая ставка в раздаче будет потеряна.'}
+              {exitConfirm === 'billiard' && 'Матч будет завершён на сервере, ставка — по правилам матча.'}
+              {!['durak', 'poker', 'billiard'].includes(exitConfirm) && 'Незавершённый раунд останется доступным для продолжения, ставка повторно не спишется.'}
+            </p>
+            <div className="btn-row">
+              <button className="btn btn-emerald" onClick={() => setExitConfirm(null)}>Продолжить игру</button>
+              <button className="btn btn-red" onClick={doExitGame}>Покинуть</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {levelNotice !== null && !levelDetail && (
+        <button className="level-toast" onClick={() => setLevelDetail(true)}>
+          ⭐ Уровень {levelNotice}!
+        </button>
+      )}
+      {levelNotice !== null && levelDetail && (
+        <div className="modal-backdrop" style={{ zIndex: 126 }}>
+          <div className="modal" role="dialog" aria-label="Повышение уровня">
+            <div style={{ fontSize: 48 }}>⭐</div>
+            <h1>Уровень {levelNotice}!</h1>
+            <p className="muted">Награда за уровень ждёт в разделе наград.</p>
+            <div className="btn-row">
+              <button className="btn btn-gold" onClick={() => { setLevelNotice(null); setLevelDetail(false); openMenu('rewards'); }}>Забрать награду</button>
+              <button className="btn btn-ghost" onClick={() => { setLevelNotice(null); setLevelDetail(false); }}>Позже</button>
+            </div>
+          </div>
+        </div>
+      )}
       {breakReminder && (
         <div className="modal-backdrop">
           <div className="modal">

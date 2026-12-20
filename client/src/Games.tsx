@@ -165,14 +165,15 @@ async function restoreRound(game: string, apply: (snap: any) => void) {
   } catch { if (snap?.roundId && !snap.finished) apply(snap); }
 }
 
-export function GameShell({ ctx, title, rtp, children }: { ctx: Ctx; title: string; rtp?: number; children: React.ReactNode }) {
+export function GameShell({ title, rtp, children }: { ctx: Ctx; title: string; rtp?: number; children: React.ReactNode }) {
+  // 10.5.1: выход и название — единая шапка игры в App. GameShell больше
+  // не рисует собственную кнопку возврата/заголовок (дубли перекрывали игры),
+  // остаётся только строка RTP, если она задана.
   return (
-    <div>
-      <button className="back-btn" onClick={ctx.back}>‹ Все игры</button>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-        <h1 style={{ margin: 0 }}>{title}</h1>
-        {rtp !== undefined && rtp > 0 && <span className="muted">RTP ≈ {rtp}%</span>}
-      </div>
+    <div aria-label={title}>
+      {rtp !== undefined && rtp > 0 && (
+        <div className="muted" style={{ fontSize: 12.5, margin: '2px 0 6px' }}>RTP ≈ {rtp}%</div>
+      )}
       {children}
     </div>
   );
@@ -219,6 +220,7 @@ export function Blackjack({ ctx }: { ctx: Ctx }) {
   const [bet, setBet] = useStoredBet('blackjack', 10);
   const [state, setState] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [showFair, setShowFair] = useState(false);
   const active = state && !state.finished;
   useEffect(() => { void restoreRound('blackjack', s => { setState(s); if (s.bet) setBet(s.bet); }); }, []);
   const applyState = (r: any) => {
@@ -584,6 +586,7 @@ export function Mines({ ctx }: { ctx: Ctx }) {
   const [mines, setMines] = useState(3);
   const [state, setState] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [showFair, setShowFair] = useState(false);
   const active = state && !state.finished;
   useEffect(() => { void restoreRound('mines', s => { setState(s); if (s.bet) setBet(s.bet); if (s.mines) setMines(s.mines); }); }, []);
   const applyState = (r: any) => {
@@ -659,10 +662,21 @@ export function Mines({ ctx }: { ctx: Ctx }) {
             💎 яркие — открытые вами, приглушённые — оставшиеся кристаллы
           </div>
         )}
-        {state?.finished && (
-          <div className="fair-box">
-            Provably fair · hash: {state.serverSeedHash}<br />
-            server seed: {state.serverSeed} · client seed: {state.clientSeed} · nonce: {state.nonce}
+        {state?.serverSeedHash && (
+          <div style={{ marginTop: 8 }}>
+            <button className="btn btn-ghost" style={{ width: '100%', padding: '8px 12px', fontSize: 13 }}
+              aria-expanded={showFair} onClick={() => setShowFair(v => !v)}>
+              {showFair ? 'Скрыть проверку честности' : 'Проверить честность'}
+            </button>
+            {showFair && (
+              <div className="fair-box" style={{ marginTop: 8, wordBreak: 'break-all' }}>
+                Хеш серверного сида (зафиксирован до раунда): {state.serverSeedHash}
+                {state.finished && (<>
+                  <br />server seed: {state.serverSeed} · client seed: {state.clientSeed} · nonce: {state.nonce}
+                </>)}
+                {!state.finished && <div className="muted">Сам сид откроется после завершения раунда — сверьте, что его хеш совпадает.</div>}
+              </div>
+            )}
           </div>
         )}
       </div>

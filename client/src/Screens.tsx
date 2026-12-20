@@ -111,6 +111,70 @@ export function safeText(raw: unknown, fallback = ''): string {
   return !str || TECHNICAL_RE.test(str) ? fallback : str;
 }
 
+/* ---------- Централизованные человеческие названия ----------
+ * Любой внутренний ключ (world_visits_50, hilo:303, ledger, daily_bonus…)
+ * проходит через humanLabel и никогда не показывается игроку сырым. */
+export const HUMAN_LABELS: Record<string, string> = {
+  ledger: 'История операций', daily_bonus: 'Ежедневный бонус',
+  level_reward: 'Награда за уровень', achievement: 'Достижение',
+  quest: 'Награда за задание', rescue: 'Помощь казино', wheel: 'Колесо фортуны',
+  start_bonus: 'Стартовый бонус', shop: 'Покупка в магазине', bet: 'Ставка',
+  payout: 'Выплата', tournament_prize: 'Приз турнира', tournament_entry: 'Взнос в турнир',
+  promocode: 'Промокод', referral: 'Реферальная награда', referral_bonus: 'Реферальная награда',
+  admin_grant: 'Компенсация администрации', collection_bonus: 'Бонус коллекции',
+  scratch_buy: 'Покупка скретч-билета', scratch_payout: 'Выигрыш скретч-билета',
+  poker_buyin: 'Бай-ин покера', poker_cashout: 'Возврат стека покера',
+  durak_bet: 'Ставка в дураке', durak_win: 'Выигрыш в дураке',
+  billiard_bet: 'Ставка в бильярде', billiard_payout: 'Выигрыш в бильярде',
+  world_drink: 'Напиток в баре', vip_pass: 'VIP-пропуск', nickname: 'Смена никнейма',
+};
+const HUMAN_GAMES: Record<string, string> = {
+  poker: 'Покер', blackjack: 'Блэкджек', hilo: 'Hi-Lo', roulette: 'Рулетка',
+  slots: 'Gold Seven', keno: 'Кено', scratch: 'Скретч', mines: 'Мины',
+  plinko: 'Плинко', dice: 'Кости', coin: 'Орёл и решка', wheel: 'Колесо фортуны',
+  durak: 'Дурак', billiard: 'Бильярд', billiard8: 'Бильярд 8 Ball', billiard9: 'Бильярд 9 Ball',
+};
+const ACH_PATTERNS: [RegExp, (n: string) => string][] = [
+  [/^world_visits_(\d+)$/, n => `Достижение «${n} посещений казино»`],
+  [/^(?:wins|win)_(\d+)$/, n => `Достижение «${n} побед»`],
+  [/^(?:rounds|games|played)_(\d+)$/, n => `Достижение «${n} раундов»`],
+  [/^level_(\d+)$/, n => `Достижение «Уровень ${n}»`],
+  [/^(?:friends)_(\d+)$/, n => `Достижение «${n} друзей»`],
+  [/^(?:items|collection)_(\d+)$/, n => `Достижение «${n} предметов»`],
+  [/^(?:streak)_(\d+)$/, n => `Достижение «Серия из ${n}»`],
+];
+/** Внутренний ключ -> человеческий текст. Никогда не возвращает
+ *  undefined/null/[object Object]/snake_case. */
+export function humanLabel(raw: unknown, items?: Item[], fallback = 'Событие'): string {
+  if (raw == null) return fallback;
+  if (typeof raw === 'object') {
+    const o: any = raw;
+    const inner = o.name ?? o.title ?? o.label ?? o.id ?? o.type ?? o.bonus;
+    return inner == null || inner === raw ? fallback : humanLabel(inner, items, fallback);
+  }
+  const str = String(raw).trim();
+  if (!str || TECHNICAL_RE.test(str)) return fallback;
+  if (HUMAN_LABELS[str]) return HUMAN_LABELS[str];
+  if (HUMAN_GAMES[str]) return HUMAN_GAMES[str];
+  for (const [re, make] of ACH_PATTERNS) { const m = str.match(re); if (m) return make(m[1]); }
+  const round = str.match(/^([a-z][a-z0-9_]*)[:#](\d+)$/i); // hilo:303
+  if (round) return `${HUMAN_GAMES[round[1].toLowerCase()] ?? humanLabel(round[1], items, 'Игра')} · Раунд №${round[2]}`;
+  if (str.includes(':')) return formatRewardLabel(str, items, fallback);
+  if (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(str)) {
+    const tail = str.match(/^(.*)_(\d+)$/);
+    return tail ? `${prettifyId(tail[1])} · ${tail[2]}` : prettifyId(str);
+  }
+  return str;
+}
+/** true, если строка выглядит как внутренний ключ, а не текст для игрока. */
+export function isTechnicalLabel(raw: unknown): boolean {
+  if (raw == null || typeof raw === 'object') return true;
+  const str = String(raw).trim();
+  return !str || TECHNICAL_RE.test(str)
+    || /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(str)
+    || /^[a-z][a-z0-9_]*:\S+$/.test(str);
+}
+
 /* ---------- Предпочтения ставок (localStorage) ----------
  * Формат (игры читают именно это):
  *   lc-bet-prefs = JSON {defaultBet, rememberLast, alwaysMin,
@@ -671,7 +735,9 @@ export function ArchetypeGallery({ ctx }: { ctx: Ctx }) {
   );
 }
 
-export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
+export type ProfileView = 'character' | 'achievements' | 'settings' | 'all';
+export function Profile({ ctx, items, view = 'all' }: { ctx: Ctx; items: Item[]; view?: ProfileView }) {
+  const show = (v: ProfileView) => view === 'all' || view === v;
   const me = ctx.me;
   const s = me.settings;
   const [nickname, setNickname] = useState('');
@@ -718,7 +784,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
 
   return (
     <div>
-      <h1>Профиль</h1>
+      {view === 'all' && <h1>Профиль</h1>}
+      {show('character') && (<>
       <div className="card" style={{ textAlign: 'center' }}>
         <Character appearance={me.user.appearance} equipped={me.equipped} items={items} size={196} />
         <div style={{ fontWeight: 900, fontSize: 20, marginTop: 10 }}>{me.user.nickname}</div>
@@ -838,6 +905,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         })}
       </div>
 
+      </>)}
+      {show('achievements') && (<>
       <div className="section-title">Достижения · {unlockedCount} из {me.achievements.length}</div>
       <div className="muted" style={{ marginBottom: 8 }}>Нажмите на достижение, чтобы закрепить его в профиле (до 5).</div>
       <div className="ach-grid">
@@ -855,7 +924,7 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
               borderColor: `hsl(${hue} 80% 62% / .65)`,
               filter: a.unlocked ? undefined : 'grayscale(.75)',
             }}>{a.icon ?? '🏅'}</div>
-            <div style={{ fontWeight: 800, fontSize: 13.5 }}>{safeText(a.name, 'Достижение')}</div>
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>{isTechnicalLabel(a.name) ? humanLabel(a.id ?? a.name) : safeText(a.name, 'Достижение')}</div>
             <div className="muted" style={{ fontSize: 12 }}>{safeText(a.desc)}</div>
             <div className="progress" style={{ margin: '7px 0 4px' }}>
               <div style={{ width: `${Math.min(100, (a.progress ?? 0) / a.target * 100)}%` }} />
@@ -885,6 +954,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         </>
       )}
 
+      </>)}
+      {show('settings') && (<>
       <div className="section-title">Ставки</div>
       <div className="card">
         <div className="muted" style={{ marginBottom: 8 }}>
@@ -989,6 +1060,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           setLang={async (l) => { await saveSettings({ language: l }); }} />
       </div>
 
+      </>)}
+      {show('character') && (<>
       <ArchetypeGallery ctx={ctx} />
 
       <div className="section-title">Персонаж</div>
@@ -1003,7 +1076,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
       </div>
 
       <PlayerCard ctx={ctx} items={items} />
-
+      </>)}
+      {show('settings') && (<>
       <div className="section-title">Приватность и общение</div>
       <div className="card">
         <div className="setting-row">
@@ -1090,7 +1164,8 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
         )}
       </div>
 
-      {history.length > 0 && (
+      </>)}
+      {view === 'all' && history.length > 0 && (
         <>
           <div className="section-title">История раундов</div>
           <div className="card">
@@ -1106,6 +1181,81 @@ export function Profile({ ctx, items }: { ctx: Ctx; items: Item[] }) {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/* ---------- Отдельный экран настроек (вне профиля) ---------- */
+export function SettingsScreen({ ctx, items }: { ctx: Ctx; items: Item[] }) {
+  return (
+    <div>
+      <h1 style={{ margin: '8px 0' }}>Настройки</h1>
+      <Profile ctx={ctx} items={items} view="settings" />
+    </div>
+  );
+}
+
+/* ---------- Компактное главное меню по категориям ----------
+ * onNavigate(target): profile|wardrobe|inventory|achievements|rewards|
+ * quests|wheel|tournaments|friends|rating|messages|history|operations|
+ * settings|help|rules|notifications. Индикаторы — из ctx.me. */
+export type MenuTarget = 'profile' | 'wardrobe' | 'inventory' | 'achievements'
+  | 'rewards' | 'quests' | 'wheel' | 'tournaments' | 'friends' | 'rating'
+  | 'messages' | 'history' | 'operations' | 'settings' | 'help' | 'rules'
+  | 'notifications';
+export function MainMenu({ ctx, onNavigate }: { ctx: Ctx; onNavigate: (t: MenuTarget) => void }) {
+  const me = ctx.me ?? {};
+  const bonusReady = me.dailyBonus?.canClaim === true;
+  const questsReady = (me.quests ?? []).filter((q: any) => q.done && !q.claimed).length;
+  const levelsReady = (me.levelRewards ?? []).filter((r: any) => r.available).length;
+  const unread = Number(me.notificationsUnread ?? 0) || 0;
+  const groups: [string, [MenuTarget, string, string, number][]][] = [
+    ['Персонаж', [
+      ['profile', '👤', 'Профиль', 0], ['wardrobe', '👔', 'Гардероб', 0],
+      ['inventory', '🎒', 'Инвентарь', 0], ['achievements', '🏅', 'Достижения', 0],
+    ]],
+    ['Активность', [
+      ['rewards', '🎁', 'Ежедневные награды', (bonusReady ? 1 : 0) + levelsReady],
+      ['quests', '📋', 'Задания', questsReady], ['wheel', '🎡', 'Колесо фортуны', 0],
+      ['tournaments', '🏆', 'Турниры', 0],
+    ]],
+    ['Сообщество', [
+      ['friends', '👥', 'Друзья', 0], ['rating', '👑', 'Рейтинг', 0],
+      ['messages', '💬', 'Сообщения', 0], ['notifications', '🔔', 'Уведомления', unread],
+    ]],
+    ['Дополнительно', [
+      ['history', '🃏', 'История игр', 0], ['operations', '🧾', 'Мои операции', 0],
+      ['settings', '⚙️', 'Настройки', 0], ['help', '🛟', 'Помощь', 0],
+      ['rules', '📖', 'Правила', 0],
+    ]],
+  ];
+  return (
+    <div>
+      {groups.map(([title, rows]) => (
+        <div key={title}>
+          <div className="section-title" style={{ margin: '14px 0 6px' }}>{title}</div>
+          <div className="card" style={{ padding: '4px 12px' }}>
+            {rows.map(([target, icon, name, badge]) => (
+              <button key={target} onClick={() => onNavigate(target)} style={{
+                display: 'flex', alignItems: 'center', gap: 12, width: '100%', minHeight: 48,
+                background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,.06)',
+                color: 'inherit', cursor: 'pointer', padding: '8px 2px', textAlign: 'left', fontSize: 15,
+              }}>
+                <span style={{ fontSize: 20, width: 28, textAlign: 'center', flex: 'none' }}>{icon}</span>
+                <span style={{ flex: 1, minWidth: 0, fontWeight: 700 }}>{name}</span>
+                {badge > 0 && (
+                  <span style={{
+                    minWidth: 22, height: 22, padding: '0 6px', borderRadius: 999, flex: 'none',
+                    background: '#d4af37', color: '#1a1405', fontWeight: 900, fontSize: 12.5,
+                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  }}>{badge}</span>
+                )}
+                <span className="muted" style={{ flex: 'none' }}>›</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

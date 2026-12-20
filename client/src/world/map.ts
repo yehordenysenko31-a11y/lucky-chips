@@ -186,7 +186,7 @@ add('plant', 'poker', 5.5, 21, 1.4, 1.4);
 
 /* ---------------- Зал автоматов ---------------- */
 const slotGames = [
-  { t: 'slots', n: 'Gold Seven', c: '#b8860b' }, { t: 'plinko', n: 'Plinko', c: '#7c3aed' },
+  { t: 'slots', n: 'Gold Seven', c: '#b8860b' }, { t: 'plinko', n: 'Плинко', c: '#7c3aed' },
   { t: 'keno', n: 'Кено', c: '#0e7490' }, { t: 'scratch', n: 'Скретч', c: '#be185d' },
 ];
 for (let row = 0; row < 3; row++)

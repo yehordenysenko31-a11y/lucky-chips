@@ -652,12 +652,17 @@ export function Keno({ ctx }: { ctx: Ctx }) {
                 шанс выигрыша {(kenoStats.win <= 1 ? kenoStats.win * 100 : kenoStats.win).toFixed(1)}%
               </div>
             )}
-            <div className="ng-paytable-rows">
+            <div className="ng-paytable-rows" style={{ gridTemplateColumns: '1fr' }} role="table" aria-label="Таблица выплат кено">
+              <div className="ng-paytable-row" role="row"
+                style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', fontWeight: 800, color: 'var(--muted)', fontSize: 12 }}>
+                <span>Совпадения</span><span>Множитель</span><span style={{ textAlign: 'right' }}>Возможная выплата</span>
+              </div>
               {payTable.map((m, matches) => (
-                <div key={matches} className={`ng-paytable-row ${result && result.matches === matches ? 'current' : ''}`}>
-                  <span>{matches} совпад.</span>
-                  <b>{m > 0 ? `×${m}` : '—'}</b>
-                  <span className="muted">{m > 0 ? `${fmt(Math.floor(bet * m))} фишек` : ''}</span>
+                <div key={matches} role="row" className={`ng-paytable-row ${result && result.matches === matches ? 'current' : ''}`}
+                  style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr' }}>
+                  <span>{matches}</span>
+                  <b>{m > 0 ? multFmt(m) : '—'}</b>
+                  <span className="muted" style={{ textAlign: 'right' }}>{m > 0 ? `${fmt(Math.floor(bet * m))} фишек` : '—'}</span>
                 </div>
               ))}
             </div>
@@ -667,7 +672,7 @@ export function Keno({ ctx }: { ctx: Ctx }) {
         <div className={`result-banner ${result ? (result.payout > bet ? 'win' : result.payout > 0 ? '' : 'lose') : ''}`}>
           {result
             ? result.payout > 0
-              ? `Совпадений: ${result.matches} · ×${result.multiplier} · выплата ${fmt(result.payout)} фишек`
+              ? `Совпадений: ${result.matches} · ${multFmt(result.multiplier)} · выплата ${fmt(result.payout)} фишек`
               : `Совпадений: ${result.matches} · без выплаты`
             : ''}
         </div>

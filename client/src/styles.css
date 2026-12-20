@@ -620,3 +620,41 @@ body{min-height:100dvh}
   background:rgba(8,8,12,.82);border:1px solid rgba(212,175,55,.55);border-radius:99px;padding:6px 18px}
 .mech-coin-final.lose .mech-coin-final-label{color:#ffb3b6;border-color:rgba(229,72,77,.55)}
 .mech-coin-choice{flex-direction:column;gap:4px;padding:12px 8px;font-size:17px}
+
+/* ===== 10.5.1 UI architecture: one z-scale, safe areas, game header =====
+   z: content 0-9 · sticky bars 30 · bottom nav 40 · chat fab 45 ·
+   modal 60 · toast 70 · world 70 · 3d 80 · menu overlay 90 ·
+   exit/level dialogs 120-130. No floating return button over games. */
+:root{--tg-safe-top:0px;--tg-safe-bottom:0px;--app-height:100dvh;--kb:0px}
+html,body{overflow-x:clip;max-width:100%}
+body{min-height:var(--app-height)}
+#root{padding-top:calc(10px + max(env(safe-area-inset-top),var(--tg-safe-top)));
+  padding-bottom:calc(84px + max(env(safe-area-inset-bottom),var(--tg-safe-bottom)))}
+[hidden]{display:none!important}
+.mode-game .topbar,.mode-world .topbar{display:none} /* world has its own HUD; no duplicate header under it */
+.game-header{position:sticky;top:calc(max(env(safe-area-inset-top),var(--tg-safe-top)));z-index:35;
+  display:flex;align-items:center;gap:8px;height:54px;padding:6px 2px;margin-bottom:6px;
+  background:linear-gradient(180deg,rgba(11,11,16,.96),rgba(11,11,16,.82));backdrop-filter:blur(12px)}
+.game-header .gh-back{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:42px;
+  padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.07);
+  border:1px solid var(--border);font-weight:800;font-size:14px;color:var(--gold2)}
+.game-header .gh-title{flex:1;min-width:0;text-align:center;font-weight:900;font-size:16px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.game-header .gh-balance{flex:none;display:inline-flex;align-items:center;gap:5px;font-weight:800;
+  color:var(--gold2);background:rgba(255,255,255,.06);border:1px solid rgba(212,175,55,.4);
+  border-radius:999px;padding:6px 10px;font-size:13.5px}
+.game-header .gh-icon{flex:none;width:42px;height:42px;border-radius:12px;font-size:18px;
+  background:rgba(255,255,255,.07);border:1px solid var(--border)}
+@media (max-width:430px){
+  .game-header{gap:5px;height:50px}
+  .game-header .gh-back{padding:8px 9px;font-size:13px}
+  .game-header .gh-back .gh-back-label{display:none}
+  .game-header .gh-title{font-size:14.5px}
+  .game-header .gh-balance{padding:5px 8px;font-size:12.5px}
+  .game-header .gh-icon{width:38px;height:38px}
+}
+.level-toast{position:fixed;left:50%;transform:translateX(-50%);z-index:75;
+  top:calc(64px + max(env(safe-area-inset-top),var(--tg-safe-top)));
+  display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;
+  background:rgba(20,16,8,.94);border:1px solid rgba(212,175,55,.75);color:#ffe9b0;
+  font-weight:900;font-size:13.5px;box-shadow:0 10px 28px rgba(0,0,0,.5);cursor:pointer}

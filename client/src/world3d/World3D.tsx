@@ -16,6 +16,7 @@ import { buildCharacter, animateCharacter } from './character3d';
 import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
 import { getGraphicsSettings } from '../Settings';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
+import { eventAt, formatCountdown } from './events';
 
 export { WORLD3D_OBJECTS, ROOMS };
 export type { WorldObject };
@@ -122,6 +123,11 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     () => (localStorage.getItem('lc-3d-camera') as any) || 'iso');
   const [mapOpen, setMapOpen] = useState(true);
   const [mapRotate, setMapRotate] = useState(false);
+  const [liveEvent, setLiveEvent] = useState(() => eventAt(Date.now()));
+  useEffect(() => {
+    const id = setInterval(() => setLiveEvent(eventAt(Date.now())), 1000);
+    return () => clearInterval(id);
+  }, []);
   const apiRef = useRef<any>(null);
   const playersRef = useRef(players); playersRef.current = players;
   const onPositionRef = useRef(onPosition); onPositionRef.current = onPosition;
@@ -488,6 +494,79 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       }
     };
 
+    // ---------- 10.8 live event show: spotlights, ring, sparkles ----------
+    const showGroup = new THREE.Group(); scene.add(showGroup);
+    const showRing = mesh(new THREE.RingGeometry(2.7, 3.05, 56),
+      new THREE.MeshBasicMaterial({ color: '#ffd76a', transparent: true, opacity: .8, side: THREE.DoubleSide, depthWrite: false }),
+      0, .045, 0, false);
+    showRing.rotation.x = -Math.PI / 2; showGroup.add(showRing);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: '#ffd76a', transparent: true, opacity: .12, side: THREE.DoubleSide,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const cones = new THREE.Group(); showGroup.add(cones);
+    for (let i = 0; i < 3; i++) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(2.1, 5.2, 24, 1, true), coneMat);
+      const a = i / 3 * Math.PI * 2;
+      cone.position.set(Math.cos(a) * 1.5, 2.6, Math.sin(a) * 1.5);
+      cone.rotation.z = Math.cos(a) * .38; cone.rotation.x = -Math.sin(a) * .38;
+      cones.add(cone);
+    }
+    const showLight = new THREE.PointLight('#ffd76a', 45, 19, 1.6);
+    showLight.position.set(0, 3.6, 0); showGroup.add(showLight);
+    const SPARKS = 130;
+    const sparkBase = new Float32Array(SPARKS * 3);
+    const sparkPos = new Float32Array(SPARKS * 3);
+    for (let i = 0; i < SPARKS; i++) {
+      const a = i * 2.39996, r = .4 + ((i * 37) % 100) / 100 * 2.4;
+      sparkBase[i * 3] = Math.cos(a) * r;
+      sparkBase[i * 3 + 1] = ((i * 53) % 100) / 100 * 4.2;
+      sparkBase[i * 3 + 2] = Math.sin(a) * r;
+    }
+    sparkPos.set(sparkBase);
+    const sparkGeo = new THREE.BufferGeometry();
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+    const sparkMat = new THREE.PointsMaterial({
+      color: '#ffd76a', size: .13, transparent: true, opacity: .9,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    showGroup.add(new THREE.Points(sparkGeo, sparkMat));
+    let showLabel: THREE.Sprite | null = null;
+    let showSlot = -1;
+    let showEvent = eventAt(Date.now()).event;
+    const applyShow = () => {
+      const info = eventAt(Date.now());
+      if (info.slot === showSlot) return;
+      const first = showSlot < 0;
+      showSlot = info.slot; showEvent = info.event;
+      showGroup.position.set(showEvent.x, 0, showEvent.z);
+      (showRing.material as THREE.MeshBasicMaterial).color.set(showEvent.color);
+      coneMat.color.set(showEvent.color);
+      sparkMat.color.set(showEvent.color);
+      showLight.color.set(showEvent.color);
+      if (showLabel) {
+        showGroup.remove(showLabel);
+        (showLabel.material as THREE.SpriteMaterial).map?.dispose();
+        showLabel.material.dispose();
+      }
+      showLabel = nameSprite(`✦ ${showEvent.title}`);
+      showLabel.scale.set(4.2, 1.05, 1); showLabel.position.set(0, 4.5, 0);
+      showGroup.add(showLabel);
+      // Nearby NPCs announce the event (not on first mount — no spam on entry).
+      if (!first) {
+        [...npcs]
+          .sort((a, b) => Math.hypot(a.brain.x - showEvent.x, a.brain.z - showEvent.z)
+            - Math.hypot(b.brain.x - showEvent.x, b.brain.z - showEvent.z))
+          .slice(0, 3)
+          .forEach((n, i) => {
+            if (Math.hypot(n.brain.x - showEvent.x, n.brain.z - showEvent.z) > 16) return;
+            n.brain.bubble = showEvent.npcLines[i % showEvent.npcLines.length];
+            n.brain.bubbleTimer = 4.2;
+          });
+      }
+    };
+    applyShow();
+
     // ---------- state / controls ----------
     const saved = (() => { try { return JSON.parse(localStorage.getItem('lc-3d-pos') ?? 'null'); } catch { return null; } })();
     const pos = new THREE.Vector3(saved?.x ?? 0, 0, saved?.z ?? 28.5);
@@ -687,6 +766,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       },
       toggleMap: () => setMapOpen(v => !v),
       routeTo: (o: WorldObject) => { path = findPath(new THREE.Vector3(o.x, 0, o.z)); },
+      routeToPoint: (x: number, z: number) => { path = findPath(new THREE.Vector3(x, 0, z)); },
     };
 
     // ---------- minimap ----------
@@ -712,6 +792,12 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       for (const o of WORLD3D_OBJECTS) { g.beginPath(); g.arc(px(o.x), pz(o.z), 2.4, 0, 7); g.fill(); }
       g.fillStyle = '#9fb4d8';
       for (const n of npcs) { g.beginPath(); g.arc(px(n.brain.x), pz(n.brain.z), 1.8, 0, 7); g.fill(); }
+      // live event marker (pulsing)
+      const pulse = 3.4 + Math.sin(performance.now() / 280) * 1.3;
+      g.strokeStyle = showEvent.color; g.lineWidth = 1.8;
+      g.beginPath(); g.arc(px(showEvent.x), pz(showEvent.z), pulse + 2.4, 0, 7); g.stroke();
+      g.fillStyle = showEvent.color;
+      g.beginPath(); g.arc(px(showEvent.x), pz(showEvent.z), 3, 0, 7); g.fill();
       if (path.length) {
         g.strokeStyle = '#ffd76a'; g.lineWidth = 1.6; g.beginPath();
         g.moveTo(px(pos.x), pz(pos.z));
@@ -814,6 +900,17 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           .42 + Math.sin(t * 3.2 + o.id) * .1;
       });
       chand.rotation.y = Math.sin(t * .12) * .05;
+      applyShow();
+      cones.rotation.y = t * .55;
+      const ringPulse = 1 + Math.sin(t * 2.6) * .05;
+      showRing.scale.set(ringPulse, ringPulse, 1);
+      showLight.intensity = 42 + Math.sin(t * 3.1) * 9;
+      for (let i = 0; i < SPARKS; i++) {
+        sparkPos[i * 3] = sparkBase[i * 3];
+        sparkPos[i * 3 + 1] = (sparkBase[i * 3 + 1] + t * .55) % 4.2;
+        sparkPos[i * 3 + 2] = sparkBase[i * 3 + 2];
+      }
+      sparkGeo.attributes.position.needsUpdate = true;
       // route line
       if (path.length) {
         routeLine.visible = true;
@@ -949,6 +1046,21 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         <button style={btn} onClick={() => apiRef.current?.rotate(Math.PI / 4)}>⟳</button>
         {onOpenMenu && <button style={btn} onClick={() => onOpenMenu('menu')}>☰ Меню</button>}
       </div>
+      {/* 10.8 live event banner */}
+      <button
+        onClick={() => apiRef.current?.routeToPoint(liveEvent.event.goX, liveEvent.event.goZ)}
+        title="Построить маршрут к событию"
+        style={{
+          position: 'absolute', top: 58, left: '50%', transform: 'translateX(-50%)',
+          ...btn, textAlign: 'center', maxWidth: '92vw', lineHeight: 1.25,
+          borderColor: liveEvent.event.color,
+        }}>
+        <span style={{ color: liveEvent.event.color }}>✦ {liveEvent.event.title}</span>
+        {' · '}{liveEvent.event.roomName} · ещё {formatCountdown(liveEvent.remainingMs)}
+        <span style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: '#cbbd93' }}>
+          {liveEvent.event.subtitle} · нажмите, чтобы идти · далее: {liveEvent.next.title}
+        </span>
+      </button>
       {/* minimap */}
       <div style={{ position: 'absolute', right: 12, bottom: 56, textAlign: 'right' }}>
         {mapOpen && (

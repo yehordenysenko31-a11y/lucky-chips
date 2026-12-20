@@ -37,6 +37,7 @@ export interface Appearance {
   piercing?: 0 | 1 | 2 | 3 | 4;      // none / nose ring / brow / lip / septum
   mark?: 0 | 1 | 2 | 3;              // none / mole by lips / cheek mole / brow scar
   tattooColor?: string;              // hex, default '#23283e'
+  tattooMotif?: 0|1|2|3|4|5|6|7;    // waves/rose/spade/crown/moon/flame/dice/geometry
   hairAccent?: string;               // hex colour of the accent strand
   hairAccentStyle?: 0 | 1 | 2;       // none / front strand / tips
 }
@@ -56,7 +57,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1,
   beard: 0, mustache: false, body: 4, tattoo: 0, freckles: false,
   bust: 1, muscle: 1, makeup: 0, cheekbones: 1, jaw: 1, lashes: 0, lipColor: '',
-  height: 2, piercing: 0, mark: 0, tattooColor: '#23283e',
+  height: 2, piercing: 0, mark: 0, tattooColor: '#23283e', tattooMotif: 0,
   hairAccent: '#7c2d4e', hairAccentStyle: 0,
 };
 
@@ -69,6 +70,53 @@ export const TATTOO_NAMES = [
   'Нет', 'На шее', 'Рукав', 'На лице', 'На груди (с топом)',
   'На плече', 'Предплечье', 'Ключица (с топом)', 'Лопатка (с топом)', 'Оба рукава',
 ];
+/** Tattoo drawing, independent of placement (tattoo). 0 = classic waves. */
+export const TATTOO_MOTIF_NAMES = [
+  'Волны', 'Роза', 'Пика', 'Корона', 'Луна', 'Пламя', 'Кубик', 'Геометрия',
+];
+
+/** Motif glyph centred on (0,0), roughly 24x24. Motif 0 renders nothing:
+ *  the classic wave artwork is drawn by the placement code itself. */
+export function TattooMotifGlyph({ motif, color, x, y, s = 1 }:
+  { motif: number; color: string; x: number; y: number; s?: number }) {
+  if (!motif) return null;
+  const st = { stroke: color, fill: 'none', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  const fl = { fill: color, stroke: 'none', opacity: 0.92 };
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`} opacity="0.95" data-tattoo-motif={motif}>
+      {motif === 1 && (<> {/* rose: spiral bloom + leaves */}
+        <circle cx="0" cy="-2" r="8" {...st} /><circle cx="0" cy="-2" r="4.6" {...st} />
+        <path d="M-2 -2 a2.2 2.2 0 1 1 4.4 0 a2.2 2.2 0 1 1 -4.4 0" {...st} />
+        <path d="M0 6 q-1 4 -4 6 M0 7 q5 1 8 -3 q-6 -1 -8 3 M-1 9 q-5 1 -8 -2 q5 -2 8 2" {...st} />
+      </>)}
+      {motif === 2 && (<> {/* spade */}
+        <path d="M0 -11 C 3 -5 10 -2 10 3 a5.4 5.4 0 0 1 -9 4 q1 3 3.4 5 h-8.8 q2.4 -2 3.4 -5 a5.4 5.4 0 0 1 -9 -4 c0 -5 7 -8 10 -14Z" {...fl} />
+      </>)}
+      {motif === 3 && (<> {/* crown */}
+        <path d="M-10 7 L-11 -5 L-4 1 L0 -9 L4 1 L11 -5 L10 7 Z" {...fl} />
+        <rect x="-10" y="8.5" width="20" height="2.6" rx="1.3" {...fl} />
+        <circle cx="-11" cy="-7.5" r="2" {...fl} /><circle cx="0" cy="-11" r="2.2" {...fl} /><circle cx="11" cy="-7.5" r="2" {...fl} />
+      </>)}
+      {motif === 4 && (<> {/* crescent + star */}
+        <path d="M7 -10 A11 11 0 1 0 7 10 A8.6 8.6 0 1 1 7 -10Z" {...fl} />
+        <path d="M8 -8 l1.3 3.2 3.2 1.3 -3.2 1.3 L8 1 l-1.3 -3.2 L3.5 -4.5 l3.2 -1.3Z" {...fl} />
+      </>)}
+      {motif === 5 && (<> {/* flame */}
+        <path d="M0 -12 C 2 -6 8 -4 8 2 a8 8.6 0 0 1 -16 0 c0 -4 3 -6 4.6 -9 .8 2.4 2 3.6 3.4 4.4 C -1 -7 -0.4 -9.6 0 -12Z" {...fl} />
+      </>)}
+      {motif === 6 && (<> {/* dice */}
+        <rect x="-9.5" y="-9.5" width="19" height="19" rx="4" {...st} strokeWidth={2.4} />
+        {[[-4.6,-4.6],[4.6,-4.6],[0,0],[-4.6,4.6],[4.6,4.6]].map(([cx,cy]) => (
+          <circle key={`${cx},${cy}`} cx={cx} cy={cy} r="2.1" {...fl} />))}
+      </>)}
+      {motif === 7 && (<> {/* geometry: triangle in circle */}
+        <circle cx="0" cy="0" r="10" {...st} />
+        <path d="M0 -10 L8.7 5 L-8.7 5 Z" {...st} />
+        <circle cx="0" cy="0.6" r="2" {...fl} />
+      </>)}
+    </g>
+  );
+}
 
 /** [highlight, base, shadow] per tone, light -> deep. */
 export const SKIN_TONES: [string, string, string][] = [
@@ -179,18 +227,18 @@ export const PRESETS: PresetDef[] = [
   preset('Смуглая', { gender: 'f', skin: 5, faceShape: 0, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, body: 4, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#9e5a6e' }),
   preset('Кудрявая', { gender: 'f', skin: 4, faceShape: 1, hairStyle: 7, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 4, bust: 2, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#c05a68' }),
   preset('Серебристая', { gender: 'f', skin: 0, faceShape: 0, hairStyle: 4, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 2, bust: 1, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 7 }),
-  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9, accessory: 'earrings_gold' }),
+  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9, tattooMotif: 1, accessory: 'earrings_gold' }),
   // --- men ---
   preset('Джентльмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 4, muscle: 1, cheekbones: 1, jaw: 2 }),
   preset('Брутальный', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 6, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 }),
-  preset('Стильный', { gender: 'm', skin: 5, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2, tattoo: 1 }),
+  preset('Стильный', { gender: 'm', skin: 5, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 2, body: 4, muscle: 2, cheekbones: 2, jaw: 2, tattoo: 1, tattooMotif: 2 }),
   preset('Атлет', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 0, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 0, brows: 2, nose: 1, lips: 1, beard: 1, body: 6, muscle: 3, cheekbones: 1, jaw: 2 }),
   preset('Спортсмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 2, hairColor: '#4a2c17', eyeColor: '#2e5a7a', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 0, body: 4, muscle: 2, cheekbones: 1, jaw: 1 }),
   preset('Классик', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 4, muscle: 1, cheekbones: 2, jaw: 2 }),
   preset('Блондин', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 0, lips: 1, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 1 }),
   preset('Кудрявый', { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 1, jaw: 1 }),
   preset('Бородач', { gender: 'm', skin: 4, faceShape: 2, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 3, mustache: true, body: 6, muscle: 2, cheekbones: 1, jaw: 2, tattoo: 5 }),
-  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6, accessory: 'chain_silver' }),
+  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6, tattooMotif: 5, accessory: 'chain_silver' }),
   preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 6, muscle: 1, cheekbones: 1, jaw: 2, accessory: 'monocle' }),
   preset('Южный красавец', { gender: 'm', skin: 4, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 2, lashes: 1 }),
 ];
@@ -328,6 +376,7 @@ export function randomAppearance(
       piercing: pick([0, 0, 0, 1, 2, 3, 4]) as Appearance['piercing'],
       mark: pick([0, 0, 0, 1, 2, 3]) as Appearance['mark'],
       tattooColor: pick(TATTOO_COLORS),
+      tattooMotif: int(TATTOO_MOTIF_NAMES.length) as Appearance['tattooMotif'],
       hairAccent: pick(HAIR_COLORS),
       hairAccentStyle: pick([0, 0, 1, 2]) as Appearance['hairAccentStyle'],
     };
@@ -525,6 +574,7 @@ export default function Character(props: CharacterProps) {
   const hexOr = (v: string | undefined, dflt: string) =>
     v && /^#[0-9a-f]{6}$/i.test(v) ? v : dflt;
   const tattooColor = hexOr(a.tattooColor, '#23283e');
+  const tattooMotif = clampN(a.tattooMotif, 7, 0);
   const hairAccent = hexOr(a.hairAccent, '#7c2d4e');
   const hairAccentStyle = clampN(a.hairAccentStyle, 2, 0);
   const topKind = [clothing?.variant, clothing?.icon]
@@ -773,6 +823,27 @@ export default function Character(props: CharacterProps) {
             </g>
           )}
 
+          {/* 10.7 tattoo motif glyph at the placement anchor (motif 0 = waves above) */}
+          {tattooMotif > 0 && a.tattoo === 1 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor} x={120 + neckW - 5} y={123} s={0.55} />)}
+          {tattooMotif > 0 && !sleeveLong && (a.tattoo === 2 || a.tattoo === 9) && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor}
+              x={120 + (bw + 13 + muscleEff * 2)} y={212} s={0.95} />)}
+          {tattooMotif > 0 && !sleeveLong && a.tattoo === 9 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor}
+              x={120 - (bw + 13 + muscleEff * 2)} y={212} s={0.95} />)}
+          {tattooMotif > 0 && !sleeveLong && a.tattoo === 5 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor} x={120 - bw - 6} y={176} s={0.9} />)}
+          {tattooMotif > 0 && !sleeveLong && a.tattoo === 6 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor}
+              x={120 - (bw + 13 + muscleEff * 2)} y={230} s={0.85} />)}
+          {tattooMotif > 0 && isTop && a.tattoo === 4 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor} x={118} y={168} s={1.15} />)}
+          {tattooMotif > 0 && isTop && a.tattoo === 7 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor} x={106} y={151} s={0.6} />)}
+          {tattooMotif > 0 && isTop && a.tattoo === 8 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor} x={120 - bw * 0.55} y={150} s={0.8} />)}
+
           {/* chain / necklace */}
           {chain && <Chain visual={chain} />}
         </g>
@@ -928,6 +999,9 @@ export default function Character(props: CharacterProps) {
               <circle cx={120 - fw + 12} cy="90" r="2.2" fill={tattooColor} stroke="none" />
             </g>
           )}
+
+          {tattooMotif > 0 && a.tattoo === 3 && (
+            <TattooMotifGlyph motif={tattooMotif} color={tattooColor} x={120 + fw - 10} y={68} s={0.5} />)}
 
           {/* 10.7 face mark: mole by lips / cheek mole / brow scar */}
           {mark === 1 && <circle cx="134.5" cy={mouthY - 4.5} r="1.8" fill="#3a2417" />}

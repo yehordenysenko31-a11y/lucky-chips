@@ -9,7 +9,7 @@ describe('sanitizeAppearance (10.7)', () => {
       mustache: false, body: 2, tattoo: 9, freckles: true, bust: 2, muscle: 1,
       makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e',
       outfit: 'dress_elegant', accessory: 'glasses',
-      height: 4, piercing: 1, mark: 3, tattooColor: '#8e2f3f',
+      height: 4, piercing: 1, mark: 3, tattooColor: '#8e2f3f', tattooMotif: 3,
       hairAccent: '#c65a2e', hairAccentStyle: 2,
     };
     expect(sanitizeAppearance(a)).toEqual({ ...a, hairColor: '#7a5230' });
@@ -23,10 +23,10 @@ describe('sanitizeAppearance (10.7)', () => {
   it('clamps numbers into renderable ranges and rounds', () => {
     expect(sanitizeAppearance({
       skin: 99, faceShape: -3, hairStyle: 1000, body: 7.6, tattoo: -1,
-      height: 42, piercing: 9, mark: -2, hairAccentStyle: 7, beard: 2.4,
+      height: 42, piercing: 9, mark: -2, hairAccentStyle: 7, beard: 2.4, tattooMotif: 99,
     })).toEqual({
       skin: 9, faceShape: 0, hairStyle: 31, body: 7, tattoo: 0,
-      height: 4, piercing: 4, mark: 0, hairAccentStyle: 2, beard: 2,
+      height: 4, piercing: 4, mark: 0, hairAccentStyle: 2, beard: 2, tattooMotif: 7,
     });
   });
 

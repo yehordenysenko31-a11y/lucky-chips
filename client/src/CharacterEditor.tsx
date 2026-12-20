@@ -4,7 +4,7 @@ import Character, {
   ARCHETYPES, ARCHETYPE_GROUPS, SKIN_TONES, SKIN_TONE_ORDER, SKIN_TONE_NAMES,
   HAIR_COLORS, EYE_COLORS, HAIR_STYLES_M, HAIR_STYLES_F, FACE_SHAPES, BODY_TYPES,
   LIP_COLORS, TATTOO_NAMES, randomAppearance,
-  HEIGHTS_CM, PIERCING_NAMES, MARK_NAMES, HAIR_ACCENT_STYLE_NAMES, TATTOO_COLORS, OUTFIT_OPTIONS, ACCESSORY_OPTIONS,
+  HEIGHTS_CM, PIERCING_NAMES, MARK_NAMES, HAIR_ACCENT_STYLE_NAMES, TATTOO_COLORS, TATTOO_MOTIF_NAMES, OUTFIT_OPTIONS, ACCESSORY_OPTIONS,
 } from './Character';
 
 export interface CharacterEditorProps {
@@ -61,6 +61,7 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
   const piercing = value.piercing ?? 0;
   const mark = value.mark ?? 0;
   const tattooColor = value.tattooColor ?? '#23283e';
+  const tattooMotif = value.tattooMotif ?? 0;
   const hairAccent = value.hairAccent ?? '#7c2d4e';
   const hairAccentStyle = value.hairAccentStyle ?? 0;
   const [randomGender, setRandomGender] = React.useState<'m' | 'f' | 'any'>('any');
@@ -285,6 +286,15 @@ export default function CharacterEditor({ value, onChange, equipped, items }: Ch
         <Choices options={opts(TATTOO_NAMES)} value={value.tattoo}
           onPick={v => set({ tattoo: v as Appearance['tattoo'] })} />
       </Section>
+      <Section title="Мотив татуировки">
+        <Choices options={opts(TATTOO_MOTIF_NAMES)} value={tattooMotif}
+          onPick={v => set({ tattooMotif: v as Appearance['tattooMotif'] })} />
+      </Section>
+      <div style={{ fontSize: 12, color: '#b9b0a0', marginTop: 6 }}>
+        {value.tattoo === 0
+          ? 'Рисунок появится, когда выберешь место татуировки выше.'
+          : 'Рисунок татуировки в портрете и 3D-мире; место и цвет выбираются отдельно.'}
+      </div>
       <Section title="Цвет татуировки">
         {TATTOO_COLORS.map(c => (
           <button key={c} type="button" aria-label={`Цвет татуировки ${c}`}

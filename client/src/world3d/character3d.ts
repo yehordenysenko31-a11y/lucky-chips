@@ -75,6 +75,7 @@ export interface Appearance3D {
   piercing?: number;      // 0 none / 1 nose ring / 2 brow / 3 lip / 4 septum
   mark?: number;          // 0 none / 1 mole by lips / 2 cheek mole / 3 brow scar
   tattooColor?: string;   // hex, default '#23283e'
+  tattooMotif?: number;   // 0 waves / 1 rose / 2 spade / 3 crown / 4 moon / 5 flame / 6 dice / 7 geometry
   hairAccent?: string;    // hex accent-strand colour
   hairAccentStyle?: number; // 0 none / 1 front strand / 2 tips
 }
@@ -231,7 +232,7 @@ interface FaceOpts {
   f: boolean; skin: string; hair: string; eye: string; eyeShape: number;
   brows: number; nose: number; lips: number; lip: string; makeup: number;
   lashes: number; beard: number; mustache: boolean; freckles: boolean; tattooFace: boolean;
-  mark: number; tattooColor: string;
+  mark: number; tattooColor: string; tattooMotif: number;
 }
 /** Base face from materials.faceTex, repainted with eye colour / makeup / beard. */
 function faceTexture(o: FaceOpts): THREE.Texture {
@@ -345,9 +346,49 @@ function faceTexture(o: FaceOpts): THREE.Texture {
     g.beginPath(); g.moveTo(cx - 44, 76); g.lineTo(cx - 33, 94); g.stroke();
   }
   if (o.tattooFace) {
-    g.strokeStyle = o.tattooColor; g.globalAlpha = 0.85; g.lineWidth = 2.4;
-    g.beginPath(); g.arc(cx + 56, 132, 9, 0.4, 5.4); g.stroke();
-    g.beginPath(); g.arc(cx + 56, 132, 4.5, 2.2, 7.4); g.stroke();
+    // motif glyph on the cheek (0 = classic spiral waves)
+    const mx = cx + 56, my = 132;
+    g.strokeStyle = o.tattooColor; g.fillStyle = o.tattooColor;
+    g.globalAlpha = 0.9; g.lineWidth = 2.4; g.lineCap = 'round'; g.lineJoin = 'round';
+    const m = o.tattooMotif;
+    if (m === 1) { // rose
+      g.beginPath(); g.arc(mx, my - 2, 8, 0, 7); g.stroke();
+      g.beginPath(); g.arc(mx, my - 2, 4.4, 0, 7); g.stroke();
+      g.beginPath(); g.moveTo(mx, my + 6); g.quadraticCurveTo(mx - 2, my + 11, mx - 6, my + 13); g.stroke();
+    } else if (m === 2) { // spade
+      g.beginPath(); g.moveTo(mx, my - 11);
+      g.bezierCurveTo(mx + 3, my - 5, mx + 10, my - 2, mx + 10, my + 3);
+      g.arc(mx + 5, my + 3, 5, 0, Math.PI * 0.9);
+      g.lineTo(mx + 3, my + 12); g.lineTo(mx - 3, my + 12);
+      g.arc(mx - 5, my + 3, 5, Math.PI * 0.1, Math.PI);
+      g.bezierCurveTo(mx - 10, my - 2, mx - 3, my - 5, mx, my - 11); g.fill();
+    } else if (m === 3) { // crown
+      g.beginPath(); g.moveTo(mx - 10, my + 7); g.lineTo(mx - 11, my - 5);
+      g.lineTo(mx - 4, my + 1); g.lineTo(mx, my - 9); g.lineTo(mx + 4, my + 1);
+      g.lineTo(mx + 11, my - 5); g.lineTo(mx + 10, my + 7); g.closePath(); g.fill();
+      g.fillRect(mx - 10, my + 8.5, 20, 2.6);
+    } else if (m === 4) { // crescent
+      g.beginPath(); g.arc(mx, my, 10, Math.PI * 0.35, Math.PI * 1.65); g.stroke();
+      g.lineWidth = 3.4;
+      g.beginPath(); g.arc(mx + 3, my, 8, Math.PI * 0.42, Math.PI * 1.58); g.stroke();
+    } else if (m === 5) { // flame
+      g.beginPath(); g.moveTo(mx, my - 12);
+      g.bezierCurveTo(mx + 2, my - 6, mx + 8, my - 4, mx + 8, my + 2);
+      g.arc(mx, my + 2, 8, 0, Math.PI);
+      g.bezierCurveTo(mx - 8, my - 4, mx - 2, my - 6, mx, my - 12); g.fill();
+    } else if (m === 6) { // dice
+      g.strokeRect(mx - 9, my - 9, 18, 18);
+      for (const [dx, dy] of [[-4.5, -4.5], [4.5, -4.5], [0, 0], [-4.5, 4.5], [4.5, 4.5]]) {
+        g.beginPath(); g.arc(mx + dx, my + dy, 2, 0, 7); g.fill();
+      }
+    } else if (m === 7) { // geometry
+      g.beginPath(); g.arc(mx, my, 10, 0, 7); g.stroke();
+      g.beginPath(); g.moveTo(mx, my - 10); g.lineTo(mx + 8.7, my + 5);
+      g.lineTo(mx - 8.7, my + 5); g.closePath(); g.stroke();
+    } else {
+      g.beginPath(); g.arc(mx, my, 9, 0.4, 5.4); g.stroke();
+      g.beginPath(); g.arc(mx, my, 4.5, 2.2, 7.4); g.stroke();
+    }
     g.globalAlpha = 1;
   }
   const t = new THREE.CanvasTexture(c);
@@ -582,6 +623,7 @@ export function buildCharacter(
   const beard = f ? 0 : clamp(a.beard, 0, 3, 0);
   const mustache = !f && !!a.mustache;
   const tattoo = clamp(a.tattoo, 0, 9, 0);
+  const tattooMotif = clamp(a.tattooMotif, 0, 7, 0);
   const lipColor = col(a.lipColor || undefined, f ? '#c05a68' : shade(skinTone, 0.78));
   const hairStyle = ((Math.round(a.hairStyle ?? (f ? 4 : 1)) % 32) + 32) % 32;
 
@@ -888,6 +930,58 @@ export function buildCharacter(
     const tat = add(bodyG, tor(neckR * 1.04, 0.012, Math.PI * 1.15), tattooMat, 0, 0.485, 0.005, false);
     tat.rotation.set(Math.PI / 2, 0, Math.PI * 0.92);
   }
+  // 10.7 tattoo motif emblem (flat ink shape at the placement anchor;
+  // motif 0 keeps the classic wave/sleeve artwork only)
+  if (tattooMotif > 0 && tattoo > 0 && tattoo !== 3) {
+    const emblem = (parent: THREE.Object3D, x: number, y: number, z: number,
+      s = 1, rotY = 0) => {
+      const grp = new THREE.Group();
+      grp.position.set(x, y, z); grp.rotation.y = rotY; grp.scale.setScalar(s);
+      grp.name = 'tattoo-motif';
+      const flat = (geo: THREE.BufferGeometry, px = 0, py = 0) => {
+        const mm = add(grp, geo, tattooMat, px, py, 0, false); mm.scale.z = 0.22; return mm;
+      };
+      if (tattooMotif === 1) { // rose: ring + heart
+        flat(tor(0.026, 0.008)); flat(sph(0.013, 12, 10));
+        flat(new THREE.ConeGeometry(0.011, 0.03, 8), 0.02, -0.032).rotation.z = -0.7;
+      } else if (tattooMotif === 2) { // spade: inverted cone + lobes + stem
+        flat(new THREE.ConeGeometry(0.03, 0.055, 16), 0, 0.008);
+        flat(sph(0.017, 12, 10), -0.016, -0.018); flat(sph(0.017, 12, 10), 0.016, -0.018);
+        flat(box(0.012, 0.022, 0.01), 0, -0.04);
+      } else if (tattooMotif === 3) { // crown: band + three points
+        flat(box(0.062, 0.02, 0.01), 0, -0.018);
+        for (const px of [-0.024, 0, 0.024])
+          flat(new THREE.ConeGeometry(0.013, px === 0 ? 0.045 : 0.034, 4), px, 0.012);
+      } else if (tattooMotif === 4) { // crescent: arc torus + star dot
+        const arc = flat(tor(0.028, 0.009, Math.PI * 1.45)); arc.rotation.z = Math.PI * 0.78;
+        flat(sph(0.008, 10, 8), 0.026, 0.02);
+      } else if (tattooMotif === 5) { // flame: tall cone + inner cone
+        const fl1 = flat(new THREE.ConeGeometry(0.026, 0.075, 14), 0, 0.004); fl1.rotation.z = 0.12;
+        flat(sph(0.02, 12, 10), 0, -0.026);
+      } else if (tattooMotif === 6) { // dice: plate + pips (accent)
+        flat(box(0.055, 0.055, 0.01));
+        for (const [px, py] of [[-0.015, 0.015], [0.015, 0.015], [0, 0], [-0.015, -0.015], [0.015, -0.015]]) {
+          const pip = add(grp, sph(0.006, 10, 8), accentMat, px, py, 0.006, false);
+          pip.scale.z = 0.4;
+        }
+      } else { // geometry: ring + triangle
+        flat(tor(0.03, 0.006));
+        flat(new THREE.ConeGeometry(0.026, 0.045, 3), 0, -0.002);
+      }
+      parent.add(grp);
+    };
+    if (tattoo === 1) emblem(bodyG, neckR * 0.72, 0.5, neckR * 0.72, 0.62, Math.PI / 4);
+    else if (tattoo === 4) emblem(bodyG, 0, 0.34, frontZ + 0.014, 1.15);
+    else if (tattoo === 7) emblem(bodyG, -0.07, 0.42, frontZ + 0.014, 0.8);
+    else if (tattoo === 8) emblem(bodyG, 0.08, 0.34, -frontZ - 0.014, 1.1, Math.PI);
+    else if (tattoo === 5) emblem(parts.elbowR, 0, 0.24, armR * 1.05, 0.95);
+    else if (tattoo === 6) emblem(parts.elbowR, 0, -0.14, armR * 0.98, 0.9);
+    else if (tattoo === 2) emblem(parts.elbowR, 0, -0.1, armR * 1.02, 1);
+    else if (tattoo === 9) {
+      emblem(parts.elbowR, 0, -0.1, armR * 1.02, 1);
+      emblem(parts.elbowL, 0, -0.1, armR * 1.02, 1);
+    }
+  }
   const chainW = worn.get('chain');
   if (chainW) {
     const pearls = /pearl|жемчуг/.test(chainW.tag);
@@ -942,7 +1036,7 @@ export function buildCharacter(
         nose: clamp(a.nose, 0, 2, 1), lips: clamp(a.lips, 0, 2, 1), lip: lipColor,
         makeup, lashes: clamp(a.lashes, 0, 2, f ? 1 : 0),
         beard, mustache, freckles: !!a.freckles, tattooFace: tattoo === 3,
-        mark: clamp(a.mark, 0, 3, 0), tattooColor: col(a.tattooColor, '#23283e'),
+        mark: clamp(a.mark, 0, 3, 0), tattooColor: col(a.tattooColor, '#23283e'), tattooMotif,
       }),
       transparent: true, roughness: 0.62,
     }), 0, -0.008, 0, false);

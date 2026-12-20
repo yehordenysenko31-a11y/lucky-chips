@@ -13,7 +13,7 @@ const INT_RANGES: Record<string, [number, number]> = {
   bust: [0, 3], muscle: [0, 3], makeup: [0, 3],
   cheekbones: [0, 2], jaw: [0, 2], lashes: [0, 2],
   // 10.7
-  height: [0, 4], piercing: [0, 4], mark: [0, 3], hairAccentStyle: [0, 2],
+  height: [0, 4], piercing: [0, 4], mark: [0, 3], hairAccentStyle: [0, 2], tattooMotif: [0, 7],
 };
 const BOOL_FIELDS = ['mustache', 'freckles'] as const;
 // lipColor may be '' (= natural); the rest must be valid hex when present.

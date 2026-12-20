@@ -18,9 +18,9 @@ const INT_RANGES: Record<string, [number, number]> = {
 const BOOL_FIELDS = ['mustache', 'freckles'] as const;
 // lipColor may be '' (= natural); the rest must be valid hex when present.
 const HEX_FIELDS = ['hairColor', 'eyeColor', 'tattooColor', 'hairAccent'] as const;
-// outfit / accessory are bot & preset keys the client actually sends
+// outfit / accessory / accessory2 / hat are bot & preset keys the client actually sends
 // (e.g. 'tuxedo_gold', 'glasses'); keep them identifier-like and short.
-const KEY_FIELDS = ['outfit', 'accessory'] as const;
+const KEY_FIELDS = ['outfit', 'accessory', 'accessory2', 'hat'] as const;
 
 const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const KEY_RE = /^[a-z0-9_]{1,32}$/i;

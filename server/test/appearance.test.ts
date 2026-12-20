@@ -53,6 +53,15 @@ describe('sanitizeAppearance (10.7)', () => {
       expect(sanitizeAppearance({ gender: 'm', accessory })).toEqual({ gender: 'm', accessory });
   });
 
+  it('keeps 10.7 base hat and second accessory keys chosen in the editor', () => {
+    for (const hat of ['cap_black', 'beanie', 'beret', 'fedora_black',
+      'panama', 'top_hat', 'cowboy', 'ushanka'])
+      expect(sanitizeAppearance({ gender: 'm', hat })).toEqual({ gender: 'm', hat });
+    expect(sanitizeAppearance({ gender: 'f', accessory: 'earrings_pearl', accessory2: 'necklace_pearl' }))
+      .toEqual({ gender: 'f', accessory: 'earrings_pearl', accessory2: 'necklace_pearl' });
+    expect(sanitizeAppearance({ hat: 'x'.repeat(64), accessory2: 'a b' })).toEqual({});
+  });
+
   it('normalizes legacy gender values', () => {
     expect(sanitizeAppearance({ gender: 'female' })).toEqual({ gender: 'f' });
     expect(sanitizeAppearance({ gender: 'male' })).toEqual({ gender: 'm' });

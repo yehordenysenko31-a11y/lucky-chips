@@ -70,6 +70,8 @@ export interface Appearance3D {
   cheekbones?: number; jaw?: number; lashes?: number;
   lipColor?: string; outfit?: string;
   accessory?: string; // base accessory key; equipped shop items win
+  accessory2?: string; // second base accessory (same slot -> first wins)
+  hat?: string; // base hat key; equipped shop hat wins
   // 10.7 Character Creator (additive; old saves -> defaults)
   height?: number;        // 0..4 -> 162/170/178/186/194 cm, default 2
   piercing?: number;      // 0 none / 1 nose ring / 2 brow / 3 lip / 4 septum
@@ -209,6 +211,18 @@ const BASE_ACCESSORIES_3D: Record<string, [string, string, string, string]> = {
   watch: ['watch', '#2b3a55', '#6e4a26', 'watch'],
   watch_classic: ['watch', '#2b3a55', '#6e4a26', 'watch'],
   watch_gold: ['watch', '#c9a44a', '#8a6d1f', 'watch'],
+};
+
+// base hat keys (editor) -> colours + tag for buildHat
+const BASE_HATS_3D: Record<string, [string, string, string]> = {
+  cap_black: ['#1c1c22', '#c9a44a', 'hat cap'],
+  beanie: ['#37474f', '#90a4ae', 'hat beanie'],
+  beret: ['#5c1220', '#2a0a10', 'hat beret'],
+  fedora_black: ['#141418', '#c9a44a', 'hat fedora'],
+  panama: ['#e8dcc0', '#5a3d22', 'hat fedora panama'],
+  top_hat: ['#101014', '#c9a44a', 'hat top'],
+  cowboy: ['#6e4a26', '#3a2410', 'hat cowboy'],
+  ushanka: ['#4a3a2a', '#8a7a5e', 'hat ushanka'],
 };
 
 type Garment = 'tee' | 'shirt' | 'suit' | 'tuxedo' | 'hoodie' | 'jacket' | 'coat' | 'dress' | 'top';
@@ -628,9 +642,14 @@ export function buildCharacter(
   const hairStyle = ((Math.round(a.hairStyle ?? (f ? 4 : 1)) % 32) + 32) % 32;
 
   const worn = resolveWorn(equipped, items);
-  const baseAcc = a.accessory ? BASE_ACCESSORIES_3D[a.accessory] : undefined;
-  if (baseAcc && !worn.has(baseAcc[0]))
-    worn.set(baseAcc[0], { visual: { icon: baseAcc[0], c1: baseAcc[1], c2: baseAcc[2] }, tag: baseAcc[3] });
+  for (const key of [a.accessory, a.accessory2]) {
+    const baseAcc = key ? BASE_ACCESSORIES_3D[key] : undefined;
+    if (baseAcc && !worn.has(baseAcc[0]))
+      worn.set(baseAcc[0], { visual: { icon: baseAcc[0], c1: baseAcc[1], c2: baseAcc[2] }, tag: baseAcc[3] });
+  }
+  const baseHat = a.hat ? BASE_HATS_3D[a.hat] : undefined;
+  if (baseHat && !worn.has('hat'))
+    worn.set('hat', { visual: { icon: 'hat', c1: baseHat[0], c2: baseHat[1] }, tag: baseHat[2] });
   const bot = !worn.has('top') && a.outfit ? BOT_OUTFITS[a.outfit] : undefined;
   const topW = worn.get('top');
   const kind: Garment = bot ? (bot[0] as Garment)
@@ -1259,6 +1278,28 @@ function buildHat(w: Worn, head: THREE.Group, rx: number, ry: number, rz: number
     const beret = add(head, sph(rx * 1.18, 26, 16), mat, 0.025, topY + 0.035, -0.01);
     beret.scale.set(1, 0.34, rz / rx); beret.rotation.z = -0.14;
     add(head, cyl(0.008, 0.008, 0.03, 8), accent, 0.025, topY + 0.085, -0.01, false);
+    return;
+  }
+  if (/beanie|бини/.test(tag)) {
+    const dome = add(head, shell(rx * 1.08, 0, Math.PI * 2, 0, Math.PI * 0.55), mat, 0, 0.03, -0.006);
+    dome.scale.set(1, ry / rx, rz / rx);
+    (mat as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+    const band = add(head, cyl(rx * 1.09, rx * 1.11, 0.045, 26), accent, 0, ry * 0.5, -0.006, false);
+    band.scale.z = rz / rx;
+    add(head, sph(0.028, 12, 10), accent, 0, ry + 0.045, -0.006, false); // pompom
+    return;
+  }
+  if (/ushanka|ушанка/.test(tag)) {
+    const dome = add(head, shell(rx * 1.1, 0, Math.PI * 2, 0, Math.PI * 0.55), mat, 0, 0.032, -0.006);
+    dome.scale.set(1, ry / rx, rz / rx);
+    (mat as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+    const band = add(head, cyl(rx * 1.11, rx * 1.13, 0.04, 26), accent, 0, ry * 0.52, -0.006, false);
+    band.scale.z = rz / rx;
+    for (const s of [-1, 1]) { // ear flaps
+      const flap = add(head, box(0.035, 0.15, 0.11), accent, s * (rx + 0.02), ry * 0.18, -0.01);
+      flap.rotation.z = s * 0.08;
+    }
+    add(head, sph(0.02, 10, 8), std('#c9a44a', 0.3, 0.8), 0, ry * 0.72, rz * 1.02, false);
     return;
   }
   if (/cap|кепка|🧢|clover|клевер|🍀/.test(tag)) {

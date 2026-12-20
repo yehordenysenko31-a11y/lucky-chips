@@ -32,6 +32,8 @@ export interface Appearance {
   lipColor?: string;          // '' or undefined = natural
   outfit?: string;            // bot/shop outfit key (see OUTFITS in render)
   accessory?: string;         // base accessory key (see ACCESSORY_OPTIONS); shop items win
+  accessory2?: string;        // second base accessory; same slot as accessory -> first wins
+  hat?: string;               // base hat key (see HAT_OPTIONS); equipped shop hat wins
   // 10.7 Character Creator (additive; old saves lack these -> defaults)
   height?: 0 | 1 | 2 | 3 | 4;        // see HEIGHTS_CM, default 2 (178 cm)
   piercing?: 0 | 1 | 2 | 3 | 4;      // none / nose ring / brow / lip / septum
@@ -227,7 +229,7 @@ export const PRESETS: PresetDef[] = [
   preset('Смуглая', { gender: 'f', skin: 5, faceShape: 0, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, body: 4, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#9e5a6e' }),
   preset('Кудрявая', { gender: 'f', skin: 4, faceShape: 1, hairStyle: 7, hairColor: '#2b1c11', eyeColor: '#4a2f1d', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 4, bust: 2, makeup: 1, cheekbones: 1, jaw: 0, lashes: 1, lipColor: '#c05a68' }),
   preset('Серебристая', { gender: 'f', skin: 0, faceShape: 0, hairStyle: 4, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 1, nose: 0, lips: 1, body: 2, bust: 1, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 7 }),
-  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9, tattooMotif: 1, accessory: 'earrings_gold' }),
+  preset('Панк-леди', { gender: 'f', skin: 2, faceShape: 2, hairStyle: 8, hairColor: '#7c2d4e', eyeColor: '#5a4a6e', eyeShape: 2, brows: 0, nose: 1, lips: 2, body: 2, bust: 1, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#7c3a54', tattoo: 9, tattooMotif: 1, accessory: 'earrings_gold', accessory2: 'chain_silver', hat: 'beanie' }),
   // --- men ---
   preset('Джентльмен', { gender: 'm', skin: 2, faceShape: 0, hairStyle: 1, hairColor: '#6e4423', eyeColor: '#4a2f1d', eyeShape: 0, brows: 0, nose: 1, lips: 1, beard: 1, body: 4, muscle: 1, cheekbones: 1, jaw: 2 }),
   preset('Брутальный', { gender: 'm', skin: 3, faceShape: 2, hairStyle: 3, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 2, lips: 0, beard: 3, mustache: true, body: 6, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 }),
@@ -238,8 +240,8 @@ export const PRESETS: PresetDef[] = [
   preset('Блондин', { gender: 'm', skin: 1, faceShape: 0, hairStyle: 1, hairColor: '#e3c07f', eyeColor: '#4a7ab5', eyeShape: 0, brows: 0, nose: 0, lips: 1, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 1 }),
   preset('Кудрявый', { gender: 'm', skin: 6, faceShape: 1, hairStyle: 7, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 1, brows: 2, nose: 2, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 1, jaw: 1 }),
   preset('Бородач', { gender: 'm', skin: 4, faceShape: 2, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 1, beard: 3, mustache: true, body: 6, muscle: 2, cheekbones: 1, jaw: 2, tattoo: 5 }),
-  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6, tattooMotif: 5, accessory: 'chain_silver' }),
-  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 6, muscle: 1, cheekbones: 1, jaw: 2, accessory: 'monocle' }),
+  preset('Рокер', { gender: 'm', skin: 1, faceShape: 2, hairStyle: 4, hairColor: '#17110c', eyeColor: '#3f5a36', eyeShape: 2, brows: 0, nose: 1, lips: 1, beard: 1, body: 2, muscle: 1, cheekbones: 2, jaw: 2, tattoo: 6, tattooMotif: 5, accessory: 'chain_silver', accessory2: 'watch_classic', hat: 'cap_black' }),
+  preset('Седой магнат', { gender: 'm', skin: 2, faceShape: 2, hairStyle: 10, hairColor: '#d9d9de', eyeColor: '#7a8a94', eyeShape: 2, brows: 2, nose: 1, lips: 0, beard: 2, mustache: true, body: 6, muscle: 1, cheekbones: 1, jaw: 2, accessory: 'monocle', accessory2: 'watch_gold', hat: 'top_hat' }),
   preset('Южный красавец', { gender: 'm', skin: 4, faceShape: 0, hairStyle: 10, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 1, lips: 2, beard: 1, body: 4, muscle: 2, cheekbones: 2, jaw: 2, lashes: 1 }),
 ];
 
@@ -255,7 +257,7 @@ export const ARCHETYPES: PresetDef[] = [
   preset('Чад Стрит', { gender: 'm', skin: 5, faceShape: 2, hairStyle: 13, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 0, brows: 2, nose: 2, lips: 2, beard: 1, body: 5, muscle: 3, cheekbones: 1, jaw: 2, tattoo: 9 , outfit: 'hoodie_blue'}, 'Чады'),
   preset('Чад Рыжий', { gender: 'm', skin: 0, faceShape: 9, hairStyle: 19, hairColor: '#c65a2e', eyeColor: '#2e7a5a', eyeShape: 1, brows: 1, nose: 1, lips: 1, beard: 2, body: 5, muscle: 2, cheekbones: 2, jaw: 1, freckles: true , outfit: 'hoodie'}, 'Чады'),
   // --- Модели (extra women + men) ---
-  preset('Модель Вечерняя', { gender: 'f', skin: 8, faceShape: 3, hairStyle: 27, hairColor: '#7a5230', eyeColor: '#2e7a5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' , outfit: 'dress_elegant', accessory: 'necklace_pearl'}, 'Модели'),
+  preset('Модель Вечерняя', { gender: 'f', skin: 8, faceShape: 3, hairStyle: 27, hairColor: '#7a5230', eyeColor: '#2e7a5a', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 2, bust: 2, makeup: 3, cheekbones: 2, jaw: 0, lashes: 2, lipColor: '#a83a4e' , outfit: 'dress_elegant', accessory: 'necklace_pearl', accessory2: 'earrings_pearl'}, 'Модели'),
   preset('Модель Спорт', { gender: 'f', skin: 3, faceShape: 9, hairStyle: 23, hairColor: '#96613a', eyeColor: '#6e4a26', eyeShape: 1, brows: 1, nose: 1, lips: 2, body: 3, bust: 1, muscle: 2, makeup: 1, cheekbones: 2, jaw: 1, lashes: 1, lipColor: '#c97b6a' , outfit: 'tee_pink'}, 'Модели'),
   preset('Модель Люкс', { gender: 'f', skin: 9, faceShape: 4, hairStyle: 28, hairColor: '#17110c', eyeColor: '#2e1c10', eyeShape: 2, brows: 2, nose: 1, lips: 2, body: 2, bust: 3, makeup: 3, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#8e2f3f' , outfit: 'dress_couture'}, 'Модели'),
   preset('Модель Улица', { gender: 'f', skin: 2, faceShape: 10, hairStyle: 29, hairColor: '#b06a35', eyeColor: '#9a7434', eyeShape: 0, brows: 1, nose: 0, lips: 2, body: 3, bust: 2, makeup: 2, cheekbones: 2, jaw: 1, lashes: 2, lipColor: '#b85c5c', tattoo: 6 , outfit: 'hoodie_pink'}, 'Модели'),
@@ -310,6 +312,22 @@ export const ACCESSORY_OPTIONS: { v: string; name: string }[] = [
   { v: 'watch_classic', name: 'Часы классические' }, { v: 'watch_gold', name: 'Часы золотые' },
 ];
 export const ACCESSORY_KEYS = ACCESSORY_OPTIONS.map(o => o.v);
+/** Worn slot per accessory key — two base accessories in one slot don't stack. */
+export const ACCESSORY_SLOT: Record<string, string> = {
+  glasses_aviator: 'glasses', glasses_round: 'glasses', glasses_heart: 'glasses', monocle: 'glasses',
+  earrings_gold: 'earrings', earrings_pearl: 'earrings',
+  chain_gold: 'chain', chain_silver: 'chain', necklace_pearl: 'chain',
+  watch_classic: 'watch', watch_gold: 'watch',
+};
+
+/** Free base hats for the editor (equipped shop hat overrides). */
+export const HAT_OPTIONS: { v: string; name: string }[] = [
+  { v: 'cap_black', name: 'Кепка чёрная' }, { v: 'beanie', name: 'Шапка-бини' },
+  { v: 'beret', name: 'Берет' }, { v: 'fedora_black', name: 'Федора чёрная' },
+  { v: 'panama', name: 'Панама' }, { v: 'top_hat', name: 'Цилиндр' },
+  { v: 'cowboy', name: 'Ковбойская' }, { v: 'ushanka', name: 'Ушанка' },
+];
+export const HAT_KEYS = HAT_OPTIONS.map(o => o.v);
 
 export interface RandomOptions { gender?: 'm' | 'f' | 'any'; exclude?: Appearance | null }
 
@@ -346,6 +364,9 @@ export function randomAppearance(
       : (rnd() < 0.5 ? 'm' : 'f');
     const f = g === 'f';
     const hairStyles = f ? HAIR_STYLES_F : HAIR_STYLES_M;
+    const acc1 = pick(['', '', '', ...ACCESSORY_KEYS]) || undefined;
+    const acc2Pool = ACCESSORY_KEYS.filter(k => ACCESSORY_SLOT[k] !== ACCESSORY_SLOT[acc1 ?? '']);
+    const acc2 = acc1 ? pick(['', '', ...acc2Pool]) || undefined : undefined;
     return {
       gender: g,
       skin: int(SKIN_TONES.length),
@@ -370,7 +391,9 @@ export function randomAppearance(
       lashes: int(3) as 0 | 1 | 2,
       lipColor: f ? pick(['', ...LIP_COLORS]) : '',
       outfit: pick(OUTFIT_KEYS),
-      accessory: pick(['', '', '', ...ACCESSORY_KEYS]) || undefined,
+      accessory: acc1,
+      accessory2: acc2,
+      hat: pick(['', '', '', '', ...HAT_KEYS]) || undefined,
       // 10.7: height uniform; piercing/mark/accent weighted toward "none"
       height: int(HEIGHTS_CM.length) as Appearance['height'],
       piercing: pick([0, 0, 0, 1, 2, 3, 4]) as Appearance['piercing'],
@@ -534,11 +557,23 @@ export default function Character(props: CharacterProps) {
     watch_classic: { slot: 'watch', visual: { icon: 'watch', c1: '#2b3a55', c2: '#6e4a26', variant: 'watch' } },
     watch_gold: { slot: 'watch', visual: { icon: 'watch', c1: '#c9a44a', c2: '#8a6d1f', variant: 'watch' } },
   };
-  const baseAcc = BASE_ACCESSORIES[String((a as any).accessory ?? '')];
-  const baseSlot = (slot: string) => (baseAcc?.slot === slot ? baseAcc.visual : undefined);
+  const baseAccs = [a.accessory, a.accessory2]
+    .map(k => BASE_ACCESSORIES[String(k ?? '')]).filter(Boolean);
+  const baseSlot = (slot: string) => baseAccs.find(x => x.slot === slot)?.visual;
+  const BASE_HATS: Record<string, Item['visual']> = {
+    cap_black: { icon: 'hat', c1: '#1c1c22', c2: '#c9a44a', variant: 'cap' },
+    beanie: { icon: 'hat', c1: '#37474f', c2: '#90a4ae', variant: 'beanie' },
+    beret: { icon: 'hat', c1: '#5c1220', c2: '#2a0a10', variant: 'beret' },
+    fedora_black: { icon: 'hat', c1: '#141418', c2: '#c9a44a', variant: 'fedora' },
+    panama: { icon: 'hat', c1: '#e8dcc0', c2: '#5a3d22', variant: 'fedora' },
+    top_hat: { icon: 'hat', c1: '#101014', c2: '#c9a44a', variant: 'top' },
+    cowboy: { icon: 'hat', c1: '#6e4a26', c2: '#3a2410', variant: 'cowboy' },
+    ushanka: { icon: 'hat', c1: '#4a3a2a', c2: '#8a7a5e', variant: 'ushanka' },
+  };
+  const baseHat = BASE_HATS[String((a as any).hat ?? '')];
   const clothing = get('clothing') ?? outfitVisual,
     glasses = get('glasses') ?? baseSlot('glasses'),
-    hat = get('hat'),
+    hat = get('hat') ?? baseHat,
     jewelry = get('jewelry'), accessory = get('accessory'), bg = get('background'),
     frame = get('frame'), avatar = get('avatar'), emoji = get('emoji'),
     mask = get('mask'), watch = get('watch') ?? (jewelry?.icon === 'watch' ? jewelry : undefined) ?? baseSlot('watch'),
@@ -1738,6 +1773,24 @@ function Hat({ visual, fw }: { visual: Item['visual']; fw: number }) {
       <rect x={120 - fw + 4} y="-16" width={(fw - 4) * 2} height="52" rx="4" fill={c1} />
       <rect x={120 - fw + 4} y="24" width={(fw - 4) * 2} height="10" fill={c2} />
       <ellipse cx="120" cy="38" rx={fw + 15} ry="7" fill={c1} stroke={shade(c1, 1.5)} />
+    </g>
+  );
+  if (kind.includes('beanie')) return (
+    <g>
+      <path d={`M${120 - fw - 3} 50 C ${120 - fw - 2} 18 ${120 + fw + 2} 18 ${120 + fw + 3} 50 Z`} fill={c1} />
+      <rect x={120 - fw - 4} y="44" width={(fw + 4) * 2} height="11" rx="4" fill={c2} />
+      <path d={`M${120 - 20} 26 L${120 - 19} 44 M120 22 L120 44 M${120 + 20} 26 L${120 + 19} 44`}
+        stroke={shade(c1, 0.7)} strokeWidth="2" />
+      <circle cx="120" cy="17" r="5.5" fill={c2} />
+    </g>
+  );
+  if (kind.includes('ushanka')) return (
+    <g>
+      <path d={`M${120 - fw - 3} 48 C ${120 - fw - 2} 16 ${120 + fw + 2} 16 ${120 + fw + 3} 48 Z`} fill={c1} />
+      <rect x={120 - fw - 4} y="40" width={(fw + 4) * 2} height="10" rx="4" fill={c2} />
+      <rect x={120 - fw - 9} y="46" width="15" height="34" rx="6" fill={c2} />
+      <rect x={120 + fw - 6} y="46" width="15" height="34" rx="6" fill={c2} />
+      <circle cx="120" cy="33" r="4.5" fill="#c9a44a" />
     </g>
   );
   if (kind.includes('cap')) return (

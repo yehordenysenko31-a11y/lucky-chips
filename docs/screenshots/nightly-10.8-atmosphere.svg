@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="580"><rect width="100%" height="100%" fill="#070b18"/><rect x="20" y="30" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="40" width="26" height="26" rx="6" fill="rgb(255,244,224)"/>
+  <rect x="64" y="40" width="26" height="26" rx="6" fill="rgb(255,240,204)"/>
+  <rect x="96" y="40" width="26" height="26" rx="6" fill="rgb(255,240,208)"/>
+  <text x="136" y="50" fill="#f5e7c1" font-size="14" font-family="sans-serif">Бутик</text>
+  <text x="136" y="68" fill="#9a8fb8" font-size="12" font-family="sans-serif">Витринный свет бутика · экспозиция 1.17 · пыль 35%</text><rect x="20" y="84" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="94" width="26" height="26" rx="6" fill="rgb(255,241,214)"/>
+  <rect x="64" y="94" width="26" height="26" rx="6" fill="rgb(255,217,160)"/>
+  <rect x="96" y="94" width="26" height="26" rx="6" fill="rgb(255,233,189)"/>
+  <text x="136" y="104" fill="#f5e7c1" font-size="14" font-family="sans-serif">Главный вход</text>
+  <text x="136" y="122" fill="#9a8fb8" font-size="12" font-family="sans-serif">Тёплый мрамор входа · экспозиция 1.16 · пыль 50%</text><rect x="20" y="138" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="148" width="26" height="26" rx="6" fill="rgb(255,227,184)"/>
+  <rect x="64" y="148" width="26" height="26" rx="6" fill="rgb(255,176,102)"/>
+  <rect x="96" y="148" width="26" height="26" rx="6" fill="rgb(255,207,150)"/>
+  <text x="136" y="158" fill="#f5e7c1" font-size="14" font-family="sans-serif">Бар и лаунж</text>
+  <text x="136" y="176" fill="#9a8fb8" font-size="12" font-family="sans-serif">Янтарный лаунж бара · экспозиция 1.11 · пыль 85%</text><rect x="20" y="192" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="202" width="26" height="26" rx="6" fill="rgb(230,242,216)"/>
+  <rect x="64" y="202" width="26" height="26" rx="6" fill="rgb(191,232,168)"/>
+  <rect x="96" y="202" width="26" height="26" rx="6" fill="rgb(216,240,184)"/>
+  <text x="136" y="212" fill="#f5e7c1" font-size="14" font-family="sans-serif">Главный игровой зал</text>
+  <text x="136" y="230" fill="#9a8fb8" font-size="12" font-family="sans-serif">Зелёное сукно главного зала · экспозиция 1.1 · пыль 55%</text><rect x="20" y="246" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="256" width="26" height="26" rx="6" fill="rgb(255,232,196)"/>
+  <rect x="64" y="256" width="26" height="26" rx="6" fill="rgb(255,215,106)"/>
+  <rect x="96" y="256" width="26" height="26" rx="6" fill="rgb(255,215,106)"/>
+  <text x="136" y="266" fill="#f5e7c1" font-size="14" font-family="sans-serif">Центральный холл</text>
+  <text x="136" y="284" fill="#9a8fb8" font-size="12" font-family="sans-serif">Золото центрального холла · экспозиция 1.13 · пыль 80%</text><rect x="20" y="300" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="310" width="26" height="26" rx="6" fill="rgb(216,226,255)"/>
+  <rect x="64" y="310" width="26" height="26" rx="6" fill="rgb(154,184,255)"/>
+  <rect x="96" y="310" width="26" height="26" rx="6" fill="rgb(184,204,255)"/>
+  <text x="136" y="320" fill="#f5e7c1" font-size="14" font-family="sans-serif">Зал автоматов</text>
+  <text x="136" y="338" fill="#9a8fb8" font-size="12" font-family="sans-serif">Неон зала автоматов · экспозиция 1.12 · пыль 70%</text><rect x="20" y="354" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="364" width="26" height="26" rx="6" fill="rgb(238,221,192)"/>
+  <rect x="64" y="364" width="26" height="26" rx="6" fill="rgb(255,201,138)"/>
+  <rect x="96" y="364" width="26" height="26" rx="6" fill="rgb(240,213,168)"/>
+  <text x="136" y="374" fill="#f5e7c1" font-size="14" font-family="sans-serif">Карточный клуб</text>
+  <text x="136" y="392" fill="#9a8fb8" font-size="12" font-family="sans-serif">Камерный карточный клуб · экспозиция 1.08 · пыль 45%</text><rect x="20" y="408" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="418" width="26" height="26" rx="6" fill="rgb(242,226,196)"/>
+  <rect x="64" y="418" width="26" height="26" rx="6" fill="rgb(255,207,135)"/>
+  <rect x="96" y="418" width="26" height="26" rx="6" fill="rgb(245,217,160)"/>
+  <text x="136" y="428" fill="#f5e7c1" font-size="14" font-family="sans-serif">Покерный клуб</text>
+  <text x="136" y="446" fill="#9a8fb8" font-size="12" font-family="sans-serif">Тихий свет покерного клуба · экспозиция 1.07 · пыль 45%</text><rect x="20" y="462" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="472" width="26" height="26" rx="6" fill="rgb(226,240,220)"/>
+  <rect x="64" y="472" width="26" height="26" rx="6" fill="rgb(168,230,176)"/>
+  <rect x="96" y="472" width="26" height="26" rx="6" fill="rgb(200,236,200)"/>
+  <text x="136" y="482" fill="#f5e7c1" font-size="14" font-family="sans-serif">Бильярдная</text>
+  <text x="136" y="500" fill="#9a8fb8" font-size="12" font-family="sans-serif">Лампы над бильярдными столами · экспозиция 1.06 · пыль 40%</text><rect x="20" y="516" width="560" height="46" rx="8" fill="#141126"/>
+  <rect x="32" y="526" width="26" height="26" rx="6" fill="rgb(207,196,232)"/>
+  <rect x="64" y="526" width="26" height="26" rx="6" fill="rgb(201,164,74)"/>
+  <rect x="96" y="526" width="26" height="26" rx="6" fill="rgb(232,199,102)"/>
+  <text x="136" y="536" fill="#f5e7c1" font-size="14" font-family="sans-serif">VIP-зал Black Room</text>
+  <text x="136" y="554" fill="#9a8fb8" font-size="12" font-family="sans-serif">Полумрак Black Room · экспозиция 1.02 · пыль 100%</text></svg>

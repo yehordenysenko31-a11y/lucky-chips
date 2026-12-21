@@ -54,6 +54,7 @@ import * as THREE from 'three';
 import { mesh } from './models';
 import { std, MAT, faceTex, suitTex } from './materials';
 import { seatedPoseAt, type SeatedKind } from './seated';
+import { standingPoseAt, type StandingKind } from './players';
 
 /** Base skin tones, indices identical to SKIN_TONES in Character.tsx. */
 export const SKIN_TONES3D: string[] = [
@@ -1469,4 +1470,75 @@ export function poseSeatedCharacter(
   }
   const tail = g.userData.hairTail as THREE.Group | undefined;
   if (tail) tail.rotation.x = 0.1 + Math.sin(t * 1.5 + seed) * 0.03;
+}
+
+/**
+ * 10.8 standing pose for NPC players at the billiard tables and the
+ * fortune wheel. Billiard kinds get a cue (built once, kept in userData):
+ * levelled over the cloth while the shooter aims — tip near cloth height
+ * 0.89, sliding with the stroke — and upright beside the waiting player.
+ * The cue is a child of the character root, so it follows facing/position;
+ * its local +z is the player's forward.
+ */
+export function poseStandingPlayer(
+  g: THREE.Group, kind: StandingKind, seed: number, t: number,
+): void {
+  const limbs = g.userData.limbs as Record<string, THREE.Group> | undefined;
+  if (!limbs) return;
+  const parts = (g.userData.parts ?? {}) as Record<string, THREE.Group>;
+  const body = g.userData.body as THREE.Group | undefined;
+  const head = g.userData.head as THREE.Group | undefined;
+  const pose = standingPoseAt(kind, seed, t);
+  const sway = Math.sin(t * 0.7 + seed * 2.1) * 0.02;
+  limbs.legL.rotation.set(pose.legL, 0, -0.05);
+  limbs.legR.rotation.set(pose.legR, 0, 0.05);
+  if (parts.kneeL) parts.kneeL.rotation.x = Math.max(0, -pose.legL) * 0.35 + 0.04;
+  if (parts.kneeR) parts.kneeR.rotation.x = Math.max(0, pose.legR) * 0.3 + 0.04;
+  // Arms come together in front for applause / bridge, else hang apart.
+  const together = kind === 'wheel-fan' ? 0.04 : 0.12;
+  limbs.armL.rotation.set(pose.armL, 0, -together);
+  limbs.armR.rotation.set(pose.armR, 0, together);
+  if (parts.elbowL) parts.elbowL.rotation.x = pose.elbowL;
+  if (parts.elbowR) parts.elbowR.rotation.x = pose.elbowR;
+  if (body) {
+    body.position.y = 1.02 + pose.bounce;
+    body.rotation.set(pose.lean, Math.sin(t * 0.32 + seed * 2.74) * 0.05, sway * 0.6);
+    const br = 1 + Math.sin(t * 1.5 + seed * 1.37) * 0.008;
+    body.scale.set(br, 1, br);
+  }
+  if (head) {
+    head.rotation.set(pose.headPitch, pose.headYaw, Math.sin(t * 0.8 + seed) * 0.02);
+  }
+  const tail = g.userData.hairTail as THREE.Group | undefined;
+  if (tail) tail.rotation.x = 0.08 + Math.sin(t * 1.5 + seed) * 0.03;
+
+  if (kind === 'billiard-shooter' || kind === 'billiard-waiting') {
+    let cue = g.userData.cue as THREE.Group | undefined;
+    if (!cue) {
+      cue = new THREE.Group();
+      const shaft = mesh(new THREE.CylinderGeometry(0.011, 0.017, 1.45, 12),
+        std('#c8a165', 0.45), 0, 0, 0);
+      const wrap = mesh(new THREE.CylinderGeometry(0.018, 0.019, 0.42, 12),
+        std('#2a1a10', 0.6), 0, -0.5, 0);
+      const tip = mesh(new THREE.CylinderGeometry(0.012, 0.011, 0.03, 12),
+        std('#3a5a8c', 0.7), 0, 0.74, 0, false);
+      cue.add(shaft, wrap, tip);
+      g.userData.cue = cue;
+      g.add(cue);
+    }
+    const up = pose.cueUpright;
+    // Levelled: centre (0.16, 1.0, 0.55+slide), axis tilted so the tip
+    // (+y end) points forward and slightly down to cloth height.
+    // Upright: beside the right hand, tip up, gentle sway.
+    cue.position.set(
+      0.16 + up * 0.2,
+      1.0 - up * 0.2 + pose.bounce * 0.5,
+      (0.55 + pose.cueSlide) * (1 - up) + up * 0.14,
+    );
+    cue.rotation.set(
+      1.72 * (1 - up) + up * 0.05 + Math.sin(t * 0.9 + seed) * 0.02 * up,
+      0,
+      up * 0.06,
+    );
+  }
 }

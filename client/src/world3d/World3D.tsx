@@ -12,8 +12,9 @@ import {
   billiardTable, fortuneWheel, barCounter, boutiqueRack, mannequin, mirrorStand,
   shelfUnit, cityBackdrop, nameSprite,
 } from './models2';
-import { buildCharacter, animateCharacter, poseSeatedCharacter } from './character3d';
+import { buildCharacter, animateCharacter, poseSeatedCharacter, poseStandingPlayer } from './character3d';
 import { SEATED_GUESTS, type SeatedGuest } from './seated';
+import { STANDING_PLAYERS, type StandingPlayer } from './players';
 import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
 import { getGraphicsSettings } from '../Settings';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
@@ -496,6 +497,23 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         greetCooldown: 0, ambientTimer: 14 + (def.seed % 9) * 4, greetIdx: 0, ambientIdx: 0,
       });
     }
+    // 10.8 standing players: billiard pairs with cues, fans at the wheel.
+    const standing: {
+      def: StandingPlayer; g: THREE.Group; label: THREE.Sprite;
+      bubble: THREE.Sprite | null; bubbleText: string | null; bubbleTimer: number;
+      greetCooldown: number; ambientTimer: number; greetIdx: number; ambientIdx: number;
+    }[] = [];
+    for (const def of STANDING_PLAYERS) {
+      const p = buildCharacter(def.app, {}, []);
+      p.position.set(def.x, 0, def.z); p.rotation.y = def.ry; scene.add(p);
+      colliders.push(box(def.x, def.z, .55, .55));
+      const lb = nameSprite(def.name);
+      lb.position.set(def.x, 2.25, def.z); lb.scale.set(2.4, .6, 1); scene.add(lb);
+      standing.push({
+        def, g: p, label: lb, bubble: null, bubbleText: null, bubbleTimer: 0,
+        greetCooldown: 0, ambientTimer: 12 + (def.seed % 9) * 4, greetIdx: 0, ambientIdx: 0,
+      });
+    }
     const remote = new Map<any, { g: THREE.Group; label: THREE.Sprite; tx: number; tz: number }>();
     const syncRemote = () => {
       const list = playersRef.current ?? [];
@@ -845,6 +863,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       g.fillStyle = '#9fb4d8';
       for (const n of npcs) { g.beginPath(); g.arc(px(n.brain.x), pz(n.brain.z), 1.8, 0, 7); g.fill(); }
       for (const s of seated) { g.beginPath(); g.arc(px(s.def.x), pz(s.def.z), 1.5, 0, 7); g.fill(); }
+      for (const s of standing) { g.beginPath(); g.arc(px(s.def.x), pz(s.def.z), 1.5, 0, 7); g.fill(); }
       // live event marker (pulsing)
       const pulse = 3.4 + Math.sin(performance.now() / 280) * 1.3;
       g.strokeStyle = showEvent.color; g.lineWidth = 1.8;
@@ -934,10 +953,14 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         }
         if (n.bubble) n.bubble.position.set(b.x, 2.72, b.z);
       }
-      // Seated guests: pose + occasional lines. They stay seated, greet a
-      // nearby player (long cooldown) and remark on their game now and then.
-      for (const s of seated) {
-        poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+      // Seated guests and standing players: pose + occasional lines.
+      // They stay at their game, greet a nearby player (long cooldown)
+      // and remark on it now and then.
+      const stepGuestBubble = (s: {
+        def: { x: number; z: number; seed: number; greet: string[]; ambient: string[] };
+        bubble: THREE.Sprite | null; bubbleText: string | null; bubbleTimer: number;
+        greetCooldown: number; ambientTimer: number; greetIdx: number; ambientIdx: number;
+      }, bubbleY: number) => {
         if (s.greetCooldown > 0) s.greetCooldown -= dt;
         if (s.bubbleTimer > 0) {
           s.bubbleTimer -= dt;
@@ -959,13 +982,21 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           s.bubble = nameSprite(s.bubbleText);
           const sc = s.bubble.scale.x / s.bubble.scale.y;
           s.bubble.scale.set(.42 * sc, .42, 1);
-          s.bubble.position.set(s.def.x, 2.28, s.def.z);
+          s.bubble.position.set(s.def.x, bubbleY, s.def.z);
           scene.add(s.bubble);
         } else if (!s.bubbleText && s.bubble) {
           scene.remove(s.bubble);
           (s.bubble.material as THREE.SpriteMaterial).map?.dispose();
           s.bubble.material.dispose(); s.bubble = null;
         }
+      };
+      for (const s of seated) {
+        poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+        stepGuestBubble(s, 2.28);
+      }
+      for (const s of standing) {
+        poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
+        stepGuestBubble(s, 2.72);
       }
       remoteT += dt;
       if (remoteT > .8) { remoteT = 0; syncRemote(); }

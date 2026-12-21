@@ -75,6 +75,9 @@ describe('5.0 roulette without table limits', () => {
     // personal daily loss limit still applies
     const me = await get('/api/me', h);
     await post('/api/settings', { dailyLossLimit: 50 }, h);
+    // isolate the limit check: earlier roulette spins above are random, and a
+    // straight-up win would make today's net negative and mask the limit
+    db.prepare('DELETE FROM game_rounds WHERE user_id=?').run(me.body.user.id);
     db.prepare(`INSERT INTO game_rounds(user_id,game,bet,payout,status,state,created_at)
       VALUES (?,?,?,?, 'finished','{}',?)`).run(me.body.user.id, 'roulette', 100, 0, Date.now());
     expect((await post('/api/games/roulette', { bets: [{ type: 'red', amount: 1 }] }, h)).status).toBe(403);

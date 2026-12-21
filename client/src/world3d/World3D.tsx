@@ -18,6 +18,7 @@ import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
 import { getGraphicsSettings } from '../Settings';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 import { eventAt, formatCountdown } from './events';
+import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
 
 export { WORLD3D_OBJECTS, ROOMS };
 export type { WorldObject };
@@ -152,8 +153,10 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     const perspCam = new THREE.PerspectiveCamera(58, 1, .1, 320);
     let mode: 'iso' | 'third' = (localStorage.getItem('lc-3d-camera') as any) || 'iso';
 
-    scene.add(new THREE.HemisphereLight('#ffe8c4', '#141126', .8));
-    scene.add(new THREE.AmbientLight('#5a4a7a', .32));
+    const hemi = new THREE.HemisphereLight('#ffe8c4', '#141126', .8);
+    scene.add(hemi);
+    const amb = new THREE.AmbientLight('#5a4a7a', .32);
+    scene.add(amb);
     const sun = new THREE.DirectionalLight('#ffe2b0', 1.45);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -605,6 +608,34 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       return false;
     };
     if (collide(pos)) pos.set(0, 0, 28.5);
+
+    // ---------- 10.8 hall atmosphere: per-room light mood + golden dust ----------
+    let mood: RoomMood = moodForRoom(roomAt(pos.x, pos.z).id);
+    const moodLight = new THREE.PointLight('#ffd76a', mood.accentI, 17, 1.6);
+    moodLight.position.set(pos.x, 3.4, pos.z); scene.add(moodLight);
+    const DUST = 700;
+    const dustBase = dustField(DUST);
+    const dustPos = new Float32Array(dustBase);
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustMat = new THREE.PointsMaterial({
+      color: '#ffd76a', size: .07, transparent: true, opacity: .4,
+      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+    });
+    const dust = new THREE.Points(dustGeo, dustMat);
+    dust.frustumCulled = false;
+    scene.add(dust);
+    const applyMood = () => {
+      hemi.color.setRGB(...mood.sky); hemi.groundColor.setRGB(...mood.ground);
+      hemi.intensity = mood.hemiI;
+      amb.color.setRGB(...mood.ambient); amb.intensity = mood.ambI;
+      moodLight.color.setRGB(...mood.accent); moodLight.intensity = mood.accentI;
+      moodLight.position.set(pos.x, 3.4, pos.z);
+      renderer.toneMappingExposure = mood.exposure;
+      dustMat.color.setRGB(...mood.dust);
+      dustMat.opacity = .12 + mood.dustRate * .38;
+    };
+    applyMood();
     const moveStep = (dx: number, dz: number) => {
       const nx = pos.clone(); nx.x += dx; if (!collide(nx)) pos.x = nx.x;
       const nz = pos.clone(); nz.z += dz; if (!collide(nz)) pos.z = nz.z;
@@ -766,6 +797,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       }
       sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+      dust.visible = q !== 'low'; // atmosphere dust is the first thing low quality drops
       resize();
     };
     applyQuality(quality);
@@ -965,6 +997,18 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         sparkPos[i * 3 + 2] = sparkBase[i * 3 + 2];
       }
       sparkGeo.attributes.position.needsUpdate = true;
+      // hall atmosphere follows the player between rooms
+      mood = stepMood(mood, moodForRoom(roomAt(pos.x, pos.z).id), dt);
+      applyMood();
+      if (dust.visible) {
+        for (let i = 0; i < DUST; i++) {
+          const [dx, dy, dz] = dustDrift(i, t);
+          dustPos[i * 3] = dustBase[i * 3] + dx;
+          dustPos[i * 3 + 1] = dustBase[i * 3 + 1] + dy;
+          dustPos[i * 3 + 2] = dustBase[i * 3 + 2] + dz;
+        }
+        dustGeo.attributes.position.needsUpdate = true;
+      }
       // route line
       if (path.length) {
         routeLine.visible = true;

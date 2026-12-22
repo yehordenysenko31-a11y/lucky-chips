@@ -22,6 +22,7 @@ import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } 
 import { eventAt, formatCountdown } from './events';
 import { eventExcitement, isFinale, reactionAt, clapPose, headYawTo } from './event-reaction';
 import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
+import { createGovernor, stepGovernor, shouldRenderFrame, effectivePixelRatio, fpsBadgeColor } from './perf';
 import {
   isFestiveSeason, withFestiveLines, TREE_POS, GARLAND_SPANS, garlandBulbs, snowFlake,
 } from './festive';
@@ -149,6 +150,11 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     return r === 'low' ? 'low' : r === 'medium' ? 'med' : 'high';
   };
   const [quality, setQuality] = useState<'low' | 'med' | 'high'>(qualityFromSettings);
+  // 10.9: FPS limit / power saving / FPS badge settings are honoured live.
+  const [perfUi, setPerfUi] = useState(() => {
+    const g = getGraphicsSettings();
+    return { fpsLimit: g.fpsLimit as number, showFps: g.showFps };
+  });
   const [camMode, setCamMode] = useState<'iso' | 'third'>(
     () => (localStorage.getItem('lc-3d-camera') as any) || 'iso');
   const [mapOpen, setMapOpen] = useState(true);
@@ -940,8 +946,11 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       thirdDist = THREE.MathUtils.clamp(thirdDist * f, 3.5, 14);
     }, { passive: false });
 
-    const resize = () => {
+    let lastW = 0, lastH = 0;
+    const resize = (force = false) => {
       const w = mount.clientWidth || 1, h = mount.clientHeight || 1;
+      if (!force && w === lastW && h === lastH) return; // 10.9: no setSize per frame
+      lastW = w; lastH = h;
       renderer.setSize(w, h);
       const aspect = w / h;
       isoCam.left = -viewH * aspect / 2; isoCam.right = viewH * aspect / 2;
@@ -950,9 +959,17 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       perspCam.aspect = aspect; perspCam.updateProjectionMatrix();
     };
     resize();
-    const ro = new ResizeObserver(resize); ro.observe(mount);
+    const ro = new ResizeObserver(() => resize()); ro.observe(mount);
+    // 10.9 adaptive resolution: governor scale multiplies the quality cap.
+    let baseRatio = 1, renderScale = 1, fpsLimit = getGraphicsSettings().fpsLimit as number;
+    const governor = createGovernor();
+    const applyPixelRatio = () => {
+      renderer.setPixelRatio(effectivePixelRatio(baseRatio, renderScale));
+      resize(true);
+    };
     const applyQuality = (q: 'low' | 'med' | 'high') => {
-      renderer.setPixelRatio(q === 'low' ? 1 : q === 'med' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2));
+      baseRatio = q === 'low' ? 1 : q === 'med' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2);
+      renderer.setPixelRatio(effectivePixelRatio(baseRatio, renderScale));
       const shadows = q !== 'low';
       if (renderer.shadowMap.enabled !== shadows) {
         renderer.shadowMap.enabled = shadows;
@@ -962,11 +979,12 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
       dust.visible = q !== 'low'; // atmosphere dust is the first thing low quality drops
       if (snowPts) snowPts.visible = q !== 'low';
-      resize();
+      resize(true);
     };
     applyQuality(quality);
     apiRef.current = {
       setQuality: applyQuality, joy, interact, teleportTo,
+      setFpsLimit: (v: number) => { fpsLimit = v; },
       objects: WORLD3D_OBJECTS,
       zoom: (f: number) => {
         viewH = THREE.MathUtils.clamp(viewH * f, 7, 34);
@@ -1039,13 +1057,16 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     (apiRef.current as any).getPos = () => ({ x: pos.x, z: pos.z, room: roomAt(pos.x, pos.z).id });
     onApiRef.current?.(apiRef.current);
 
-    let raf = 0, last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0;
+    let raf = 0, last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0, mapT = 0;
     let roomName = '', nearId: string | null = null, t = 0, saveT = 0, remoteT = 0, posT = 0, lastSent = { x: 1e9, z: 1e9 };
     let audioEventSec = -1, coneAngle = 0, sparkPhase = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
+      if (document.hidden) { last = now; return; }
+      if (!shouldRenderFrame(now, last, fpsLimit)) return; // 10.9 FPS limit / power saving
       const rawDt = (now - last) / 1000; const dt = Math.min(.05, rawDt); last = now;
-      if (document.hidden) return;
+      const scale = stepGovernor(governor, rawDt * 1000, dt, fpsLimit);
+      if (scale !== renderScale) { renderScale = scale; applyPixelRatio(); }
       t += dt;
       const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
@@ -1282,7 +1303,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       }
       resize();
       renderer.render(scene, mode === 'iso' ? isoCam : perspCam);
-      drawMap();
+      mapT += dt;
+      if (mapT >= .05) { mapT = 0; drawMap(); } // 10.9: minimap at 20 fps is plenty
       fpsAcc += rawDt; fpsN++; fpsT += rawDt;
       if (fpsT > .5) { setFps(Math.round(fpsN / fpsAcc)); fpsAcc = 0; fpsN = 0; fpsT = 0; }
       const roomNow = roomAt(pos.x, pos.z);
@@ -1325,8 +1347,13 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
   }, []);
 
   useEffect(() => { apiRef.current?.setQuality(quality); }, [quality]);
+  useEffect(() => { apiRef.current?.setFpsLimit?.(perfUi.fpsLimit); }, [perfUi.fpsLimit]);
   useEffect(() => {
-    const onSettings = () => setQuality(qualityFromSettings());
+    const onSettings = () => {
+      setQuality(qualityFromSettings());
+      const g = getGraphicsSettings();
+      setPerfUi({ fpsLimit: g.fpsLimit as number, showFps: g.showFps });
+    };
     window.addEventListener('lc-settings-changed', onSettings);
     return () => window.removeEventListener('lc-settings-changed', onSettings);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1360,7 +1387,9 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       <div ref={mountRef} style={{ position: 'absolute', inset: 0 }} />
       <div style={{ position: 'absolute', top: 12, left: 12, display: 'flex', gap: 8, pointerEvents: 'none' }}>
         <div style={{ ...btn, pointerEvents: 'none' }}>🏛 {room}</div>
-        <div style={{ ...btn, pointerEvents: 'none', color: '#9fe8b0' }}>{fps} FPS</div>
+        {perfUi.showFps && (
+          <div style={{ ...btn, pointerEvents: 'none', color: fpsBadgeColor(fps, perfUi.fpsLimit) }}>{fps} FPS</div>
+        )}
       </div>
       <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: '62vw' }}>
         <button style={btn} onClick={() => apiRef.current?.toggleCamera()} title="Камера (V)">

@@ -63,7 +63,7 @@ export function getGraphicsSettings(): GraphicsSettings {
     dynamicLights: powerSaving ? Math.min(base.dynamicLights!, 4) : base.dynamicLights!,
     reflections: powerSaving ? 'off' : base.reflections!, antialias: base.antialias!,
     detail: base.detail!, characterDetail: base.characterDetail!, drawDistance: base.drawDistance!,
-    fpsLimit: powerSaving ? 30 : (g.fpsLimit ?? 60), powerSaving, showFps: !!g.showFps,
+    fpsLimit: powerSaving ? 30 : (g.fpsLimit ?? 60), powerSaving, showFps: g.showFps ?? true,
   };
 }
 
@@ -272,7 +272,7 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
         <Row title="Детализация персонажей"><Select value={g.characterDetail} onChange={v => setGraphics({ characterDetail: v })}
           options={[['low', 'Низкая'], ['medium', 'Средняя'], ['high', 'Высокая']]} /></Row>
         <Row title="Дальность отображения"><Slider value={g.drawDistance} min={40} max={240} step={10} format={(v: number) => `${v} м`} onChange={(v: number) => setGraphics({ drawDistance: v })} /></Row>
-        <Row title="Ограничение FPS"><Select value={String(g.fpsLimit)} onChange={v => { patchDevice('graphics', { ...(device.graphics || {}), fpsLimit: Number(v) }); rerender(); }}
+        <Row title="Ограничение FPS" hint="Работает в 3D-мире; разрешение подстраивается под FPS само"><Select value={String(g.fpsLimit)} onChange={v => { patchDevice('graphics', { ...(device.graphics || {}), fpsLimit: Number(v) }); rerender(); }}
           options={[['30', '30'], ['60', '60'], ['90', '90'], ['120', '120'], ['0', 'Без ограничения']]} /></Row>
         <Row title="Масштаб рендера"><Slider value={g.renderScale} min={0.5} max={1.5} format={pct} onChange={(v: number) => setGraphics({ renderScale: v })} /></Row>
         <Row title="Энергосбережение" hint="30 FPS, меньше света и отражений"><Toggle value={g.powerSaving}

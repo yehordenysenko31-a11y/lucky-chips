@@ -93,6 +93,11 @@ export const getInterfaceSettings = () => ({
 export const getGeneralSettings = () => ({
   vibration: true, ...(device.general || {}),
 });
+/** Stored hall-ambience volume (master × ambient slider) for the 3D world. */
+export const getAmbientVolume = () => {
+  const m = { master: 1, ambient: 0.5, ...(device.sound || {}) };
+  return Math.min(1, Math.max(0, m.master * m.ambient));
+};
 
 /* ---------------- small controls ---------------- */
 const S = {
@@ -183,7 +188,8 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
   const applyMix = (m: any) => {
     patchDevice('sound', m);
     audio.setMusicVolume(m.master * m.music);
-    audio.setSfxVolume(m.master * (m.slots + m.actions + m.ambient) / 3);
+    audio.setSfxVolume(m.master * (m.slots + m.actions) / 2);
+    audio.setAmbientVolume(m.master * m.ambient);
     audio.setUiVolume(m.master * (m.ui + m.notifications) / 2);
     saveSrv({ musicVolume: m.music, sfxVolume: m.actions, uiVolume: m.ui });
     rerender();

@@ -7,7 +7,9 @@
  * impulse reverb and a master compressor. Tracks crossfade every ~85 s.
  * Music is OFF by default; enabling it starts at 15% volume.
  *
- * Buses: music / sfx / ui, each with its own volume, plus a global mute.
+ * Buses: music / sfx / ui / ambient (hall soundscapes of the 3D world:
+ * crowd murmur, fountain, distant chips/cards/glasses per room — see
+ * world3d/soundscape.ts), each with its own volume, plus a global mute.
  * One shared AudioContext, per-effect + global voice limiting, throttling,
  * a glue compressor into a brick-wall peak limiter, and automatic
  * suspend/resume with page visibility.
@@ -18,6 +20,11 @@
  * over >= 4 ms; effect volumes are conservative and the limiter catches
  * accidental stacking (e.g. many Plinko balls at once).
  */
+
+import {
+  soundscapeForRoom, chooseAmbientEvent, nextEventDelay,
+  type AmbientEventKind, type RoomSoundscape,
+} from './world3d/soundscape';
 
 const mtof = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
 const clamp01 = (v: number) => Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
@@ -123,6 +130,7 @@ class AudioEngine {
   private musicBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private uiBus: GainNode | null = null;
+  private ambientBus: GainNode | null = null;
   private reverb: ConvolverNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -136,6 +144,7 @@ class AudioEngine {
   musicVolume = 0.15;
   sfxVolume = 0.7;
   uiVolume = 0.5;
+  ambientVolume = 0.5;
   muted = false;
   musicEnabled = false;
   winSound = 'coins';
@@ -144,6 +153,15 @@ class AudioEngine {
   /** Global simultaneous-effect budget across all effect types. */
   private activeVoices = 0;
   private static readonly MAX_GLOBAL_VOICES = 12;
+  /** Hall soundscape state: current room (null = outside the 3D world),
+   *  the continuous bed nodes and the one-shot scheduler timer. */
+  private ambientRoom: string | null = null;
+  private ambientBed: {
+    crowdGain: GainNode; crowdFilter: BiquadFilterNode;
+    toneGain: GainNode; fountainGain: GainNode;
+    sources: AudioBufferSourceNode[]; lfos: OscillatorNode[];
+  } | null = null;
+  private ambientTimer: number | null = null;
   private wheelLoop: { src: AudioBufferSourceNode; gain: GainNode; lfo: OscillatorNode } | null = null;
   private scratchLoopNodes: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
 
@@ -198,6 +216,7 @@ class AudioEngine {
     this.musicBus = mkBus();
     this.sfxBus = mkBus();
     this.uiBus = mkBus();
+    this.ambientBus = mkBus();
     this.sfxReverbSend = ctx.createGain();
     this.sfxReverbSend.gain.value = 1;
     this.sfxReverbSend.connect(this.reverb);
@@ -211,6 +230,8 @@ class AudioEngine {
     document.addEventListener('visibilitychange', this.onVisibility);
     this.applyVolumes();
     if (this.musicEnabled) this.beginMusic();
+    // The world may have mounted before the first user gesture created us.
+    if (this.ambientRoom) this.applyAmbientRoom();
   }
 
   private onVisibility = () => {
@@ -261,6 +282,7 @@ class AudioEngine {
   }
 
   setSfxVolume(v: number) { this.sfxVolume = clamp01(v); this.applyVolumes(); }
+  setAmbientVolume(v: number) { this.ambientVolume = clamp01(v); this.applyVolumes(); }
   setUiVolume(v: number) { this.uiVolume = clamp01(v); this.applyVolumes(); }
   setMuted(muted: boolean) { this.muted = muted; this.applyVolumes(); }
 
@@ -286,6 +308,7 @@ class AudioEngine {
     this.musicBus?.gain.setTargetAtTime(this.muted ? 0 : this.musicVolume * this.musicVolume * 1.6, t, 0.15);
     this.sfxBus?.gain.setTargetAtTime(this.muted ? 0 : this.sfxVolume, t, 0.03);
     this.uiBus?.gain.setTargetAtTime(this.muted ? 0 : this.uiVolume, t, 0.03);
+    this.ambientBus?.gain.setTargetAtTime(this.muted ? 0 : this.ambientVolume, t, 0.1);
   }
 
   /* ---------------------------------------------------------- music core */
@@ -539,6 +562,164 @@ class AudioEngine {
     src.connect(hp); hp.connect(g); g.connect(dest);
     src.start(time, rand(0, 1.5));
     src.stop(time + 0.3);
+  }
+
+
+  /* ---------------------------------------------------------- hall ambience */
+
+  /** Tell the engine which 3D room the player is in (null = left the
+   *  world). The bed crossfades to that room's soundscape over ~1 s, the
+   *  same breath the light mood takes crossing a doorway. Safe to call
+   *  before start(): the room is remembered and applied on creation. */
+  setAmbientRoom(roomId: string | null) {
+    if (roomId === this.ambientRoom) return;
+    this.ambientRoom = roomId;
+    if (this.ctx) this.applyAmbientRoom();
+  }
+
+  private applyAmbientRoom() {
+    if (!this.ctx || !this.ambientBus) return;
+    if (this.ambientTimer !== null) {
+      window.clearTimeout(this.ambientTimer);
+      this.ambientTimer = null;
+    }
+    const now = this.ctx.currentTime;
+    if (!this.ambientRoom) {
+      // Leaving the world: fade the bed out and stop its sources.
+      const bed = this.ambientBed;
+      this.ambientBed = null;
+      if (bed) {
+        for (const g of [bed.crowdGain, bed.toneGain, bed.fountainGain]) {
+          g.gain.cancelScheduledValues(now);
+          g.gain.setTargetAtTime(0, now, 0.3);
+        }
+        window.setTimeout(() => {
+          for (const src of bed.sources) { try { src.stop(); } catch { /* stopped */ } }
+          for (const lfo of bed.lfos) { try { lfo.stop(); } catch { /* stopped */ } }
+        }, 1400);
+      }
+      return;
+    }
+    const profile = soundscapeForRoom(this.ambientRoom);
+    const bed = this.ambientBed ?? this.buildAmbientBed();
+    // Conservative bed levels: murmur under conversation, fountain a wash.
+    bed.crowdGain.gain.setTargetAtTime(profile.crowd * 0.05, now, 0.8);
+    bed.crowdFilter.frequency.setTargetAtTime(profile.brightness, now, 0.8);
+    bed.toneGain.gain.setTargetAtTime(profile.roomTone * 0.028, now, 0.8);
+    bed.fountainGain.gain.setTargetAtTime(profile.fountain * 0.032, now, 0.8);
+    this.scheduleAmbientEvent(profile, true);
+  }
+
+  /** Continuous bed: two murmur bands (voices are formants, not hiss),
+   *  a low room tone and the fountain wash, each breathing on a slow LFO
+   *  so the room never sounds like a looped recording. */
+  private buildAmbientBed() {
+    const ctx = this.ctx!;
+    const sources: AudioBufferSourceNode[] = [];
+    const lfos: OscillatorNode[] = [];
+    const layer = (type: BiquadFilterType, freq: number, q: number) => {
+      const src = this.noiseSource();
+      const f = ctx.createBiquadFilter();
+      f.type = type; f.frequency.value = freq; f.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f); f.connect(g); g.connect(this.ambientBus!);
+      src.start(0, rand(0, 1.5));
+      sources.push(src);
+      return { filter: f, gain: g };
+    };
+    const breathe = (target: AudioParam, rate: number, depth: number) => {
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = rate;
+      const g = ctx.createGain();
+      g.gain.value = depth;
+      lfo.connect(g); g.connect(target);
+      lfo.start();
+      lfos.push(lfo);
+    };
+    const crowd = layer('bandpass', 540, 0.55);
+    // High murmur band rides through the main crowd gain at a fixed share,
+    // so one crossfade (and one breathing LFO) moves the whole murmur.
+    const crowdHigh = layer('bandpass', 1150, 0.8);
+    crowdHigh.gain.disconnect();
+    crowdHigh.gain.gain.value = 0.35;
+    crowdHigh.gain.connect(crowd.gain);
+    const tone = layer('lowpass', 230, 0.5);
+    const fountain = layer('bandpass', 3300, 0.45);
+    breathe(crowd.gain.gain, 0.07, 0.008);
+    breathe(crowd.filter.frequency, 0.05, 70);
+    breathe(fountain.gain.gain, 0.11, 0.004);
+    this.ambientBed = {
+      crowdGain: crowd.gain, crowdFilter: crowd.filter,
+      toneGain: tone.gain, fountainGain: fountain.gain, sources, lfos,
+    };
+    return this.ambientBed;
+  }
+
+  private scheduleAmbientEvent(profile: RoomSoundscape, first = false) {
+    if (this.ambientTimer !== null) window.clearTimeout(this.ambientTimer);
+    // First sound after entering a room waits a little: no noise burst
+    // the moment a doorway is crossed.
+    const delay = Math.max(first ? 3 : 0, nextEventDelay(profile, Math.random()));
+    this.ambientTimer = window.setTimeout(() => {
+      this.ambientTimer = null;
+      if (!this.ambientRoom || !this.ctx) return;
+      const current = soundscapeForRoom(this.ambientRoom);
+      const kind = chooseAmbientEvent(current, Math.random());
+      if (kind && !this.muted && this.ambientVolume > 0) this.playAmbientEvent(kind);
+      this.scheduleAmbientEvent(current);
+    }, delay * 1000);
+  }
+
+  /** One distant room sound, panned somewhere in the hall and sent to the
+   *  reverb so it reads as across the room, not in the player's hands. */
+  private playAmbientEvent(kind: AmbientEventKind) {
+    if (!this.ctx || !this.ambientBus) return;
+    const ctx = this.ctx;
+    const dest = ctx.createGain();
+    dest.gain.value = 1;
+    if (ctx.createStereoPanner) {
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = rand(-0.65, 0.65);
+      dest.connect(pan); pan.connect(this.ambientBus);
+    } else dest.connect(this.ambientBus);
+    const now = ctx.currentTime;
+    switch (kind) {
+      case 'chips':
+        for (let i = 0; i < 3; i++)
+          this.noiseBurst(0.04, 0.016 - i * 0.003, 'bandpass', rand(2300, 3100), i * rand(0.05, 0.09), 2.5, dest);
+        break;
+      case 'cards':
+        this.noiseBurst(0.24, 0.02, 'bandpass', rand(1200, 1500), 0, 0.7, dest, 650, 0.07);
+        this.noiseBurst(0.16, 0.012, 'bandpass', 1000, 0.3, 0.7, dest, 600, 0.05);
+        break;
+      case 'slots': // a machine paying out somewhere down the row
+        [76, 79, 83].forEach((n, i) => this.rhodes(n, now + i * 0.11, 0.035, 0.7, dest, true));
+        break;
+      case 'glass':
+        this.tone(rand(1950, 2200), 0.35, 'sine', 0.011, 0, undefined, dest, 0.5);
+        this.tone(rand(2700, 3000), 0.22, 'sine', 0.005, 0.01, undefined, dest, 0.5);
+        break;
+      case 'billiard':
+        this.noiseBurst(0.04, 0.028, 'bandpass', rand(1100, 1400), 0, 2.2, dest);
+        this.tone(rand(650, 780), 0.05, 'triangle', 0.011, 0, undefined, dest, 0.3);
+        this.noiseBurst(0.04, 0.018, 'bandpass', rand(1100, 1400), rand(0.16, 0.3), 2.2, dest);
+        break;
+      case 'wheel':
+        for (let i = 0; i < 5; i++)
+          this.noiseBurst(0.03, 0.013, 'bandpass', rand(900, 1200), i * 0.13, 2, dest);
+        break;
+      case 'roulette':
+        this.noiseBurst(1.1, 0.016, 'lowpass', 320, 0, 0.6, dest, undefined, 0.3);
+        for (let i = 0; i < 4; i++)
+          this.noiseBurst(0.03, 0.012, 'bandpass', rand(1150, 1500), 0.2 + i * 0.22, 2.2, dest);
+        break;
+      case 'voice': // an unintelligible murmur swell — a laugh two tables away
+        this.noiseBurst(0.9, 0.02, 'bandpass', rand(550, 700), 0, 1.4, dest, rand(800, 950), 0.3);
+        this.noiseBurst(0.6, 0.012, 'bandpass', rand(900, 1100), 0.25, 1.6, dest, 700, 0.2);
+        break;
+    }
+    window.setTimeout(() => dest.disconnect(), 4000);
   }
 
   /* ---------------------------------------------------------- effect core */

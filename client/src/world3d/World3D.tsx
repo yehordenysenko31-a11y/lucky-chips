@@ -16,7 +16,8 @@ import { buildCharacter, animateCharacter, poseSeatedCharacter, poseStandingPlay
 import { SEATED_GUESTS, type SeatedGuest } from './seated';
 import { STANDING_PLAYERS, type StandingPlayer } from './players';
 import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
-import { getGraphicsSettings } from '../Settings';
+import { getGraphicsSettings, getAmbientVolume } from '../Settings';
+import { audio } from '../audio';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 import { eventAt, formatCountdown } from './events';
 import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
@@ -629,6 +630,9 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
 
     // ---------- 10.8 hall atmosphere: per-room light mood + golden dust ----------
     let mood: RoomMood = moodForRoom(roomAt(pos.x, pos.z).id);
+    // 10.8 hall soundscapes follow the player between rooms (audio.ts).
+    audio.setAmbientVolume(getAmbientVolume());
+    audio.setAmbientRoom(roomAt(pos.x, pos.z).id);
     const moodLight = new THREE.PointLight('#ffd76a', mood.accentI, 17, 1.6);
     moodLight.position.set(pos.x, 3.4, pos.z); scene.add(moodLight);
     const DUST = 700;
@@ -1093,8 +1097,11 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       drawMap();
       fpsAcc += rawDt; fpsN++; fpsT += rawDt;
       if (fpsT > .5) { setFps(Math.round(fpsN / fpsAcc)); fpsAcc = 0; fpsN = 0; fpsT = 0; }
-      const rn = roomAt(pos.x, pos.z).name;
-      if (rn !== roomName) { roomName = rn; setRoom(rn); }
+      const roomNow = roomAt(pos.x, pos.z);
+      if (roomNow.name !== roomName) {
+        roomName = roomNow.name; setRoom(roomNow.name);
+        audio.setAmbientRoom(roomNow.id);
+      }
       const nid = best?.id ?? null;
       if (nid !== nearId) { nearId = nid; setNear(best); }
       saveT += dt;
@@ -1111,6 +1118,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     raf = requestAnimationFrame(loop);
 
     return () => {
+      audio.setAmbientRoom(null);
       cancelAnimationFrame(raf); ro.disconnect();
       window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku);
       localStorage.setItem('lc-3d-pos', JSON.stringify({ x: pos.x, z: pos.z }));

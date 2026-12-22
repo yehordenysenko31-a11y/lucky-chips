@@ -13,6 +13,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { ApiError, applyTx, wallet, type DB, type UserRow } from './db.js';
+import { ratingDeltaFor } from './ratings.js';
 import {
   applyShot, botShot, newGame, TABLE_W, TABLE_H, BALL_R,
   type BilliardMode, type BotDifficulty, type GameState, type ShotParams,
@@ -73,14 +74,29 @@ export function registerBilliard(app: FastifyInstance, db: DB, hooks: BilliardHo
     if (!row) throw new ApiError(404, 'Матч не найден');
     return row;
   };
-  const view = (row: Row, me: UserRow) => ({
-    id: row.id, code: row.code, mode: row.mode, opponent: row.opponent,
-    difficulty: row.difficulty, bet: row.bet, ranked: !!row.ranked,
-    private: !!row.private, hostId: row.host_id, guestId: row.guest_id,
-    status: row.status, shotNumber: row.shot_number, winnerId: row.winner_id,
-    youAre: row.host_id === me.id ? 0 : row.guest_id === me.id ? 1 : null,
-    state: JSON.parse(row.state) as GameState,
-  });
+  const view = (row: Row, me: UserRow) => {
+    const state = JSON.parse(row.state) as GameState;
+    const youAre = row.host_id === me.id ? 0 : row.guest_id === me.id ? 1 : null;
+    // 10.9 final banner: the client has always rendered net/ratingDelta,
+    // but the server never sent them. net mirrors finish() settlement
+    // exactly (winner +bet, loser -bet, draw/cancel refund 0) and reads
+    // state.winner, not winner_id — a bot win leaves winner_id null.
+    // No bet (ranked/training) => null, so the banner shows no "+0".
+    let net: number | null = null;
+    if (row.status === 'finished' && youAre !== null && row.bet > 0 && row.opponent !== 'training')
+      net = state.winner === null ? 0 : state.winner === youAre ? row.bet : -row.bet;
+    const rd = row.status === 'finished' && row.ranked && youAre !== null
+      ? ratingDeltaFor(db, `billiard-${row.id}`, me.id) : null;
+    return {
+      id: row.id, code: row.code, mode: row.mode, opponent: row.opponent,
+      difficulty: row.difficulty, bet: row.bet, ranked: !!row.ranked,
+      private: !!row.private, hostId: row.host_id, guestId: row.guest_id,
+      status: row.status, shotNumber: row.shot_number, winnerId: row.winner_id,
+      youAre, net,
+      ratingDelta: rd?.delta ?? null, ratingAfter: rd?.after ?? null,
+      state,
+    };
+  };
   const save = (row: Row, state: GameState, status: string, winnerId: number | null, lastShot?: unknown) => {
     db.prepare(`UPDATE billiard_games SET state=?, status=?, shot_number=?, winner_id=?,
       last_shot=COALESCE(?, last_shot), updated_at=? WHERE id=?`)

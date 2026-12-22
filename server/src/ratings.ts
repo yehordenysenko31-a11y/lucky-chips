@@ -279,6 +279,19 @@ export function applyRatedResult(db: DB, input: RatedResultInput): {
   return { matchId, game, alreadyProcessed: false, flagged, deltas };
 }
 
+/** Stored rating change for one finished match, for the final banner.
+ *  Null when the match was not rated (or ratings tables do not exist yet
+ *  in an isolated registration) — never invent a delta. */
+export function ratingDeltaFor(db: DB, matchId: string, userId: number):
+  { delta: number; before: number; after: number; flagged: boolean } | null {
+  try {
+    const r = db.prepare(
+      'SELECT delta, before_rating, after_rating, flagged FROM rating_history WHERE match_id=? AND user_id=?')
+      .get(matchId, userId) as any;
+    return r ? { delta: r.delta, before: r.before_rating, after: r.after_rating, flagged: !!r.flagged } : null;
+  } catch { return null; }
+}
+
 // -------------------------------------------------------------- matchmaking
 export interface RatingsOptions {
   /** Integration hook: create the actual game room for a matched pair.

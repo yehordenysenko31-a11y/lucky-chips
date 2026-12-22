@@ -251,6 +251,20 @@ describe('durak: API online', () => {
     const left = await call('POST', '/api/durak/action', 'x1', { gameId, action: 'leave' });
     expect(left.status).toBe(200);
     expect(left.body.status).toBe('finished');
+    // 10.9 final banner: no bet and not ranked -> no net, no rating line.
+    expect(left.body.net).toBeNull();
+    expect(left.body.ratingDelta).toBeNull();
+  });
+  it('final banner: surrendering a bet game against a bot reports net -bet', async () => {
+    const created = await call('POST', '/api/durak/create', 'x2',
+      { players: 2, deck: 36, mode: 'podkidnoy', bots: 1, bet: 100 });
+    const gameId = created.body.gameId;
+    expect((await call('POST', '/api/durak/start', 'x2', { gameId })).status).toBe(200);
+    const left = await call('POST', '/api/durak/action', 'x2', { gameId, type: 'surrender' });
+    expect(left.status).toBe(200);
+    expect(left.body.status).toBe('finished');
+    expect(left.body.net).toBe(-100);
+    expect(left.body.ratingDelta).toBeNull();
   });
   it('invalid config rejected, private game join by code', async () => {
     const bad = await call('POST', '/api/durak/create', 'd3', { players: 6, deck: 24 });

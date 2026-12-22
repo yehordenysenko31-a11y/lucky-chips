@@ -4,6 +4,7 @@
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { ApiError, applyTx, wallet, type DB, type UserRow } from './db.js';
+import { ratingDeltaFor } from './ratings.js';
 import {
   newGame, applyAction, legalActions, currentActor, botAction, publicView, ensurePlayable,
   validateConfig, parseCard, type DurakState, type DurakConfig, type Difficulty, type DurakAction,
@@ -128,16 +129,27 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
     const state: DurakState = JSON.parse(g.state);
     if (state.phase === 'finished' || g.status === 'finished') {
       base.finished = true;
-      const res = base.result;
-      if (res && yourSeat >= 0 && g.bet > 0) {
+      // 10.9 final banner: net only when chips actually moved (bet > 0,
+      // participant) — a ranked/training game showed a meaningless "+0".
+      // Fall back to the state itself if the result row is missing, so a
+      // finished bet game never reports a fake 0. ratingDelta comes from
+      // the stored rating_history (the hook runs before this view).
+      const res = base.result ?? { draw: state.draw, loserSeat: state.loser, results: null };
+      base.net = null;
+      if (yourSeat >= 0 && g.bet > 0) {
         if (res.draw) base.net = 0;
         else if (res.loserSeat === yourSeat) base.net = -g.bet;
         else {
           const humans = seats.filter(s => s.userId !== null).length;
-          const winners = Math.max(1, (res.results ?? []).filter((r: any) => r.won).length);
+          const winners = Math.max(1, (res.results
+            ?? seats.map((s, i) => ({ won: s.userId !== null && state.loser !== i }))
+          ).filter((r: any) => r.won).length);
           base.net = Math.floor((g.bet * humans) / winners) - g.bet;
         }
-      } else base.net = 0;
+      }
+      const rd = g.ranked && yourSeat >= 0 ? ratingDeltaFor(db, `durak-${g.id}`, user.id) : null;
+      base.ratingDelta = rd?.delta ?? null;
+      base.ratingAfter = rd?.after ?? null;
     }
     base.state = {
       phase: state.phase, bout: state.bout,

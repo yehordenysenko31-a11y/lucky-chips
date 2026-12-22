@@ -102,6 +102,7 @@ function normState(r: any) {
     winner: g.state?.winner ?? g.winner ?? null,
     net: g.net ?? r?.net ?? null,
     ratingDelta: g.ratingDelta ?? r?.ratingDelta ?? null,
+    ratingAfter: g.ratingAfter ?? r?.ratingAfter ?? null,
     shotNumber: g.state?.shotNumber ?? g.shotNumber ?? g.shot ?? 0,
     cloth: g.cloth ?? null,
   };
@@ -668,7 +669,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
             {state.winner === state.myIndex ? 'Победа!' : 'Матч завершён'}
           </div>
           {state.net !== null && <div style={{ fontWeight: 800, color: state.net >= 0 ? '#3ef0b2' : '#ff8a8e' }}>{state.net >= 0 ? '+' : ''}{fmt(state.net)} фишек</div>}
-          {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}
+          {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}{state.ratingAfter !== null ? ` · теперь ${fmt(state.ratingAfter)}` : ''}</div>}
           <button className="btn btn-gold" style={{ marginTop: 8, width: '100%', padding: 12 }}
             onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>Новый матч</button>
         </div>

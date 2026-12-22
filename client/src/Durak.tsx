@@ -89,7 +89,8 @@ function normState(r: any) {
     bet: r?.bet ?? g.bet ?? null,
     mode: r?.config?.mode ?? g.mode ?? null,
     message: g.message ?? null,
-    ratingDelta: g.ratingDelta ?? r?.ratingDelta ?? null,
+    ratingDelta: r?.ratingDelta ?? g.ratingDelta ?? null,
+    ratingAfter: r?.ratingAfter ?? g.ratingAfter ?? null,
   };
 }
 
@@ -471,7 +472,7 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
                 state.loser !== null ? 'Победа!' : 'Партия завершена'}
             </div>
             {state.net !== null && <div style={{ fontWeight: 800, color: state.net >= 0 ? '#3ef0b2' : '#ff8a8e' }}>{state.net >= 0 ? '+' : ''}{fmt(state.net)} фишек</div>}
-            {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}</div>}
+            {state.ratingDelta !== null && <div className="muted">Рейтинг {state.ratingDelta >= 0 ? '+' : ''}{state.ratingDelta}{state.ratingAfter !== null ? ` · теперь ${fmt(state.ratingAfter)}` : ''}</div>}
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 10 }}>
               <button className="btn btn-gold" disabled={busy} onClick={rematch}>Реванш</button>
               <button className="btn btn-ghost" onClick={() => { setScreen('setup'); setState(null); ctx.refresh(); }}>Новый стол</button>

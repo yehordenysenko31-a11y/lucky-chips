@@ -302,6 +302,11 @@ describe('billiard API', () => {
     const left = await call('POST', '/api/billiard/leave', 'l2', { gameId: game.id });
     expect(left.status).toBe(200);
     expect(left.body.game.status).toBe('finished');
+    // 10.9 final banner: net mirrors settlement for both sides.
+    expect(left.body.game.net).toBe(-100);
+    expect(left.body.game.ratingDelta).toBeNull();
+    const hostState = await call('GET', `/api/billiard/state?gameId=${game.id}`, 'l1');
+    expect(hostState.body.game.net).toBe(100);
     const hostId = (db.prepare("SELECT id FROM users WHERE telegram_id='l1'").get() as any).id;
     expect(wallet(db, hostId).chips).toBe(5100);
     // Leaving again is a no-op success, not a trap or a second payout.

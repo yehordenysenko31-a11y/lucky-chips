@@ -50,6 +50,12 @@ describe('9.0 integration', () => {
     if (act.status !== 200)
       act = await call('POST', '/api/durak/action', alice, { gameId: ref.gameId, type: 'surrender' });
     expect(act.status).toBe(200);
+    // 10.9 final banner: ranked game has no bet, so net is null (no fake
+    // "+0 фишек") and the stored rating delta reaches the surrendering
+    // player immediately, with the new rating beside it.
+    expect(act.body.net).toBeNull();
+    expect(act.body.ratingDelta).toBeLessThan(0);
+    expect(act.body.ratingAfter).toBe(500 + act.body.ratingDelta);
 
     const ratings = db.prepare("SELECT * FROM ratings WHERE game='durak' ORDER BY rating DESC").all() as any[];
     expect(ratings).toHaveLength(2);
@@ -115,5 +121,15 @@ describe('9.0 integration', () => {
     expect(game.ranked).toBe(1);
     expect(game.bet).toBe(0);
     expect(game.guest_id).not.toBeNull();
+    // 10.9 final banner: resigning a ranked match reports the rating
+    // delta to both sides (net stays null — ranked rooms carry no bet).
+    const resigned = await call('POST', '/api/billiard/resign', alice, { gameId: ref.gameId });
+    expect(resigned.status).toBe(200);
+    expect(resigned.body.game.net).toBeNull();
+    expect(resigned.body.game.ratingDelta).toBeLessThan(0);
+    expect(resigned.body.game.ratingAfter).toBe(500 + resigned.body.game.ratingDelta);
+    const bobState = await call('GET', `/api/billiard/state?gameId=${ref.gameId}`, bob);
+    expect(bobState.body.game.ratingDelta).toBeGreaterThan(0);
+    expect(bobState.body.game.ratingAfter).toBe(500 + bobState.body.game.ratingDelta);
   });
 });

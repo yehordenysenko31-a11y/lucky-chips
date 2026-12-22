@@ -89,3 +89,38 @@ export function chooseAmbientEvent(p: RoomSoundscape, roll: number): AmbientEven
 export function nextEventDelay(p: RoomSoundscape, roll: number): number {
   return lerp(p.eventEvery[0], p.eventEvery[1], clamp01(roll));
 }
+
+/** The distant sound each live event is known by (events.ts ids). */
+const EVENT_SOUND: Record<string, AmbientEventKind> = {
+  'fountain-show': 'voice', 'tree-lighting': 'voice',
+  'roulette-evening': 'roulette', 'slots-lights': 'slots',
+  'poker-spotlight': 'chips', 'wheel-hour': 'wheel',
+  'lounge-live': 'glass', 'boutique-presentation': 'voice',
+  'black-room-night': 'chips',
+};
+
+/** A room hosting the live event sounds livelier: the crowd murmur
+ *  rises and brightens, distant one-shots come more often and lean
+ *  toward the event's own sound plus voices reacting. `excitement`
+ *  (event-reaction.ts, 0..1) scales it, so the finale is the loudest
+ *  moment — still capped well under conversation. Unknown event ids
+ *  and zero excitement return the profile unchanged. */
+export function eventSoundscape(
+  p: RoomSoundscape, eventId: string | null, excitement: number,
+): RoomSoundscape {
+  const kind = eventId ? EVENT_SOUND[eventId] : undefined;
+  const e = clamp01(excitement);
+  if (!kind || e <= 0) return p;
+  const weights = { ...p.weights };
+  weights[kind] = (weights[kind] ?? 0) + 4 * e;
+  weights.voice = (weights.voice ?? 0) + 3 * e;
+  const faster = 1 - 0.45 * e;
+  return {
+    ...p,
+    label: `${p.label} · событие`,
+    crowd: Math.min(0.95, p.crowd + 0.3 * e),
+    brightness: p.brightness + 120 * e,
+    eventEvery: [Math.max(2.5, p.eventEvery[0] * faster), Math.max(4, p.eventEvery[1] * faster)],
+    weights,
+  };
+}

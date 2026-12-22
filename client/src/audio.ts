@@ -22,7 +22,7 @@
  */
 
 import {
-  soundscapeForRoom, chooseAmbientEvent, nextEventDelay,
+  soundscapeForRoom, chooseAmbientEvent, nextEventDelay, eventSoundscape,
   type AmbientEventKind, type RoomSoundscape,
 } from './world3d/soundscape';
 
@@ -162,6 +162,9 @@ class AudioEngine {
     sources: AudioBufferSourceNode[]; lfos: OscillatorNode[];
   } | null = null;
   private ambientTimer: number | null = null;
+  /** Live event hosted by a room (10.8): while the player is in that
+   *  room the soundscape livens up with the show's excitement arc. */
+  private ambientEvent: { id: string; roomId: string; excitement: number } | null = null;
   private wheelLoop: { src: AudioBufferSourceNode; gain: GainNode; lfo: OscillatorNode } | null = null;
   private scratchLoopNodes: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
 
@@ -577,6 +580,27 @@ class AudioEngine {
     if (this.ctx) this.applyAmbientRoom();
   }
 
+  /** Tell the engine which live event is running and how excited its
+   *  room is (event-reaction.ts). Only affects the player while they
+   *  are in the event's room; safe to call every second — the bed
+   *  re-aims only when something actually changed. */
+  setAmbientEvent(eventId: string | null, roomId: string | null, excitement = 0) {
+    const next = eventId && roomId ? { id: eventId, roomId, excitement } : null;
+    const prev = this.ambientEvent;
+    const changed = (prev?.id ?? null) !== (next?.id ?? null)
+      || (prev?.roomId ?? null) !== (next?.roomId ?? null)
+      || Math.abs((prev?.excitement ?? 0) - (next?.excitement ?? 0)) > 0.12;
+    this.ambientEvent = next;
+    if (changed && this.ctx && this.ambientRoom) this.applyAmbientRoom();
+  }
+
+  private currentSoundscape(): RoomSoundscape {
+    const base = soundscapeForRoom(this.ambientRoom!);
+    const ev = this.ambientEvent;
+    return ev && ev.roomId === this.ambientRoom
+      ? eventSoundscape(base, ev.id, ev.excitement) : base;
+  }
+
   private applyAmbientRoom() {
     if (!this.ctx || !this.ambientBus) return;
     if (this.ambientTimer !== null) {
@@ -600,7 +624,7 @@ class AudioEngine {
       }
       return;
     }
-    const profile = soundscapeForRoom(this.ambientRoom);
+    const profile = this.currentSoundscape();
     const bed = this.ambientBed ?? this.buildAmbientBed();
     // Conservative bed levels: murmur under conversation, fountain a wash.
     bed.crowdGain.gain.setTargetAtTime(profile.crowd * 0.05, now, 0.8);
@@ -664,7 +688,7 @@ class AudioEngine {
     this.ambientTimer = window.setTimeout(() => {
       this.ambientTimer = null;
       if (!this.ambientRoom || !this.ctx) return;
-      const current = soundscapeForRoom(this.ambientRoom);
+      const current = this.currentSoundscape();
       const kind = chooseAmbientEvent(current, Math.random());
       if (kind && !this.muted && this.ambientVolume > 0) this.playAmbientEvent(kind);
       this.scheduleAmbientEvent(current);

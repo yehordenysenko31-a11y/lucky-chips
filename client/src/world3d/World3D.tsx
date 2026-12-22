@@ -20,6 +20,7 @@ import { getGraphicsSettings, getAmbientVolume } from '../Settings';
 import { audio } from '../audio';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 import { eventAt, formatCountdown } from './events';
+import { eventExcitement, isFinale, reactionAt, clapPose, headYawTo } from './event-reaction';
 import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
 import {
   isFestiveSeason, withFestiveLines, TREE_POS, GARLAND_SPANS, garlandBulbs, snowFlake,
@@ -40,6 +41,28 @@ export interface World3DProps {
 type Box = { minX: number; maxX: number; minZ: number; maxZ: number };
 const box = (cx: number, cz: number, w: number, d: number): Box =>
   ({ minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 });
+
+// 10.8 event reaction: override arms/head after the normal pose so an
+// NPC near the live show watches it and applauds in bursts. Hands-busy
+// NPCs (seated guests, billiard players) only turn their heads.
+const applyEventClap = (g: THREE.Group, seed: number, amount: number, t: number) => {
+  if (amount <= 0.02) return;
+  const limbs = g.userData.limbs as Record<string, THREE.Group> | undefined;
+  const parts = (g.userData.parts ?? {}) as Record<string, THREE.Group>;
+  if (!limbs) return;
+  const pose = clapPose(seed, t, amount);
+  limbs.armL.rotation.set(pose.armLx, 0, pose.armLz);
+  limbs.armR.rotation.set(pose.armRx, 0, pose.armRz);
+  if (parts.elbowL) parts.elbowL.rotation.x = pose.elbowL;
+  if (parts.elbowR) parts.elbowR.rotation.x = pose.elbowR;
+};
+const applyEventWatch = (
+  g: THREE.Group, x: number, z: number, ry: number,
+  toX: number, toZ: number, watch: number,
+) => {
+  const head = g.userData.head as THREE.Group | undefined;
+  if (head && watch > 0.02) head.rotation.y = headYawTo(x, z, ry, toX, toZ) * watch;
+};
 
 // 10.8 Living Casino: staff keep their posts and watch the player,
 // guests and some staff walk waypoint loops in their rooms, pause at
@@ -1018,6 +1041,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
 
     let raf = 0, last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0;
     let roomName = '', nearId: string | null = null, t = 0, saveT = 0, remoteT = 0, posT = 0, lastSent = { x: 1e9, z: 1e9 };
+    let audioEventSec = -1, coneAngle = 0, sparkPhase = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       const rawDt = (now - last) / 1000; const dt = Math.min(.05, rawDt); last = now;
@@ -1055,7 +1079,15 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       player.position.set(pos.x, 0, pos.z);
       animateCharacter(player, phase, moving, t, running);
       playerLabel.position.set(pos.x, 2.3, pos.z);
-      for (const n of npcs) {
+      // 10.8 event reaction: the show's excitement arc drives NPC
+      // applause, the show visuals and the room soundscape.
+      const showInfo = eventAt(Date.now(), festive);
+      const excitement = eventExcitement(showInfo.progress);
+      if (Math.floor(t) !== audioEventSec) {
+        audioEventSec = Math.floor(t);
+        audio.setAmbientEvent(showInfo.event.id, showInfo.event.roomId, excitement);
+      }
+      for (const [npcIdx, n] of npcs.entries()) {
         const b = stepLiving(n.brain, dt, pos);
         n.g.position.set(b.x, 0, b.z);
         let nd = b.heading - n.g.rotation.y;
@@ -1063,6 +1095,9 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         while (nd < -Math.PI) nd += Math.PI * 2;
         n.g.rotation.y += nd * Math.min(1, dt * 6);
         animateCharacter(n.g, b.phase, b.moving, t, false);
+        const react = reactionAt(npcIdx + 1, Math.hypot(b.x - showEvent.x, b.z - showEvent.z), t, showInfo.progress);
+        applyEventWatch(n.g, b.x, b.z, n.g.rotation.y, showEvent.x, showEvent.z, react.watch);
+        if (!b.moving) applyEventClap(n.g, npcIdx + 1, react.clap, t);
         n.label.position.set(b.x, 2.25, b.z);
         n.col.minX = b.x - .275; n.col.maxX = b.x + .275;
         n.col.minZ = b.z - .275; n.col.maxZ = b.z + .275;
@@ -1121,10 +1156,14 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       };
       for (const s of seated) {
         poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+        const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
+        applyEventWatch(s.g, s.def.x, s.def.z, s.def.ry, showEvent.x, showEvent.z, react.watch);
         stepGuestBubble(s, 2.28);
       }
       for (const s of standing) {
         poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
+        const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
+        applyEventWatch(s.g, s.def.x, s.def.z, s.def.ry, showEvent.x, showEvent.z, react.watch);
         stepGuestBubble(s, 2.72);
       }
       remoteT += dt;
@@ -1147,13 +1186,17 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       });
       chand.rotation.y = Math.sin(t * .12) * .05;
       applyShow();
-      cones.rotation.y = t * .55;
-      const ringPulse = 1 + Math.sin(t * 2.6) * .05;
+      coneAngle += dt * (.35 + .55 * excitement);
+      sparkPhase += dt * (.4 + .5 * excitement);
+      cones.rotation.y = coneAngle;
+      coneMat.opacity = .08 + .1 * excitement;
+      sparkMat.size = .1 + .08 * excitement;
+      const ringPulse = 1 + Math.sin(t * (2.2 + 1.6 * excitement)) * (.04 + .04 * excitement);
       showRing.scale.set(ringPulse, ringPulse, 1);
-      showLight.intensity = 42 + Math.sin(t * 3.1) * 9;
+      showLight.intensity = 32 + 30 * excitement + Math.sin(t * 3.1) * 9;
       for (let i = 0; i < SPARKS; i++) {
         sparkPos[i * 3] = sparkBase[i * 3];
-        sparkPos[i * 3 + 1] = (sparkBase[i * 3 + 1] + t * .55) % 4.2;
+        sparkPos[i * 3 + 1] = (sparkBase[i * 3 + 1] + sparkPhase) % 4.2;
         sparkPos[i * 3 + 2] = sparkBase[i * 3 + 2];
       }
       sparkGeo.attributes.position.needsUpdate = true;
@@ -1264,6 +1307,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
 
     return () => {
       audio.setAmbientRoom(null);
+      audio.setAmbientEvent(null, null);
       cancelAnimationFrame(raf); ro.disconnect();
       window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku);
       localStorage.setItem('lc-3d-pos', JSON.stringify({ x: pos.x, z: pos.z }));
@@ -1339,6 +1383,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         }}>
         <span style={{ color: liveEvent.event.color }}>✦ {liveEvent.event.title}</span>
         {' · '}{liveEvent.event.roomName} · ещё {formatCountdown(liveEvent.remainingMs)}
+        {isFinale(liveEvent.progress) ? ' · финал!' : ''}
+        {room === liveEvent.event.roomName ? ' · вы здесь' : ''}
         <span style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: '#cbbd93' }}>
           {liveEvent.event.subtitle} · нажмите, чтобы идти · далее: {liveEvent.next.title}
         </span>

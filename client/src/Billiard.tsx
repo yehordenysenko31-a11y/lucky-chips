@@ -32,7 +32,7 @@ function normBalls(raw: any): Ball[] {
     : {
     n: Number(b.n ?? b.number ?? b.id ?? 0),
     x: Number(b.x ?? b.pos?.x ?? 0), y: Number(b.y ?? b.pos?.y ?? 0),
-    pocketed: !!(b.pocketed ?? b.inPocket ?? b.out),
+    pocketed: !!(b.pocketed ?? b.inPocket ?? b.out ?? b.onTable === false),
   }).filter(b => Number.isFinite(b.x) && Number.isFinite(b.y));
   if (!pts.length) return pts;
   const maxX = Math.max(...pts.map(b => Math.abs(b.x)));
@@ -57,22 +57,49 @@ function normState(r: any) {
     score: p.score ?? p.pocketedCount ?? null,
     rating: p.rating ?? null,
   }));
+  const balls = normBalls(g.state?.balls ?? g.balls ?? g.table?.balls);
+  const myIndex = g.youAre ?? g.myIndex ?? players.findIndex((p: any) => p.isMe);
+  const turn = g.state?.turn ?? g.turn ?? g.currentPlayer ?? null;
+  const groups: any[] = g.state?.groups ?? g.groups ?? [null, null];
+  const modeNum = g.mode === 9 || g.mode === '9ball' || g.state?.mode === 9 ? 9 : 8;
+  const myGroup = myIndex === 0 || myIndex === 1 ? groups[myIndex] : null;
+  const groupLeft = myGroup === 'solid'
+    ? balls.some(b => b.n >= 1 && b.n <= 7 && !b.pocketed)
+    : myGroup === 'stripe'
+      ? balls.some(b => b.n >= 9 && b.n <= 15 && !b.pocketed) : true;
+  const needsCalledPocket = !!(g.needsCalledPocket ?? g.callPocket) ||
+    (modeNum === 8 && !(g.state?.openTable ?? true) && !!myGroup && !groupLeft &&
+     balls.some(b => b.n === 8 && !b.pocketed) && turn === myIndex &&
+     !(g.finished ?? g.status === 'finished'));
+  if (!players.length && (myIndex === 0 || myIndex === 1)) {
+    const oppName = g.opponent === 'bot' ? 'Бот' : g.opponent === 'training' ? 'Тренировка' : 'Соперник';
+    for (const idx of [0, 1]) players.push({
+      index: idx,
+      nickname: idx === myIndex ? 'Вы' : oppName,
+      isBot: idx !== myIndex && g.opponent === 'bot',
+      isMe: idx === myIndex,
+      group: groups[idx] ?? null, score: null, rating: null,
+    });
+  } else {
+    players.forEach((pl: any) => { if (!pl.group) pl.group = groups[pl.index] ?? null; });
+  }
   return {
     raw: g,
     gameId: g.gameId ?? g.id ?? r?.gameId ?? r?.id,
     code: g.code ?? null,
     status: g.status ?? (g.finished ? 'finished' : 'playing'),
     finished: !!(g.finished ?? g.status === 'finished'),
-    mode: g.mode ?? '8ball',
-    balls: normBalls(g.state?.balls ?? g.balls ?? g.table?.balls),
+    mode: modeNum === 9 ? '9ball' : '8ball',
+    balls,
     players,
-    myIndex: g.youAre ?? g.myIndex ?? players.findIndex((p: any) => p.isMe),
-    turn: g.state?.turn ?? g.turn ?? g.currentPlayer ?? null,
+    myIndex,
+    turn,
+    breakShot: !!(g.state?.breakShot ?? g.breakShot),
     ballInHand: !!(g.state?.ballInHand ?? g.ballInHand ?? g.cueBallInHand),
-    needsCalledPocket: !!(g.needsCalledPocket ?? g.callPocket),
+    needsCalledPocket,
     foul: g.foul ?? g.lastFoul ?? null,
     message: g.state?.lastMessage ?? g.message ?? null,
-    winner: g.winner ?? null,
+    winner: g.state?.winner ?? g.winner ?? null,
     net: g.net ?? r?.net ?? null,
     ratingDelta: g.ratingDelta ?? r?.ratingDelta ?? null,
     shotNumber: g.state?.shotNumber ?? g.shotNumber ?? g.shot ?? 0,
@@ -133,6 +160,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
   const gameIdRef = useRef<any>(null);
   const ballsRef = useRef<Ball[]>([]);
   ballsRef.current = balls;
+  const skipAnimRef = useRef(false);
   const dragRef = useRef<{ kind: 'aim' | 'cue' | 'power'; startAngle: number; startPointerAngle: number; startY: number; startPower: number } | null>(null);
 
   const portrait = box.h > box.w * 1.05;
@@ -208,7 +236,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
       return;
     }
     call(() => api.post('/api/billiard/create', {
-      mode, opponent, difficulty, bet: opponent === 'training' ? 0 : bet,
+      mode: mode === '9ball' ? 9 : 8, opponent, difficulty, bet: opponent === 'training' ? 0 : bet,
       private: isPrivate, ranked: false,
     }));
   };
@@ -399,8 +427,10 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
     const events: any[] = shot?.events ?? [];
     if (!frames.length) { resolve(); return; }
     setAnimating(true);
-    const frameMs = shot?.frameMs ?? shot?.dt ?? 16.7;
-    const total = frames.length * frameMs;
+    skipAnimRef.current = false;
+    const simSeconds = Number(shot?.events?.duration) || frames.length / 30;
+    const total = Math.min(6500, Math.max(450, simSeconds * 1000 / 1.35));
+    const frameMs = total / frames.length;
     const t0 = performance.now();
     let evIdx = 0;
     const sortedEvents = [...events].sort((a, b) => (a.t ?? a.time ?? 0) - (b.t ?? b.time ?? 0));
@@ -419,7 +449,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
         if (ev.type === 'pocket') audio.ballPocket();
         else if (ev.type === 'collision' || ev.type === 'ball' || ev.type === 'rail' || ev.type === 'cushion') audio.ballClick(inten);
       }
-      if (elapsed < total) requestAnimationFrame(step);
+      if (elapsed < total && !skipAnimRef.current) requestAnimationFrame(step);
       else { setBalls(frames[frames.length - 1]); setAnimating(false); resolve(); }
     };
     requestAnimationFrame(step);
@@ -431,13 +461,15 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
     setBusy(true);
     try {
       audio.ballClick(0.4 + power * 0.6); haptic('medium');
+      const placing = state.ballInHand || state.breakShot;
       const r = await api.post('/api/billiard/shot', {
         gameId: gameIdRef.current,
         angle, power, spinX: spin.x, spinY: spin.y,
-        cuePos: { x: cue.x / W * 2.54, y: cue.y / H * 1.27 },
+        ...(placing ? { cuePos: { x: cue.x / W * 2.54, y: cue.y / H * 1.27 } } : {}),
         calledPocket, shotNumber: (state.shotNumber ?? 0) + 1,
       });
-      await playTrajectory(r.shot ?? r);
+      const shotList = Array.isArray(r.shots) && r.shots.length ? r.shots : [r.shot ?? r];
+      for (const one of shotList) await playTrajectory(one);
       applyState(r);
       setCalledPocket(null);
       await ctx.refresh();
@@ -690,8 +722,9 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
                 onClick={() => setAngle(a => a + 0.004)}>▶</button>
             </div>
             <button className="btn btn-gold" style={{ padding: compact ? 11 : 15, fontSize: 16.5 }}
-              disabled={!myTurn || busy || animating} onClick={shoot}>
-              {animating ? 'Шары катятся…' : myTurn ? 'Удар' : 'Ход соперника…'}
+              disabled={animating ? false : (!myTurn || busy)}
+              onClick={animating ? () => { skipAnimRef.current = true; } : shoot}>
+              {animating ? 'Шары катятся… Пропустить' : myTurn ? 'Удар' : 'Ход соперника…'}
             </button>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button className="btn btn-ghost" style={{ flex: '1 1 90px', minHeight: 42, padding: '8px 4px' }} onClick={() => setGuides(!guides)}>

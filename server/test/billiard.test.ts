@@ -260,6 +260,38 @@ describe('billiard API', () => {
     expect(wallet(db, hostId).chips).toBe(5200);
     expect(verifyLedger(db)).toEqual([]);
   });
+  it('client contract: string mode and unchanged cuePos do not hang the game', async () => {
+    // Older client sent mode:'9ball' (created an 8-ball game) and always
+    // sent cuePos (every post-break shot was rejected with 400).
+    const created = await call('POST', '/api/billiard/create', 'c1',
+      { mode: '9ball', opponent: 'training', difficulty: 'amateur', bet: 0 });
+    expect(created.status).toBe(200);
+    expect(created.body.game.mode).toBe(9);
+    expect(created.body.game.state.balls).toHaveLength(10);
+    const gid = created.body.game.id;
+    const cue0 = created.body.game.state.balls.find((b: any) => b.id === 0);
+    const breakShot = await call('POST', '/api/billiard/shot', 'c1', {
+      gameId: gid, shotNumber: 1, angle: 0, power: 0.9,
+      cuePos: { x: cue0.x, y: cue0.y },
+    });
+    expect(breakShot.status).toBe(200);
+    const st = breakShot.body.game.state;
+    const cue1 = st.balls.find((b: any) => b.id === 0);
+    const second = await call('POST', '/api/billiard/shot', 'c1', {
+      gameId: gid, shotNumber: st.shotNumber + 1, angle: 0.3, power: 0.4,
+      cuePos: { x: cue1.x, y: cue1.y },
+    });
+    expect(second.status).toBe(200);
+    // Actually moving the cue ball without ball-in-hand is still rejected.
+    const st2 = second.body.game.state;
+    if (!st2.ballInHand && st2.winner === null) {
+      const cheat = await call('POST', '/api/billiard/shot', 'c1', {
+        gameId: gid, shotNumber: st2.shotNumber + 1, angle: 0, power: 0.4,
+        cuePos: { x: 0.4, y: 0.4 },
+      });
+      expect(cheat.status).toBe(400);
+    }
+  });
   it('training has no bet and allows free shots', async () => {
     const created = await call('POST', '/api/billiard/create', 't1',
       { mode: 9, opponent: 'training', bet: 500 });

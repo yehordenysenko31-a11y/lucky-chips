@@ -115,7 +115,7 @@ export function registerBilliard(app: FastifyInstance, db: DB, hooks: BilliardHo
   app.post('/api/billiard/create', async (req) => {
     const me = user(req);
     const b = body(req);
-    const mode: BilliardMode = b.mode === 9 ? 9 : 8;
+    const mode: BilliardMode = b.mode === 9 || b.mode === '9' || b.mode === '9ball' ? 9 : 8;
     const opponent = ['bot', 'online', 'training'].includes(b.opponent) ? b.opponent : 'bot';
     const difficulty: BotDifficulty = DIFFICULTIES.includes(b.difficulty) ? b.difficulty : 'amateur';
     const ranked = !!b.ranked && opponent === 'online';
@@ -204,6 +204,12 @@ export function registerBilliard(app: FastifyInstance, db: DB, hooks: BilliardHo
     };
     if (!Number.isFinite(shot.angle) || !(shot.power > 0) || shot.power > 1)
       throw new ApiError(400, 'Некорректные параметры удара');
+    if (shot.cuePos) {
+      const cueNow = state.balls.find(o => o.id === 0);
+      if (!state.ballInHand && !state.breakShot && cueNow?.onTable &&
+          Math.hypot(cueNow.x - shot.cuePos.x, cueNow.y - shot.cuePos.y) < 0.002)
+        shot.cuePos = undefined; // unchanged placement from an older client
+    }
     if (shot.cuePos) {
       if (!state.ballInHand && !state.breakShot)
         throw new ApiError(400, 'Биток можно ставить только с руки или на разбое');

@@ -240,6 +240,18 @@ describe('durak: API online', () => {
       expect(res.status).toBe(200);
     }
   });
+  it('client contract: app-level exit {action:"leave"} surrenders the game', async () => {
+    // App.tsx exit sent { action: 'leave' } while the handler read
+    // b.type — leaving silently failed and the pot stayed locked.
+    const created = await call('POST', '/api/durak/create', 'x1',
+      { players: 2, deck: 36, mode: 'podkidnoy', bots: 1, bet: 0, training: true });
+    const gameId = created.body.gameId;
+    const started = await call('POST', '/api/durak/start', 'x1', { gameId });
+    expect(started.status).toBe(200);
+    const left = await call('POST', '/api/durak/action', 'x1', { gameId, action: 'leave' });
+    expect(left.status).toBe(200);
+    expect(left.body.status).toBe('finished');
+  });
   it('invalid config rejected, private game join by code', async () => {
     const bad = await call('POST', '/api/durak/create', 'd3', { players: 6, deck: 24 });
     expect(bad.status).toBe(400);

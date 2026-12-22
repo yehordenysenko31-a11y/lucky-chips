@@ -268,10 +268,19 @@ export function registerBilliard(app: FastifyInstance, db: DB, hooks: BilliardHo
     return result;
   });
 
-  app.post('/api/billiard/resign', async (req) => {
+  // 10.9 contract audit: the client has always left a match through
+  // POST /api/billiard/leave (header/Esc exit and the "Покинуть матч"
+  // button), but only /resign existed — leaving silently 404'd and the
+  // match (and its escrow) stayed open. Both routes share one handler;
+  // leaving an already-finished match is a no-op success so a stale
+  // screen never traps the player (same rule as durak leave).
+  const resignOrLeave = async (req: FastifyRequest, leave: boolean) => {
     const me = user(req);
     const row = getGame(Number(body(req).gameId));
-    if (row.status === 'finished') throw new ApiError(409, 'Матч завершён');
+    if (row.status === 'finished') {
+      if (leave) return { game: view(row, me), winnerId: row.winner_id, wallet: wallet(db, me.id) };
+      throw new ApiError(409, 'Матч завершён');
+    }
     const myIdx = row.host_id === me.id ? 0 : row.guest_id === me.id ? 1 : null;
     if (myIdx === null) throw new ApiError(403, 'Вы не участник матча');
     const state = JSON.parse(row.state) as GameState;
@@ -286,7 +295,9 @@ export function registerBilliard(app: FastifyInstance, db: DB, hooks: BilliardHo
     state.lastMessage = 'Соперник сдался';
     const winnerId = finish(row, state);
     return { game: view(getGame(row.id), me), winnerId, wallet: wallet(db, me.id) };
-  });
+  };
+  app.post('/api/billiard/resign', async (req) => resignOrLeave(req, false));
+  app.post('/api/billiard/leave', async (req) => resignOrLeave(req, true));
 }
 
 function findCuePlacement(state: GameState): { x: number; y: number } {

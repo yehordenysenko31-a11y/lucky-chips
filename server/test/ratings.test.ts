@@ -257,3 +257,37 @@ describe('ratings: achievements and billiard shop', () => {
     }
   });
 });
+
+describe('ratings: queue contract for clients', () => {
+  it('waiting carries game NAME; matched carries top-level gameId', async () => {
+    // Client enters the table by gameId; it used to exist only inside
+    // the gameRef JSON string, and truthy `game` faked a match.
+    const db2 = openDb(':memory:');
+    const app2: any = Fastify();
+    app2.setErrorHandler((err: any, _req: any, reply: any) =>
+      err instanceof ApiError ? reply.status(err.status).send({ error: err.message })
+        : reply.status(500).send({ error: String(err?.message ?? err) }));
+    app2.addHook('preHandler', async (req: any) => {
+      req.user = getOrCreateUser(db2, req.headers['x-test-user'] as string, 'T');
+    });
+    registerRatings(app2, db2, {
+      createMatch: ({ game }) => JSON.stringify({ game, gameId: 4242 }),
+    });
+    await app2.ready();
+    const call2 = async (method: string, url: string, id: string, payload?: any) => {
+      const res = await app2.inject({ method, url, headers: { 'x-test-user': id }, payload });
+      return { status: res.statusCode, body: JSON.parse(res.body) };
+    };
+    const w = await call2('POST', '/api/ranked/queue', 'c-alice', { game: 'durak' });
+    expect(w.body.status).toBe('waiting');
+    expect(w.body.game).toBe('durak');
+    expect(w.body.gameId).toBeUndefined();
+    const m = await call2('POST', '/api/ranked/queue', 'c-bob', { game: 'durak' });
+    expect(m.body.status).toBe('matched');
+    expect(m.body.gameId).toBe(4242);
+    const s = await call2('GET', '/api/ranked/queue/status', 'c-alice');
+    expect(s.body.status).toBe('matched');
+    expect(s.body.gameId).toBe(4242);
+    await app2.close(); db2.close();
+  });
+});

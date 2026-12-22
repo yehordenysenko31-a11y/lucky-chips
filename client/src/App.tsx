@@ -370,7 +370,7 @@ export default function App() {
     if (g === 'durak') {
       const id = localStorage.getItem('lc-durak-game');
       if (id) {
-        api.post('/api/durak/action', { gameId: id, action: 'leave' }).catch(() => {});
+        api.post('/api/durak/action', { gameId: id, type: 'leave' }).catch(() => {});
         localStorage.removeItem('lc-durak-game');
       }
     }

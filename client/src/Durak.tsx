@@ -49,8 +49,8 @@ function normState(r: any) {
     isMe: !!(p.isMe ?? p.me),
     appearance: p.appearance ?? null,
     equipped: p.equipped ?? null,
-    status: p.status ?? (p.out ? 'вышел' : p.finished ? 'закончил' : ''),
-    out: !!(p.out ?? p.finished ?? p.left),
+    status: p.status ?? ((p.out || (Array.isArray(g.out) && g.out[i])) ? 'вышел' : p.finished ? 'закончил' : ''),
+    out: !!(p.out ?? p.finished ?? p.left ?? (Array.isArray(g.out) && g.out[i])),
   }));
   const myIndex = r?.yourSeat ?? g.myIndex ?? g.meIndex ?? players.findIndex((p: any) => p.isMe);
   const pairsRaw = g.table ?? g.pairs ?? g.battle ?? [];
@@ -80,7 +80,7 @@ function normState(r: any) {
     discardCount: g.discardCount ?? g.discard ?? null,
     attacker: g.attacker ?? g.attackerIndex ?? null,
     defender: g.defender ?? g.defenderIndex ?? null,
-    turn: g.turn ?? g.currentPlayer ?? g.activePlayer ?? null,
+    turn: g.turn ?? g.actor ?? g.currentPlayer ?? g.activePlayer ?? null,
     legalActions: ((g.legalActions ?? g.actions ?? []) as any[]).map((a: any) => typeof a === 'string' ? a : a.type) as string[],
     legalCards: normCards(g.legalCards ?? g.playableCards ?? ((g.legalActions ?? []) as any[]).map((a: any) => a?.card).filter(Boolean)),
     winner: g.winner ?? null,
@@ -191,13 +191,20 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Ranked queue polling.
+  // Ranked queue polling. 10.9 contract audit: `game` in the queue
+  // response is the game NAME ('durak'), always truthy — treating it as
+  // "matched" meant the queue state/polling never started. A match is
+  // status 'matched' + gameId; the table itself loads via durak/state.
+  // Poll queue/status (not the /ranked/status alias) so waiting also
+  // ticks matchmaking range widening on the server.
   useEffect(() => {
     if (!queue || queue.status === 'matched' || queue.status === 'cancelled') return;
     const t = window.setInterval(() => {
-      api.get('/api/ranked/status?game=durak').then(r => {
-        setQueue(r);
-        if (r.status === 'matched' || r.gameId || r.game) { applyState(r); setQueue(null); }
+      api.get('/api/ranked/queue/status').then(async r => {
+        if (r.status === 'matched' && r.gameId) {
+          const st = await api.get(`/api/durak/state?gameId=${encodeURIComponent(r.gameId)}`);
+          applyState(st); setQueue(null);
+        } else setQueue(r);
       }).catch(() => {});
     }, 2000);
     return () => window.clearInterval(t);
@@ -219,7 +226,8 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
     if (ranked) {
       call(async () => {
         const r = await api.post('/api/ranked/queue', { game: 'durak', mode, deck });
-        if (r.gameId || r.game) return r;
+        if (r.status === 'matched' && r.gameId)
+          return api.get(`/api/durak/state?gameId=${encodeURIComponent(r.gameId)}`);
         setQueue(r.status ? r : { status: 'searching', startedAt: Date.now() });
         return null;
       });
@@ -346,9 +354,9 @@ export function DurakGame({ ctx }: { ctx: Ctx }) {
           {open.map((g: any, i: number) => (
             <div key={g.gameId ?? g.id ?? i} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 800 }}>{g.host ?? g.hostName ?? 'Стол'} · {g.mode === 'perevodnoy' ? 'переводной' : 'подкидной'}</div>
+                <div style={{ fontWeight: 800 }}>{g.hostName ?? (typeof g.host === 'string' ? g.host : 'Стол')} · {(g.config?.mode ?? g.mode) === 'perevodnoy' ? 'переводной' : 'подкидной'}</div>
                 <div className="muted" style={{ fontSize: 12.5 }}>
-                  Игроков {g.playersCount ?? g.joined ?? '?'}/{g.players ?? g.maxPlayers ?? '?'} · колода {g.deck ?? 36} · ставка {fmt(g.bet ?? 0)}
+                  Игроков {g.seatsTaken ?? g.playersCount ?? g.joined ?? '?'}/{g.seatsTotal ?? g.config?.players ?? g.players ?? g.maxPlayers ?? '?'} · колода {g.config?.deck ?? g.deck ?? 36} · ставка {fmt(g.bet ?? 0)}
                 </div>
               </div>
               <button className="btn btn-emerald" disabled={busy} onClick={() => join(g)}>Сесть</button>

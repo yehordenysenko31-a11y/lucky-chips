@@ -288,6 +288,13 @@ export interface RatingsOptions {
 /** Search range widens with wait time: 100 + 50 per 10s, cap 1000. */
 export const queueRange = (waitedMs: number) => Math.min(1000, 100 + Math.floor(waitedMs / 10000) * 50);
 
+/** 10.9 contract audit: clients enter the matched game by top-level
+ * gameId, but queue responses only carried it inside the gameRef JSON
+ * string (and `game` is the game NAME, not an object). Surface gameId. */
+function gameIdOf(gameRef: string | null | undefined): number | null {
+  try { return JSON.parse(gameRef ?? 'null')?.gameId ?? null; } catch { return null; }
+}
+
 function userBrief(db: DB, userId: number) {
   const u = db.prepare('SELECT id, game_id, nickname, country FROM users WHERE id=?').get(userId) as any;
   return u ? { userId: u.id, gameId: u.game_id, nickname: u.nickname, country: u.country } : { userId };
@@ -326,7 +333,7 @@ async function tryMatch(db: DB, userId: number, opts: RatingsOptions): Promise<a
       throw e instanceof ApiError ? e : new ApiError(500, 'Не удалось создать рейтинговый матч');
     }
   }
-  return { status: 'matched', matchId, game: me.game, gameRef, opponent: { ...userBrief(db, opp.user_id), rating: opp.rating, ...rankOf(opp.rating) } };
+  return { status: 'matched', matchId, game: me.game, gameRef, gameId: gameIdOf(gameRef), opponent: { ...userBrief(db, opp.user_id), rating: opp.rating, ...rankOf(opp.rating) } };
 }
 
 function queueStatus(db: DB, userId: number) {
@@ -336,7 +343,7 @@ function queueStatus(db: DB, userId: number) {
   if (q.status === 'matched') {
     const opp = q.opponent_id ? ratingRow(db, q.opponent_id, q.game) : null;
     return {
-      status: 'matched' as const, game: q.game, matchId: q.match_id, gameRef: q.game_ref,
+      status: 'matched' as const, game: q.game, matchId: q.match_id, gameRef: q.game_ref, gameId: gameIdOf(q.game_ref),
       rating: row.rating, rankLabel: rankOf(row.rating).label,
       opponent: q.opponent_id ? { ...userBrief(db, q.opponent_id), rating: opp?.rating, rankLabel: opp ? rankOf(opp.rating).label : null } : null,
     };

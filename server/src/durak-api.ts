@@ -178,13 +178,15 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
   });
 
   app.get('/api/durak/open', async () => {
-    const rows = db.prepare(`SELECT id, code, host_id, config, seats, bet, ranked, created_at
-      FROM durak_games WHERE status='waiting' AND private=0 ORDER BY created_at DESC LIMIT 50`).all() as any[];
+    const rows = db.prepare(`SELECT g.id, g.code, g.host_id, g.config, g.seats, g.bet, g.ranked, g.created_at,
+        u.nickname AS host_name
+      FROM durak_games g LEFT JOIN users u ON u.id = g.host_id
+      WHERE g.status='waiting' AND g.private=0 ORDER BY g.created_at DESC LIMIT 50`).all() as any[];
     return {
       games: rows.map(r => {
         const seats: Seat[] = JSON.parse(r.seats);
         return {
-          gameId: r.id, hostId: r.host_id, config: JSON.parse(r.config), bet: r.bet,
+          gameId: r.id, hostId: r.host_id, hostName: r.host_name ?? null, config: JSON.parse(r.config), bet: r.bet,
           ranked: !!r.ranked, seatsTaken: seats.filter(s => s.userId !== null || s.botName).length,
           seatsTotal: seats.length, createdAt: r.created_at,
         };
@@ -252,6 +254,11 @@ export function registerDurak(app: FastifyInstance, db: DB, hooks: DurakHooks = 
 
   app.post('/api/durak/action', async (req: any) => {
     const user = req.user as UserRow; const b = body(req);
+    // 10.9 contract audit: the app-level exit (header/Esc) sent
+    // { action: 'leave' } while this handler reads b.type, so leaving a
+    // durak game silently failed and the pot stayed locked. Accept the
+    // legacy key so already-open clients exit correctly too.
+    if (b.type === undefined && typeof b.action === 'string') b.type = b.action;
     const g = mustGame(Math.floor(b.gameId));
     // Surrender/leave after the game already finished is a no-op success,
     // so a stale client screen never traps the player.

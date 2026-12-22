@@ -292,6 +292,24 @@ describe('billiard API', () => {
       expect(cheat.status).toBe(400);
     }
   });
+  it('client contract: /leave finishes the match and settles the pot', async () => {
+    // The client leaves via POST /api/billiard/leave; the route did not
+    // exist, so leaving 404'd and escrow stayed locked in an open match.
+    const created = await call('POST', '/api/billiard/create', 'l1',
+      { mode: 8, opponent: 'online', bet: 100 });
+    const game = created.body.game;
+    await call('POST', '/api/billiard/join', 'l2', { code: game.code });
+    const left = await call('POST', '/api/billiard/leave', 'l2', { gameId: game.id });
+    expect(left.status).toBe(200);
+    expect(left.body.game.status).toBe('finished');
+    const hostId = (db.prepare("SELECT id FROM users WHERE telegram_id='l1'").get() as any).id;
+    expect(wallet(db, hostId).chips).toBe(5100);
+    // Leaving again is a no-op success, not a trap or a second payout.
+    const again = await call('POST', '/api/billiard/leave', 'l2', { gameId: game.id });
+    expect(again.status).toBe(200);
+    expect(wallet(db, hostId).chips).toBe(5100);
+    expect(verifyLedger(db)).toEqual([]);
+  });
   it('training has no bet and allows free shots', async () => {
     const created = await call('POST', '/api/billiard/create', 't1',
       { mode: 9, opponent: 'training', bet: 500 });

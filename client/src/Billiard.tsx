@@ -213,23 +213,29 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
     return () => window.clearInterval(t);
   }, [screen, state?.finished, state?.status, myTurn, animating, applyState]);
 
+  // 10.9 contract audit: queue `game` is the game NAME, always truthy —
+  // a match is status 'matched' + gameId, entered via billiard/state.
+  // Poll queue/status so waiting ticks matchmaking on the server.
   useEffect(() => {
     if (!queue) return;
     const t = window.setInterval(() => {
-      api.get(`/api/ranked/status?game=billiard${mode === '9ball' ? '9' : '8'}`).then(r => {
-        if (r.status === 'matched' || r.gameId || r.game) { applyState(r); setQueue(null); }
-        else setQueue(r);
+      api.get('/api/ranked/queue/status').then(async r => {
+        if (r.status === 'matched' && r.gameId) {
+          const st = await api.get(`/api/billiard/state?gameId=${encodeURIComponent(r.gameId)}`);
+          applyState(st); setQueue(null);
+        } else setQueue(r);
       }).catch(() => {});
     }, 2000);
     return () => window.clearInterval(t);
-  }, [queue, mode, applyState]);
+  }, [queue, applyState]);
 
   const create = () => {
     audio.click();
     if (ranked) {
       call(async () => {
         const r = await api.post('/api/ranked/queue', { game: mode === '9ball' ? 'billiard9' : 'billiard8', mode });
-        if (r.gameId || r.game) return r;
+        if (r.status === 'matched' && r.gameId)
+          return api.get(`/api/billiard/state?gameId=${encodeURIComponent(r.gameId)}`);
         setQueue(r.status ? r : { status: 'searching' });
         return null;
       });
@@ -424,15 +430,21 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
     const frames: Ball[][] = (Array.isArray(framesRaw) ? framesRaw : [])
       .map((f: any) => normBalls(f.balls ?? f.positions ?? f))
       .filter((f: Ball[]) => f.length);
-    const events: any[] = shot?.events ?? [];
+    // 10.9 contract audit: server sends events as an OBJECT
+    // ({duration, pocketed, collisions, ...}), not a timed array —
+    // spreading it threw TypeError and every shot hung the client.
+    const eventsRaw = shot?.events;
+    const events: any[] = Array.isArray(eventsRaw) ? eventsRaw : [];
+    const pocketedCount = Array.isArray(eventsRaw?.pocketed) ? eventsRaw.pocketed.length : 0;
     if (!frames.length) { resolve(); return; }
     setAnimating(true);
     skipAnimRef.current = false;
-    const simSeconds = Number(shot?.events?.duration) || frames.length / 30;
+    const simSeconds = Number(eventsRaw?.duration) || frames.length / 30;
     const total = Math.min(6500, Math.max(450, simSeconds * 1000 / 1.35));
     const frameMs = total / frames.length;
     const t0 = performance.now();
     let evIdx = 0;
+    let stepPocketPlayed = false;
     const sortedEvents = [...events].sort((a, b) => (a.t ?? a.time ?? 0) - (b.t ?? b.time ?? 0));
     const step = (now: number) => {
       const elapsed = now - t0;
@@ -443,6 +455,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
         return { ...b0, x: b0.x + (b1.x - b0.x) * frac, y: b0.y + (b1.y - b0.y) * frac, pocketed: frac > 0.5 ? b1.pocketed : b0.pocketed };
       });
       setBalls(interp);
+      if (pocketedCount && elapsed > total * 0.75 && !stepPocketPlayed) { stepPocketPlayed = true; audio.ballPocket(); }
       while (evIdx < sortedEvents.length && (sortedEvents[evIdx].t ?? sortedEvents[evIdx].time ?? 0) <= elapsed) {
         const ev = sortedEvents[evIdx++];
         const inten = Math.min(1, Math.abs(ev.intensity ?? ev.force ?? 0.6));
@@ -580,7 +593,7 @@ export function BilliardGame({ ctx }: { ctx: Ctx }) {
           {open.map((g: any, i: number) => (
             <div key={g.gameId ?? g.id ?? i} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
               <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 800 }}>{g.host ?? g.hostName ?? 'Стол'} · {g.mode === '9ball' ? '9 Ball' : '8 Ball'}</div>
+                <div style={{ fontWeight: 800 }}>{g.host?.nickname ?? g.hostName ?? (typeof g.host === 'string' ? g.host : 'Стол')} · {(g.mode === 9 || g.mode === '9ball') ? '9 Ball' : '8 Ball'}</div>
                 <div className="muted" style={{ fontSize: 12.5 }}>Ставка {fmt(g.bet ?? 0)}</div>
               </div>
               <button className="btn btn-emerald" disabled={busy}

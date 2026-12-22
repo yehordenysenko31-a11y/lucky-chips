@@ -22,7 +22,10 @@ import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } 
 import { eventAt, formatCountdown } from './events';
 import { eventExcitement, isFinale, reactionAt, clapPose, headYawTo } from './event-reaction';
 import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
-import { createGovernor, stepGovernor, shouldRenderFrame, effectivePixelRatio, fpsBadgeColor } from './perf';
+import {
+  createGovernor, stepGovernor, shouldRenderFrame, effectivePixelRatio, fpsBadgeColor,
+  labelOpacity, shouldPose, type LabelKind,
+} from './perf';
 import {
   isFestiveSeason, withFestiveLines, TREE_POS, GARLAND_SPANS, garlandBulbs, snowFlake,
 } from './festive';
@@ -63,6 +66,15 @@ const applyEventWatch = (
 ) => {
   const head = g.userData.head as THREE.Group | undefined;
   if (head && watch > 0.02) head.rotation.y = headYawTo(x, z, ry, toX, toZ) * watch;
+};
+
+// 10.9 distance LOD: fade a nameplate/bubble sprite by distance to the
+// player. Fully faded sprites are hidden so the renderer skips them.
+const applyLabelLod = (sprite: THREE.Sprite | null, kind: LabelKind, dist: number) => {
+  if (!sprite) return;
+  const o = labelOpacity(kind, dist);
+  sprite.visible = o > 0.01;
+  if (sprite.visible) (sprite.material as THREE.SpriteMaterial).opacity = o;
 };
 
 // 10.8 Living Casino: staff keep their posts and watch the player,
@@ -360,6 +372,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       }
     };
     const highlights = new Map<string, THREE.Mesh>();
+    const objectLabels: { sprite: THREE.Sprite; x: number; z: number }[] = [];
     for (const o of WORLD3D_OBJECTS) {
       add(modelFor(o), o.x, o.z, o.ry, o.collide);
       const ring = mesh(new THREE.RingGeometry(1.15, 1.32, 40),
@@ -370,6 +383,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       const label = nameSprite(o.name);
       label.position.set(o.x, 3.1, o.z); label.scale.set(3.4, .85, 1);
       scene.add(label);
+      objectLabels.push({ sprite: label, x: o.x, z: o.z });
       // chairs around tables
       if (['poker', 'durak', 'blackjack', 'roulette', 'billiard'].includes(o.model)) {
         const n = o.model === 'poker' ? 6 : o.model === 'durak' ? 4 : 0;
@@ -411,6 +425,12 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     point(0, 4, 26, '#ffd9a0', 60, 20);
     // hall
     const fount = add(fountain(), 0, 10, 0, [5.4, 5.4]);
+    // Cache animated fountain parts once instead of traversing every frame.
+    const fountWater: THREE.Mesh[] = [], fountJets: THREE.Mesh[] = [];
+    fount.traverse(o => {
+      if (o.name === 'water') fountWater.push(o as THREE.Mesh);
+      if (o.name === 'jet') fountJets.push(o as THREE.Mesh);
+    });
     const chand = add(chandelier(1.6), 0, 10); chand.position.y = 5.1;
     point(0, 4.5, 10, '#ffd9a0', 65, 21); point(0, 1.4, 10, '#5db8ff', 30, 12);
     sign('GRAND CASINO', 'центральный холл', 0, 17.7, Math.PI, 6.4);
@@ -1059,7 +1079,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
 
     let raf = 0, last = performance.now(), fpsAcc = 0, fpsN = 0, fpsT = 0, mapT = 0;
     let roomName = '', nearId: string | null = null, t = 0, saveT = 0, remoteT = 0, posT = 0, lastSent = { x: 1e9, z: 1e9 };
-    let audioEventSec = -1, coneAngle = 0, sparkPhase = 0;
+    let audioEventSec = -1, coneAngle = 0, sparkPhase = 0, frameNo = 0;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       if (document.hidden) { last = now; return; }
@@ -1067,7 +1087,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       const rawDt = (now - last) / 1000; const dt = Math.min(.05, rawDt); last = now;
       const scale = stepGovernor(governor, rawDt * 1000, dt, fpsLimit);
       if (scale !== renderScale) { renderScale = scale; applyPixelRatio(); }
-      t += dt;
+      t += dt; frameNo++;
       const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
       const iv = new THREE.Vector3();
@@ -1115,7 +1135,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         while (nd > Math.PI) nd -= Math.PI * 2;
         while (nd < -Math.PI) nd += Math.PI * 2;
         n.g.rotation.y += nd * Math.min(1, dt * 6);
-        animateCharacter(n.g, b.phase, b.moving, t, false);
+        const npcDist = Math.hypot(pos.x - b.x, pos.z - b.z);
+        if (shouldPose(frameNo, npcIdx, npcDist)) animateCharacter(n.g, b.phase, b.moving, t, false);
         const react = reactionAt(npcIdx + 1, Math.hypot(b.x - showEvent.x, b.z - showEvent.z), t, showInfo.progress);
         applyEventWatch(n.g, b.x, b.z, n.g.rotation.y, showEvent.x, showEvent.z, react.watch);
         if (!b.moving) applyEventClap(n.g, npcIdx + 1, react.clap, t);
@@ -1137,6 +1158,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           }
         }
         if (n.bubble) n.bubble.position.set(b.x, 2.72, b.z);
+        applyLabelLod(n.label, 'person', npcDist);
+        applyLabelLod(n.bubble, 'bubble', npcDist);
       }
       // Seated guests and standing players: pose + occasional lines.
       // They stay at their game, greet a nearby player (long cooldown)
@@ -1175,20 +1198,27 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           s.bubble.material.dispose(); s.bubble = null;
         }
       };
-      for (const s of seated) {
-        poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+      for (const [si, s] of seated.entries()) {
+        const sd = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
+        if (shouldPose(frameNo, si, sd)) poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+        applyLabelLod(s.label, 'person', sd);
+        applyLabelLod(s.bubble, 'bubble', sd);
         const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
         applyEventWatch(s.g, s.def.x, s.def.z, s.def.ry, showEvent.x, showEvent.z, react.watch);
         stepGuestBubble(s, 2.28);
       }
-      for (const s of standing) {
-        poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
+      for (const [si, s] of standing.entries()) {
+        const sd = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
+        if (shouldPose(frameNo, si + 40, sd)) poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
+        applyLabelLod(s.label, 'person', sd);
+        applyLabelLod(s.bubble, 'bubble', sd);
         const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
         applyEventWatch(s.g, s.def.x, s.def.z, s.def.ry, showEvent.x, showEvent.z, react.watch);
         stepGuestBubble(s, 2.72);
       }
       remoteT += dt;
       if (remoteT > .8) { remoteT = 0; syncRemote(); }
+      let remoteIdx = 0;
       for (const r of remote.values()) {
         const d = new THREE.Vector3(r.tx - r.g.position.x, 0, r.tz - r.g.position.z);
         const dist = d.length();
@@ -1196,15 +1226,20 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           d.normalize();
           r.g.position.add(d.multiplyScalar(Math.min(dist, dt * 3.6)));
           r.g.rotation.y = Math.atan2(d.x, d.z);
-          animateCharacter(r.g, t * 9, true, t, false);
-        } else animateCharacter(r.g, 0, false, t, false);
+          if (shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)))
+            animateCharacter(r.g, t * 9, true, t, false);
+        } else if (shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)))
+          animateCharacter(r.g, 0, false, t, false);
         r.label.position.set(r.g.position.x, 2.3, r.g.position.z);
+        applyLabelLod(r.label, 'person', Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z));
+        remoteIdx++;
       }
-      fount.traverse(o => {
-        if (o.name === 'water') (o as THREE.Mesh).position.y += Math.sin(t * 2.4 + o.id) * .00035;
-        if (o.name === 'jet') ((o as THREE.Mesh).material as THREE.MeshPhysicalMaterial).opacity =
-          .42 + Math.sin(t * 3.2 + o.id) * .1;
-      });
+      // Object nameplates fade with distance (checked 15x/s is plenty).
+      if (frameNo % 4 === 0) for (const ol of objectLabels)
+        applyLabelLod(ol.sprite, 'object', Math.hypot(pos.x - ol.x, pos.z - ol.z));
+      for (const w of fountWater) w.position.y += Math.sin(t * 2.4 + w.id) * .00035;
+      for (const j of fountJets)
+        (j.material as THREE.MeshPhysicalMaterial).opacity = .42 + Math.sin(t * 3.2 + j.id) * .1;
       chand.rotation.y = Math.sin(t * .12) * .05;
       applyShow();
       coneAngle += dt * (.35 + .55 * excitement);

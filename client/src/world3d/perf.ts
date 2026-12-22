@@ -78,3 +78,50 @@ export function fpsBadgeColor(fps: number, fpsLimit: number): string {
   if (fps >= target * 0.55) return '#ffd98a';
   return '#ff9d8a';
 }
+
+// ---------- 10.9 distance LOD: labels and pose updates ----------
+// Nameplates render with depthTest off (readable through a crowd), which
+// means every object and NPC label in the building used to draw through
+// walls at once — a wall of gold pills from across the casino. Labels now
+// fade out with distance: nearby ones stay crisp, far ones disappear
+// instead of cluttering the screen (the minimap and event banner still
+// guide the player to far places). Pose updates for far characters are
+// throttled the same way: a seated guest 40 m away does not need a fresh
+// pose every frame, and spreading the updates by index avoids spikes.
+
+export type LabelKind = 'object' | 'person' | 'bubble';
+
+/** [full-opacity distance, fully hidden distance] in metres per label kind. */
+export const LABEL_FADE: Record<LabelKind, [number, number]> = {
+  object: [18, 30],  // tables/slots: readable across their own room
+  person: [14, 24],  // NPC / remote player nameplates
+  bubble: [10, 16],  // speech bubbles: only when you could hear them
+};
+
+/** Label opacity at a distance: 1 nearby, smoothstep fade, 0 far away. */
+export function labelOpacity(kind: LabelKind, dist: number): number {
+  const [near, far] = LABEL_FADE[kind];
+  if (!Number.isFinite(dist) || dist <= near) return 1;
+  if (dist >= far) return 0;
+  const k = (dist - near) / (far - near);
+  return 1 - k * k * (3 - 2 * k); // smoothstep, no visible pop at either end
+}
+
+/**
+ * How often a character's pose is recomputed, as a frame stride:
+ * every frame nearby, every 3rd frame mid-range, every 6th far away.
+ * Movement itself (position/heading) is never throttled — only the
+ * limb pose, which is invisible detail at distance.
+ */
+export function poseStride(dist: number): number {
+  if (!Number.isFinite(dist) || dist < 20) return 1;
+  if (dist < 35) return 3;
+  return 6;
+}
+
+/** Whether character `index` gets a pose update on frame `frame` at this
+ *  distance. The index offset spreads far updates across frames. */
+export function shouldPose(frame: number, index: number, dist: number): boolean {
+  const stride = poseStride(dist);
+  return stride === 1 || (frame + index) % stride === 0;
+}

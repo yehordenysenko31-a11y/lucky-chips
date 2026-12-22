@@ -73,3 +73,51 @@ describe('10.9 frame pacing and badge', () => {
     expect(fpsBadgeColor(30, 30)).toBe('#9fe8b0'); // power saving is not "slow"
   });
 });
+
+import { labelOpacity, poseStride, shouldPose, LABEL_FADE } from '../../client/src/world3d/perf';
+
+describe('10.9 distance LOD for labels and poses', () => {
+  it('labels are fully opaque nearby and gone far away, per kind', () => {
+    for (const kind of ['object', 'person', 'bubble'] as const) {
+      const [near, far] = LABEL_FADE[kind];
+      expect(labelOpacity(kind, 0)).toBe(1);
+      expect(labelOpacity(kind, near)).toBe(1);
+      expect(labelOpacity(kind, far)).toBe(0);
+      expect(labelOpacity(kind, far + 40)).toBe(0);
+      const mid = labelOpacity(kind, (near + far) / 2);
+      expect(mid).toBeGreaterThan(0.3);
+      expect(mid).toBeLessThan(0.7);
+    }
+    // Objects stay readable further than people, bubbles fade first.
+    expect(LABEL_FADE.object[1]).toBeGreaterThan(LABEL_FADE.person[1]);
+    expect(LABEL_FADE.person[1]).toBeGreaterThan(LABEL_FADE.bubble[1]);
+  });
+
+  it('label fade is monotonic — no pop or flicker band', () => {
+    for (const kind of ['object', 'person', 'bubble'] as const) {
+      let prev = 1;
+      for (let d = 0; d <= 60; d += 0.5) {
+        const o = labelOpacity(kind, d);
+        expect(o).toBeLessThanOrEqual(prev + 1e-9);
+        expect(o).toBeGreaterThanOrEqual(0);
+        prev = o;
+      }
+    }
+    expect(labelOpacity('person', NaN)).toBe(1); // never hide on bad input
+  });
+
+  it('pose updates throttle with distance but never stop', () => {
+    expect(poseStride(5)).toBe(1);
+    expect(poseStride(25)).toBe(3);
+    expect(poseStride(60)).toBe(6);
+    // Nearby: every frame. Far: exactly 1 in stride frames, spread by index.
+    for (let f = 0; f < 12; f++) expect(shouldPose(f, 3, 5)).toBe(true);
+    const farHits = Array.from({ length: 60 }, (_, f) => shouldPose(f, 0, 60)).filter(Boolean).length;
+    expect(farHits).toBe(10);
+    const midHits = Array.from({ length: 60 }, (_, f) => shouldPose(f, 1, 25)).filter(Boolean).length;
+    expect(midHits).toBe(20);
+    // Different characters update on different frames (no synchronized spike).
+    const onFrame0 = Array.from({ length: 12 }, (_, i) => shouldPose(0, i, 60)).filter(Boolean).length;
+    expect(onFrame0).toBe(2);
+  });
+});

@@ -21,6 +21,9 @@ import { audio } from '../audio';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 import { eventAt, formatCountdown } from './events';
 import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
+import {
+  isFestiveSeason, withFestiveLines, TREE_POS, GARLAND_SPANS, garlandBulbs, snowFlake,
+} from './festive';
 
 export { WORLD3D_OBJECTS, ROOMS };
 export type { WorldObject };
@@ -127,11 +130,14 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     () => (localStorage.getItem('lc-3d-camera') as any) || 'iso');
   const [mapOpen, setMapOpen] = useState(true);
   const [mapRotate, setMapRotate] = useState(false);
-  const [liveEvent, setLiveEvent] = useState(() => eventAt(Date.now()));
+  // Festive decor is decided once per world entry (15 Dec – 10 Jan), so the
+  // banner, the tree and the event rotation always agree with each other.
+  const [festiveUi] = useState(() => isFestiveSeason(Date.now()));
+  const [liveEvent, setLiveEvent] = useState(() => eventAt(Date.now(), festiveUi));
   useEffect(() => {
-    const id = setInterval(() => setLiveEvent(eventAt(Date.now())), 1000);
+    const id = setInterval(() => setLiveEvent(eventAt(Date.now(), festiveUi)), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [festiveUi]);
   const apiRef = useRef<any>(null);
   const playersRef = useRef(players); playersRef.current = players;
   const onPositionRef = useRef(onPosition); onPositionRef.current = onPosition;
@@ -392,6 +398,106 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       new THREE.MeshStandardMaterial({ emissive: '#ffffff', emissiveIntensity: .8, emissiveMap: screenTex('ТУРНИРЫ', ['Покер · 20:00', 'Дурак · 21:00', 'Бильярд · 22:00']) }), 0, 2, .06, false);
     info.add(iscr); info.add(mesh(new THREE.CylinderGeometry(.05, .07, 1.3, 12), MAT.brass(), 0, .65, 0));
     add(info, -5.5, 16.8, .4, [.8, .8]);
+
+    // ---------- 10.8 festive season: tree by the fountain, garlands, snow ----------
+    // Date-driven (15 Dec – 10 Jan, see festive.ts): outside the window none
+    // of this is built and the world is exactly as before.
+    const festive = isFestiveSeason(Date.now());
+    let treeStar: THREE.Mesh | null = null;
+    let treeLight: THREE.PointLight | null = null;
+    const garlandMats: THREE.MeshStandardMaterial[] = [];
+    let snowPts: THREE.Points | null = null;
+    const SNOW = 550;
+    if (festive) {
+      const tree = new THREE.Group();
+      tree.position.set(TREE_POS.x, 0, TREE_POS.z);
+      const skirt = mesh(new THREE.CylinderGeometry(1.7, 1.8, .06, 36), std('#7a1626', .8), 0, .03, 0, false);
+      skirt.receiveShadow = true; tree.add(skirt);
+      tree.add(mesh(new THREE.CylinderGeometry(.42, .55, .5, 20), MAT.gold(), 0, .28, 0)); // planter
+      tree.add(mesh(new THREE.CylinderGeometry(.09, .13, .8, 12), std('#4a2c17', .85), 0, .8, 0)); // trunk
+      const tiers: [number, number, number][] = [ // radius, centre y, height
+        [1.35, 1.35, 1.6], [1.1, 2.1, 1.5], [.84, 2.8, 1.35], [.56, 3.45, 1.2],
+      ];
+      tiers.forEach(([r, y, h], i) => {
+        tree.add(mesh(new THREE.ConeGeometry(r, h, 28), std(i % 2 ? '#0f4426' : '#14532d', .88), 0, y, 0));
+      });
+      // ornaments + spiral light string, instanced per colour
+      const ornCols = ['#c62f35', '#ffd76a', '#5db8ff', '#e8e2d4', '#ff8ac2'];
+      const ornByColor = new Map<string, THREE.Matrix4[]>();
+      const m4 = new THREE.Matrix4();
+      for (let i = 0; i < 85; i++) {
+        const t = i / 85, y = .72 + t * 3.15, r = 1.38 * (1 - t * .74) + .03, a = i * 2.39996;
+        const c = ornCols[i % ornCols.length];
+        if (!ornByColor.has(c)) ornByColor.set(c, []);
+        ornByColor.get(c)!.push(new THREE.Matrix4().setPosition(Math.cos(a) * r, y, Math.sin(a) * r));
+      }
+      for (const [c, mats] of ornByColor) {
+        const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(.055, 12, 10),
+          std(c, .25, .55, { emissive: c, emissiveIntensity: .35 }), mats.length);
+        mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
+        tree.add(inst);
+      }
+      const spiral = new THREE.InstancedMesh(new THREE.SphereGeometry(.032, 10, 8),
+        std('#ffd76a', .4, 0, { emissive: '#ffd76a', emissiveIntensity: 2.2 }), 110);
+      for (let i = 0; i < 110; i++) {
+        const t = i / 110, y = .68 + t * 3.25, r = 1.42 * (1 - t * .74), a = t * Math.PI * 11;
+        spiral.setMatrixAt(i, m4.setPosition(Math.cos(a) * r, y, Math.sin(a) * r));
+      }
+      tree.add(spiral);
+      treeStar = mesh(new THREE.OctahedronGeometry(.19),
+        std('#ffd76a', .3, .4, { emissive: '#ffd76a', emissiveIntensity: 2.6 }), 0, 4.18, 0, false);
+      treeStar.scale.y = 1.55; tree.add(treeStar);
+      const giftCols = ['#7a1626', '#173d5c', '#14532d', '#5c3a8c', '#b8860b'];
+      giftCols.forEach((c, i) => {
+        const a = i / giftCols.length * Math.PI * 2 + .5, gx = Math.cos(a) * 1.25, gz = Math.sin(a) * 1.25;
+        const sz = .34 + (i % 3) * .09;
+        const gift = mesh(new THREE.BoxGeometry(sz, sz * .72, sz), std(c, .55), gx, sz * .36 + .05, gz);
+        gift.rotation.y = a; tree.add(gift);
+        const ribbon = mesh(new THREE.BoxGeometry(sz * 1.02, sz * .74, .07), MAT.gold(), gx, sz * .36 + .05, gz, false);
+        ribbon.rotation.y = a; tree.add(ribbon);
+      });
+      scene.add(tree);
+      colliders.push(box(TREE_POS.x, TREE_POS.z, 2.5, 2.5));
+      treeLight = new THREE.PointLight('#ffb85c', 24, 12, 1.6);
+      treeLight.position.set(TREE_POS.x, 2.6, TREE_POS.z); scene.add(treeLight);
+
+      // garland strings between the entrance/hall columns
+      const bulbByColor = new Map<string, THREE.Matrix4[]>();
+      for (const span of GARLAND_SPANS) {
+        const pts: THREE.Vector3[] = [];
+        for (let i = 0; i <= 24; i++) {
+          const t = i / 24;
+          pts.push(new THREE.Vector3(
+            span.ax + (span.bx - span.ax) * t,
+            span.ay + (span.by - span.ay) * t - span.sag * 4 * t * (1 - t),
+            span.az + (span.bz - span.az) * t));
+        }
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({ color: '#1d4d2e', transparent: true, opacity: .9 })));
+        for (const b of garlandBulbs(span)) {
+          if (!bulbByColor.has(b.color)) bulbByColor.set(b.color, []);
+          bulbByColor.get(b.color)!.push(new THREE.Matrix4().setPosition(b.x, b.y - .07, b.z));
+        }
+      }
+      for (const [c, mats] of bulbByColor) {
+        const mat = std(c, .4, 0, { emissive: c, emissiveIntensity: 1.7 });
+        garlandMats.push(mat);
+        const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(.05, 10, 8), mat, mats.length);
+        mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
+        scene.add(inst);
+      }
+
+      // gentle snow over the entrance and hall
+      const snowPos = new Float32Array(SNOW * 3);
+      const snowGeo = new THREE.BufferGeometry();
+      snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+      snowPts = new THREE.Points(snowGeo, new THREE.PointsMaterial({
+        color: '#ffffff', size: .07, transparent: true, opacity: .85,
+        depthWrite: false, sizeAttenuation: true,
+      }));
+      snowPts.frustumCulled = false;
+      scene.add(snowPts);
+    }
     // main hall
     sign('ИГРОВОЙ ЗАЛ', 'рулетка · блэкджек · кости', -24, 17.7, Math.PI, 7);
     point(-24, 4, 10, '#ffd9a0', 55, 20);
@@ -469,14 +575,23 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       g: THREE.Group; label: THREE.Sprite; bubble: THREE.Sprite | null;
       bubbleText: string | null; col: Box; brain: LivingState;
     }[] = [];
+    // During the festive season a few NPCs wear the Santa hat / sweater.
+    const FESTIVE_DRESS: Record<number, any> = {
+      2: { hat: 'santa_hat' },                    // София at reception
+      13: { hat: 'santa_hat' },                   // бармен Леон
+      14: { outfit: 'sweater_festive' },          // гостья в холле
+      15: { hat: 'santa_hat', outfit: 'sweater_festive' },
+      17: { outfit: 'sweater_festive' },          // гость у бара
+    };
     NPCS.forEach((n, i) => {
-      const p = buildCharacter(n.app, {}, []);
+      const app = festive && FESTIVE_DRESS[i] ? { ...n.app, ...FESTIVE_DRESS[i] } : n.app;
+      const p = buildCharacter(app, {}, []);
       p.position.set(n.x, 0, n.z); p.rotation.y = n.ry; scene.add(p);
       const col = box(n.x, n.z, .55, .55); colliders.push(col);
       const lb = nameSprite(n.name); lb.position.set(n.x, 2.25, n.z); lb.scale.set(2.8, .7, 1); scene.add(lb);
       npcs.push({
         g: p, label: lb, bubble: null, bubbleText: null, col,
-        brain: createLivingState(n, i + 1),
+        brain: createLivingState(withFestiveLines(n, festive), i + 1),
       });
     });
     // 10.8 seated guests: NPCs occupying tables, slots and bar stools.
@@ -486,7 +601,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       bubble: THREE.Sprite | null; bubbleText: string | null; bubbleTimer: number;
       greetCooldown: number; ambientTimer: number; greetIdx: number; ambientIdx: number;
     }[] = [];
-    for (const def of SEATED_GUESTS) {
+    for (const rawDef of SEATED_GUESTS) {
+      const def = withFestiveLines(rawDef, festive);
       if (def.chair === 'add') add(pokerChair(), def.x, def.z, def.ry, [.6, .6]);
       const p = buildCharacter(def.app, {}, []);
       p.position.set(def.x, -def.seatDrop, def.z); p.rotation.y = def.ry; scene.add(p);
@@ -504,7 +620,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       bubble: THREE.Sprite | null; bubbleText: string | null; bubbleTimer: number;
       greetCooldown: number; ambientTimer: number; greetIdx: number; ambientIdx: number;
     }[] = [];
-    for (const def of STANDING_PLAYERS) {
+    for (const rawDef of STANDING_PLAYERS) {
+      const def = withFestiveLines(rawDef, festive);
       const p = buildCharacter(def.app, {}, []);
       p.position.set(def.x, 0, def.z); p.rotation.y = def.ry; scene.add(p);
       colliders.push(box(def.x, def.z, .55, .55));
@@ -575,13 +692,14 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     showGroup.add(new THREE.Points(sparkGeo, sparkMat));
     let showLabel: THREE.Sprite | null = null;
     let showSlot = -1;
-    let showEvent = eventAt(Date.now()).event;
+    let showEvent = eventAt(Date.now(), festive).event;
     const applyShow = () => {
-      const info = eventAt(Date.now());
+      const info = eventAt(Date.now(), festive);
       if (info.slot === showSlot) return;
       const first = showSlot < 0;
       showSlot = info.slot; showEvent = info.event;
       showGroup.position.set(showEvent.x, 0, showEvent.z);
+      showGroup.scale.setScalar(showEvent.id === 'tree-lighting' ? .72 : 1);
       (showRing.material as THREE.MeshBasicMaterial).color.set(showEvent.color);
       coneMat.color.set(showEvent.color);
       sparkMat.color.set(showEvent.color);
@@ -820,6 +938,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
       dust.visible = q !== 'low'; // atmosphere dust is the first thing low quality drops
+      if (snowPts) snowPts.visible = q !== 'low';
       resize();
     };
     applyQuality(quality);
@@ -868,6 +987,12 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       for (const n of npcs) { g.beginPath(); g.arc(px(n.brain.x), pz(n.brain.z), 1.8, 0, 7); g.fill(); }
       for (const s of seated) { g.beginPath(); g.arc(px(s.def.x), pz(s.def.z), 1.5, 0, 7); g.fill(); }
       for (const s of standing) { g.beginPath(); g.arc(px(s.def.x), pz(s.def.z), 1.5, 0, 7); g.fill(); }
+      if (festive) { // Christmas tree by the fountain
+        g.fillStyle = '#2e9e5b';
+        g.beginPath(); g.arc(px(TREE_POS.x), pz(TREE_POS.z), 3, 0, 7); g.fill();
+        g.fillStyle = '#ffd76a';
+        g.beginPath(); g.arc(px(TREE_POS.x), pz(TREE_POS.z), 1.3, 0, 7); g.fill();
+      }
       // live event marker (pulsing)
       const pulse = 3.4 + Math.sin(performance.now() / 280) * 1.3;
       g.strokeStyle = showEvent.color; g.lineWidth = 1.8;
@@ -1032,6 +1157,26 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         sparkPos[i * 3 + 2] = sparkBase[i * 3 + 2];
       }
       sparkGeo.attributes.position.needsUpdate = true;
+      if (festive) {
+        garlandMats.forEach((mm, i) => {
+          mm.emissiveIntensity = 1.45 + Math.sin(t * 2.6 + i * 1.35) * .55;
+        });
+        if (treeStar) {
+          treeStar.rotation.y = t * .8;
+          const lit = showEvent.id === 'tree-lighting';
+          (treeStar.material as THREE.MeshStandardMaterial).emissiveIntensity =
+            (lit ? 3.6 : 2.4) + Math.sin(t * 3.4) * .5;
+          if (treeLight) treeLight.intensity = (lit ? 42 : 24) + Math.sin(t * 2.9) * 5;
+        }
+        if (snowPts?.visible) {
+          const attr = snowPts.geometry.attributes.position as THREE.BufferAttribute;
+          for (let i = 0; i < SNOW; i++) {
+            const [sx2, sy2, sz2] = snowFlake(i, t);
+            attr.setXYZ(i, sx2, sy2, sz2);
+          }
+          attr.needsUpdate = true;
+        }
+      }
       // hall atmosphere follows the player between rooms
       mood = stepMood(mood, moodForRoom(roomAt(pos.x, pos.z).id), dt);
       applyMood();

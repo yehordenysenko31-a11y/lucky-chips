@@ -46,6 +46,11 @@ describe('sanitizeAppearance (10.7)', () => {
       expect(sanitizeAppearance({ gender: 'f', outfit })).toEqual({ gender: 'f', outfit });
   });
 
+  it('keeps 10.8 festive sweater and Santa hat keys chosen in the editor', () => {
+    expect(sanitizeAppearance({ gender: 'm', outfit: 'sweater_festive', hat: 'santa_hat' }))
+      .toEqual({ gender: 'm', outfit: 'sweater_festive', hat: 'santa_hat' });
+  });
+
   it('keeps 10.7 base accessory keys chosen in the editor', () => {
     for (const accessory of ['glasses_aviator', 'glasses_round', 'glasses_heart', 'monocle',
       'earrings_gold', 'earrings_pearl', 'chain_gold', 'chain_silver',

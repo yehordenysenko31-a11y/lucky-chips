@@ -281,6 +281,8 @@ export const OUTFIT_KEYS = [
   // 10.7 second slice: free base outfits selectable in the editor
   'jacket_denim', 'jacket_leather', 'suit_burgundy', 'coat_camel',
   'dress_emerald', 'dress_black',
+  // 10.8 festive slice: Christmas sweater (free base outfit)
+  'sweater_festive',
 ] as const;
 
 /** Base outfits for the character editor (shop clothing, when equipped, wins). */
@@ -298,6 +300,7 @@ export const OUTFIT_OPTIONS: { v: string; name: string }[] = [
   { v: 'dress_casual', name: 'Платье повседневное' }, { v: 'dress_elegant', name: 'Платье вечернее' },
   { v: 'dress_emerald', name: 'Платье изумрудное' }, { v: 'dress_black', name: 'Платье чёрное' },
   { v: 'dress_couture', name: 'Платье кутюр' },
+  { v: 'sweater_festive', name: 'Свитер рождественский' },
 ];
 
 /** Free base accessories for the editor (one at a time; equipped shop
@@ -326,6 +329,7 @@ export const HAT_OPTIONS: { v: string; name: string }[] = [
   { v: 'beret', name: 'Берет' }, { v: 'fedora_black', name: 'Федора чёрная' },
   { v: 'panama', name: 'Панама' }, { v: 'top_hat', name: 'Цилиндр' },
   { v: 'cowboy', name: 'Ковбойская' }, { v: 'ushanka', name: 'Ушанка' },
+  { v: 'santa_hat', name: 'Колпак Санты' },
 ];
 export const HAT_KEYS = HAT_OPTIONS.map(o => o.v);
 
@@ -536,6 +540,7 @@ export default function Character(props: CharacterProps) {
     coat_camel: { icon: 'coat', c1: '#b08954', c2: '#5a3d22', variant: 'coat' },
     dress_emerald: { icon: 'dress', c1: '#0d4d3a', c2: '#ffd76a', variant: 'dress' },
     dress_black: { icon: 'dress', c1: '#141418', c2: '#d4af37', variant: 'dress' },
+    sweater_festive: { icon: 'sweater', c1: '#8c1d2f', c2: '#f2ead8', variant: 'sweater' },
   };
   const outfitVisual = OUTFITS[String((a as any).outfit ?? '')];
   // base accessory (editor choice / bot wealth tier) — equipped shop items win.
@@ -569,6 +574,7 @@ export default function Character(props: CharacterProps) {
     top_hat: { icon: 'hat', c1: '#101014', c2: '#c9a44a', variant: 'top' },
     cowboy: { icon: 'hat', c1: '#6e4a26', c2: '#3a2410', variant: 'cowboy' },
     ushanka: { icon: 'hat', c1: '#4a3a2a', c2: '#8a7a5e', variant: 'ushanka' },
+    santa_hat: { icon: 'hat', c1: '#b02334', c2: '#f5f0e6', variant: 'santa' },
   };
   const baseHat = BASE_HATS[String((a as any).hat ?? '')];
   const clothing = get('clothing') ?? outfitVisual,
@@ -1580,6 +1586,21 @@ function ClothingDetails({ kind, cloth, accent, bw, waist, f, full, bust = 1, mu
       <circle cx="120" cy="182" r="5" fill={accent} />
     </g>
   );
+  if (kind.includes('sweater')) return (
+    <g>
+      <path d={`M${120 - 26} 138 Q120 156 ${120 + 26} 138 L${120 + 20} 154 Q120 168 ${120 - 20} 154 Z`} fill={accent} />
+      <path d={`M${120 - bw} 178 L${120 + bw} 178 L${120 + bw} 190 L${120 - bw} 190 Z`} fill={accent} opacity="0.9" />
+      <g fill={accent}>
+        {[-36, -18, 0, 18, 36].map(dx => (
+          <path key={dx} d={`M${120 + dx} 196 l5 7 l-5 7 l-5 -7 Z`} />
+        ))}
+      </g>
+      <path d={`M${120 - bw} 222 L${120 + bw} 222 L${120 + bw - 2} 234 L${120 - bw + 2} 234 Z`} fill={dark} opacity="0.65" />
+      <g stroke={accent} strokeWidth="2" opacity="0.75">
+        <path d={`M${120 - bw + 6} 244 l8 -6 l8 6 l8 -6 l8 6 l8 -6 l8 6 l8 -6 l8 6 l8 -6 l8 6`} fill="none" />
+      </g>
+    </g>
+  );
   if (kind.includes('hoodie')) return (
     <g>
       <path d={`M${120 - 30} 138 Q120 162 ${120 + 30} 138 L${120 + 24} 158 Q120 176 ${120 - 24} 158 Z`} fill={dark} />
@@ -1773,6 +1794,13 @@ function Hat({ visual, fw }: { visual: Item['visual']; fw: number }) {
       <rect x={120 - fw + 4} y="-16" width={(fw - 4) * 2} height="52" rx="4" fill={c1} />
       <rect x={120 - fw + 4} y="24" width={(fw - 4) * 2} height="10" fill={c2} />
       <ellipse cx="120" cy="38" rx={fw + 15} ry="7" fill={c1} stroke={shade(c1, 1.5)} />
+    </g>
+  );
+  if (kind.includes('santa')) return (
+    <g>
+      <path d={`M${120 - fw - 3} 50 C ${120 - fw} 22 ${120 - 8} 8 ${120 + 14} 4 C ${120 + 34} 2 ${120 + fw + 12} 14 ${120 + fw + 8} 30 C ${120 + fw + 4} 42 ${120 + fw - 2} 48 ${120 + fw + 2} 50 Z`} fill={c1} />
+      <rect x={120 - fw - 5} y="43" width={(fw + 5) * 2} height="12" rx="6" fill={c2} />
+      <circle cx={120 + fw + 8} cy="34" r="8" fill={c2} />
     </g>
   );
   if (kind.includes('beanie')) return (

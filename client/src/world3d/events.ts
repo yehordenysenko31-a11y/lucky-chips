@@ -4,6 +4,8 @@
 // the schedule is unit-testable (server/test/living-events.test.ts).
 // Events are atmosphere only — no chips, no bonuses, no fake statistics.
 
+import { TREE_POS, TREE_GO } from './festive';
+
 export interface CasinoEvent {
   id: string;
   title: string;
@@ -84,14 +86,28 @@ export interface EventAt {
   slot: number;
 }
 
-export function eventAt(nowMs: number): EventAt {
+/** Festive season: the fountain show slot becomes the tree lighting by
+ *  the hall fountain — same slot, same 24-minute cycle, so the schedule
+ *  every visitor shares does not shift when the season starts/ends. */
+export const TREE_LIGHTING_EVENT: CasinoEvent = {
+  id: 'tree-lighting', title: 'Зажжение ёлки', subtitle: 'Праздничная ёлка у фонтана в холле',
+  roomId: 'hall', roomName: 'Центральный холл',
+  x: TREE_POS.x, z: TREE_POS.z, goX: TREE_GO.x, goZ: TREE_GO.z,
+  color: '#ffd76a',
+  npcLines: ['Зажжение ёлки началось!', 'Смотрите, как сияет ёлка!', 'С праздниками, Grand Casino!'],
+};
+
+export function eventAt(nowMs: number, festive = false): EventAt {
+  const events = festive
+    ? CASINO_EVENTS.map(e => (e.id === 'fountain-show' ? TREE_LIGHTING_EVENT : e))
+    : CASINO_EVENTS;
   const slot = Math.floor(nowMs / EVENT_DURATION_MS);
-  const n = CASINO_EVENTS.length;
+  const n = events.length;
   const idx = ((slot % n) + n) % n;
   const elapsed = nowMs - slot * EVENT_DURATION_MS;
   return {
-    event: CASINO_EVENTS[idx],
-    next: CASINO_EVENTS[(idx + 1) % n],
+    event: events[idx],
+    next: events[(idx + 1) % n],
     remainingMs: EVENT_DURATION_MS - elapsed,
     progress: elapsed / EVENT_DURATION_MS,
     slot,

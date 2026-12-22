@@ -193,6 +193,7 @@ const BOT_OUTFITS: Record<string, [string, string, string]> = { // kind, c1, c2
   jacket_denim: ['jacket', '#33526e', '#d9a05b'], jacket_leather: ['jacket', '#1c1a1e', '#c0c6ce'],
   suit_burgundy: ['suit', '#4a1420', '#d4af37'], coat_camel: ['coat', '#b08954', '#5a3d22'],
   dress_emerald: ['dress', '#0d4d3a', '#ffd76a'], dress_black: ['dress', '#141418', '#d4af37'],
+  sweater_festive: ['sweater', '#8c1d2f', '#f2ead8'],
 };
 
 // base accessory keys (editor / bot wealth tier) -> worn slot + colours + tag.
@@ -225,13 +226,15 @@ const BASE_HATS_3D: Record<string, [string, string, string]> = {
   top_hat: ['#101014', '#c9a44a', 'hat top'],
   cowboy: ['#6e4a26', '#3a2410', 'hat cowboy'],
   ushanka: ['#4a3a2a', '#8a7a5e', 'hat ushanka'],
+  santa_hat: ['#b02334', '#f5f0e6', 'hat santa'],
 };
 
-type Garment = 'tee' | 'shirt' | 'suit' | 'tuxedo' | 'hoodie' | 'jacket' | 'coat' | 'dress' | 'top';
+type Garment = 'tee' | 'shirt' | 'suit' | 'tuxedo' | 'hoodie' | 'sweater' | 'jacket' | 'coat' | 'dress' | 'top';
 function garmentKind(tag: string, f: boolean): Garment {
   if (/dress|gown|mermaid|плать|👗/.test(tag)) return 'dress';
   if (/tuxedo|смокинг|фрак|🤵/.test(tag)) return 'tuxedo';
   if (/hoodie|худи/.test(tag)) return 'hoodie';
+  if (/sweater|свитер/.test(tag)) return 'sweater';
   if (/coat|kimono|манто|пальто|кимоно|🦊/.test(tag)) return 'coat';
   if (/jacket|пиджак|куртк|🧥/.test(tag)) return 'jacket';
   if (/suit|blazer|костюм/.test(tag)) return 'suit';
@@ -832,6 +835,19 @@ export function buildCharacter(
       str.rotation.x = 0.15;
     }
   }
+  if (kind === 'sweater') { // festive knit: cream collar, chest band, diamonds, hem
+    const collar = add(bodyG, tor(neckR * 1.7, 0.024), accentMat, 0, torsoTopY + 0.015, 0.008, false);
+    collar.rotation.x = Math.PI / 2.2;
+    const band = add(bodyG, cyl(chestHalf * 1.01, chestHalf * 1.02, 0.055, 28), accentMat, 0, 0.24, 0, false);
+    band.scale.z = depthK;
+    for (let i = -2; i <= 2; i++) {
+      const dia = add(bodyG, new THREE.OctahedronGeometry(0.02), accentMat,
+        i * chestHalf * 0.36, 0.15, frontZ * (1 - Math.abs(i) * 0.1) + 0.01, false);
+      dia.scale.set(1, 1.35, 0.45);
+    }
+    const hem = add(bodyG, cyl(waistHalf * 1.04, waistHalf * 1.06, 0.06, 28), clothDark, 0, -0.02, 0, false);
+    hem.scale.z = depthK;
+  }
   if (kind === 'jacket') {
     const zip = add(bodyG, box(0.016, 0.42, 0.012), accentMat, 0, 0.2, frontZ * 0.98 + 0.01, false);
     zip.rotation.x = 0.06;
@@ -865,7 +881,7 @@ export function buildCharacter(
   }
 
   // ---- arms (shoulder pivots), sleeves by garment
-  const longSleeve = ['shirt', 'suit', 'tuxedo', 'hoodie', 'jacket', 'coat'].includes(kind);
+  const longSleeve = ['shirt', 'suit', 'tuxedo', 'hoodie', 'sweater', 'jacket', 'coat'].includes(kind);
   const shortSleeve = kind === 'tee';
   const glovesW = worn.get('gloves');
   const handMat = glovesW ? std(glovesW.visual.c1, 0.6) : skinMat;
@@ -1280,6 +1296,15 @@ function buildHat(w: Worn, head: THREE.Group, rx: number, ry: number, rz: number
     const beret = add(head, sph(rx * 1.18, 26, 16), mat, 0.025, topY + 0.035, -0.01);
     beret.scale.set(1, 0.34, rz / rx); beret.rotation.z = -0.14;
     add(head, cyl(0.008, 0.008, 0.03, 8), accent, 0.025, topY + 0.085, -0.01, false);
+    return;
+  }
+  if (/santa|санта|колпак/.test(tag)) {
+    // floppy cone leaning to the side, cream brim and pompom
+    const brim = add(head, cyl(rx * 1.12, rx * 1.14, 0.05, 26), accent, 0, ry * 0.52, -0.006, false);
+    brim.scale.z = rz / rx;
+    const cone = add(head, new THREE.ConeGeometry(rx * 1.02, 0.3, 24), mat, 0.045, topY + 0.13, -0.01);
+    cone.rotation.z = -0.42; cone.scale.z = rz / rx;
+    add(head, sph(0.034, 14, 12), accent, 0.045 + Math.sin(0.42) * 0.15, topY + 0.13 + Math.cos(0.42) * 0.15, -0.01, false);
     return;
   }
   if (/beanie|бини/.test(tag)) {

@@ -16,7 +16,13 @@ import { buildCharacter, animateCharacter, poseSeatedCharacter, poseStandingPlay
 import { SEATED_GUESTS, type SeatedGuest } from './seated';
 import { STANDING_PLAYERS, type StandingPlayer } from './players';
 import { ROOMS, WORLD3D_OBJECTS, roomAt, type WorldObject } from './layout';
-import { getGraphicsSettings, getAmbientVolume } from '../Settings';
+import {
+  getGraphicsSettings, getAmbientVolume, getInterfaceSettings,
+  getControlSettings, getKeyBindings,
+} from '../Settings';
+import {
+  labelOpacityWithMode, actionForCode, moveAxes, zoomFactor, dragSensitivity,
+} from './world-settings';
 import { audio } from '../audio';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 import { eventAt, formatCountdown } from './events';
@@ -24,7 +30,7 @@ import { eventExcitement, isFinale, reactionAt, clapPose, headYawTo } from './ev
 import { moodForRoom, stepMood, dustField, dustDrift, type RoomMood } from './atmosphere';
 import {
   createGovernor, stepGovernor, shouldRenderFrame, effectivePixelRatio, fpsBadgeColor,
-  labelOpacity, shouldPose, type LabelKind,
+  shouldPose, type LabelKind,
 } from './perf';
 import {
   isFestiveSeason, withFestiveLines, TREE_POS, GARLAND_SPANS, garlandBulbs, snowFlake,
@@ -70,9 +76,9 @@ const applyEventWatch = (
 
 // 10.9 distance LOD: fade a nameplate/bubble sprite by distance to the
 // player. Fully faded sprites are hidden so the renderer skips them.
-const applyLabelLod = (sprite: THREE.Sprite | null, kind: LabelKind, dist: number) => {
+const applyLabelLod = (sprite: THREE.Sprite | null, kind: LabelKind, dist: number, mode = 'near') => {
   if (!sprite) return;
-  const o = labelOpacity(kind, dist);
+  const o = labelOpacityWithMode(kind, dist, mode);
   sprite.visible = o > 0.01;
   if (sprite.visible) (sprite.material as THREE.SpriteMaterial).opacity = o;
 };
@@ -167,8 +173,15 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     const g = getGraphicsSettings();
     return { fpsLimit: g.fpsLimit as number, showFps: g.showFps };
   });
-  const [camMode, setCamMode] = useState<'iso' | 'third'>(
-    () => (localStorage.getItem('lc-3d-camera') as any) || 'iso');
+  const [camMode, setCamMode] = useState<'iso' | 'third'>(() => {
+    const saved = localStorage.getItem('lc-3d-camera');
+    if (saved === 'iso' || saved === 'third') return saved;
+    return getControlSettings().cameraMode === 'third' ? 'third' : 'iso';
+  });
+  // 10.9: interface/control settings are honoured live in the world.
+  const [worldUi, setWorldUi] = useState(() => ({
+    iface: getInterfaceSettings(), ctrl: getControlSettings(),
+  }));
   const [mapOpen, setMapOpen] = useState(true);
   const [mapRotate, setMapRotate] = useState(false);
   // Festive decor is decided once per world entry (15 Dec – 10 Jan), so the
@@ -200,7 +213,21 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     scene.fog = new THREE.Fog('#070b18', 90, 210);
     const isoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 260);
     const perspCam = new THREE.PerspectiveCamera(58, 1, .1, 320);
-    let mode: 'iso' | 'third' = (localStorage.getItem('lc-3d-camera') as any) || 'iso';
+    let mode: 'iso' | 'third' = (() => {
+      const saved = localStorage.getItem('lc-3d-camera');
+      if (saved === 'iso' || saved === 'third') return saved;
+      return getControlSettings().cameraMode === 'third' ? 'third' : 'iso';
+    })();
+    // Live device settings (interface/control/keys), refreshed on change.
+    const live = {
+      iface: getInterfaceSettings(), ctrl: getControlSettings(), keys: getKeyBindings(),
+    };
+    const refreshLive = () => {
+      live.iface = getInterfaceSettings();
+      live.ctrl = getControlSettings();
+      live.keys = getKeyBindings();
+    };
+    window.addEventListener('lc-settings-changed', refreshLive);
 
     const hemi = new THREE.HemisphereLight('#ffe8c4', '#141126', .8);
     scene.add(hemi);
@@ -906,13 +933,14 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     const kd = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      const k = e.key.toLowerCase(); keys.add(k);
-      if (k === 'e' || k === 'у') interact();
-      if (k === 'v' || k === 'м') apiRef.current?.toggleCamera();
-      if (k === 'm' || k === 'ь') apiRef.current?.toggleMap();
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+      keys.add(e.code); // physical code: bindings work on any layout
+      const action = actionForCode(e.code, live.keys);
+      if (action === 'interact') interact();
+      if (action === 'camera') apiRef.current?.toggleCamera();
+      if (action === 'map') apiRef.current?.toggleMap();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
     };
-    const ku = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
+    const ku = (e: KeyboardEvent) => keys.delete(e.code);
     window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
     el.addEventListener('contextmenu', e => e.preventDefault());
     el.addEventListener('pointerdown', e => {
@@ -932,20 +960,24 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
         if (pinchD) {
-          viewH = THREE.MathUtils.clamp(viewH * pinchD / d, 7, 34);
-          thirdDist = THREE.MathUtils.clamp(thirdDist * pinchD / d, 3.5, 14);
+          const f = zoomFactor(pinchD / d, live.ctrl.zoomSpeed);
+          viewH = THREE.MathUtils.clamp(viewH * f, 7, 34);
+          thirdDist = THREE.MathUtils.clamp(thirdDist * f, 3.5, 14);
         }
         yaw -= (ang - pinchA) * 1.4; pinchD = d; pinchA = ang; return;
       }
       if (p.btn === 2 || (mode === 'third' && p.btn === 0 && performance.now() - downAt > 220)) {
-        yaw -= dx * .008;
-        pitch = THREE.MathUtils.clamp(pitch + dy * .005, mode === 'third' ? .08 : .42, 1.25);
+        const sens = dragSensitivity(e.pointerType, live.ctrl);
+        yaw -= dx * .008 * sens;
+        pitch = THREE.MathUtils.clamp(
+          pitch + dy * .005 * sens * (live.ctrl.invertY ? -1 : 1),
+          mode === 'third' ? .08 : .42, 1.25);
       }
       p.x = e.clientX; p.y = e.clientY;
     });
     el.addEventListener('pointerup', e => {
       const p = pointers.get(e.pointerId); pointers.delete(e.pointerId);
-      if (!p || p.btn !== 0) return;
+      if (!p || p.btn !== 0 || !live.ctrl.clickMove) return;
       if (performance.now() - downAt > 260 || Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 7) return;
       const rect = el.getBoundingClientRect();
       const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1,
@@ -961,7 +993,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     });
     el.addEventListener('wheel', e => {
       e.preventDefault();
-      const f = e.deltaY > 0 ? 1.1 : .91;
+      const f = zoomFactor(e.deltaY > 0 ? 1.1 : .91, live.ctrl.zoomSpeed);
       viewH = THREE.MathUtils.clamp(viewH * f, 7, 34);
       thirdDist = THREE.MathUtils.clamp(thirdDist * f, 3.5, 14);
     }, { passive: false });
@@ -1014,13 +1046,13 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       center: () => { yaw = heading + Math.PI; pitch = mode === 'third' ? .32 : .92; },
       toggleCamera: () => {
         mode = mode === 'iso' ? 'third' : 'iso';
-        if (mode === 'third') { yaw = heading + Math.PI; pitch = .32; }
+        if (mode === 'third' && live.ctrl.autoCenter) { yaw = heading + Math.PI; pitch = .32; }
         localStorage.setItem('lc-3d-camera', mode);
         setCamMode(mode);
       },
       toggleMap: () => setMapOpen(v => !v),
-      routeTo: (o: WorldObject) => { path = findPath(new THREE.Vector3(o.x, 0, o.z)); },
-      routeToPoint: (x: number, z: number) => { path = findPath(new THREE.Vector3(x, 0, z)); },
+      routeTo: (o: WorldObject) => { if (live.ctrl.autoRoute) path = findPath(new THREE.Vector3(o.x, 0, o.z)); },
+      routeToPoint: (x: number, z: number) => { if (live.ctrl.autoRoute) path = findPath(new THREE.Vector3(x, 0, z)); },
     };
 
     // ---------- minimap ----------
@@ -1060,7 +1092,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       g.beginPath(); g.arc(px(showEvent.x), pz(showEvent.z), pulse + 2.4, 0, 7); g.stroke();
       g.fillStyle = showEvent.color;
       g.beginPath(); g.arc(px(showEvent.x), pz(showEvent.z), 3, 0, 7); g.fill();
-      if (path.length) {
+      if (path.length && live.iface.route) {
         g.strokeStyle = '#ffd76a'; g.lineWidth = 1.6; g.beginPath();
         g.moveTo(px(pos.x), pz(pos.z));
         for (const p of path) g.lineTo(px(p.x), pz(p.z));
@@ -1091,13 +1123,12 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
       const iv = new THREE.Vector3();
-      if (keys.has('w') || keys.has('ц') || keys.has('arrowup')) iv.add(fwd);
-      if (keys.has('s') || keys.has('ы') || keys.has('arrowdown')) iv.sub(fwd);
-      if (keys.has('d') || keys.has('в') || keys.has('arrowright')) iv.add(right);
-      if (keys.has('a') || keys.has('ф') || keys.has('arrowleft')) iv.sub(right);
+      const axes = moveAxes(keys, live.keys, live.ctrl.keyboardMove);
+      if (axes.y) iv.add(fwd.clone().multiplyScalar(axes.y));
+      if (axes.x) iv.add(right.clone().multiplyScalar(axes.x));
       if (joy.active && (Math.abs(joy.x) > .12 || Math.abs(joy.y) > .12))
         iv.add(right.clone().multiplyScalar(joy.x)).add(fwd.clone().multiplyScalar(-joy.y));
-      running = keys.has('shift') || joy.run;
+      running = axes.run || joy.run;
       const speed = running ? 6.2 : 3.6;
       let mx = 0, mz = 0;
       if (iv.lengthSq() > 0) {
@@ -1120,6 +1151,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       player.position.set(pos.x, 0, pos.z);
       animateCharacter(player, phase, moving, t, running);
       playerLabel.position.set(pos.x, 2.3, pos.z);
+      applyLabelLod(playerLabel, 'person', 0, live.iface.playerNames);
       // 10.8 event reaction: the show's excitement arc drives NPC
       // applause, the show visuals and the room soundscape.
       const showInfo = eventAt(Date.now(), festive);
@@ -1150,7 +1182,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
             (n.bubble.material as THREE.SpriteMaterial).map?.dispose();
             n.bubble.material.dispose(); n.bubble = null;
           }
-          if (b.bubble) {
+          if (b.bubble && live.iface.bubbles) {
             n.bubble = nameSprite(b.bubble);
             const sc = n.bubble.scale.x / n.bubble.scale.y;
             n.bubble.scale.set(.42 * sc, .42, 1);
@@ -1158,8 +1190,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           }
         }
         if (n.bubble) n.bubble.position.set(b.x, 2.72, b.z);
-        applyLabelLod(n.label, 'person', npcDist);
-        applyLabelLod(n.bubble, 'bubble', npcDist);
+        applyLabelLod(n.label, 'person', npcDist, live.iface.npcNames);
+        applyLabelLod(n.bubble, 'bubble', live.iface.bubbles ? npcDist : 999);
       }
       // Seated guests and standing players: pose + occasional lines.
       // They stay at their game, greet a nearby player (long cooldown)
@@ -1186,7 +1218,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
             s.ambientTimer = 26 + (s.def.seed % 7) * 5;
           }
         }
-        if (s.bubbleText && !s.bubble) {
+        if (s.bubbleText && !s.bubble && live.iface.bubbles) {
           s.bubble = nameSprite(s.bubbleText);
           const sc = s.bubble.scale.x / s.bubble.scale.y;
           s.bubble.scale.set(.42 * sc, .42, 1);
@@ -1201,8 +1233,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       for (const [si, s] of seated.entries()) {
         const sd = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
         if (shouldPose(frameNo, si, sd)) poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
-        applyLabelLod(s.label, 'person', sd);
-        applyLabelLod(s.bubble, 'bubble', sd);
+        applyLabelLod(s.label, 'person', sd, live.iface.npcNames);
+        applyLabelLod(s.bubble, 'bubble', live.iface.bubbles ? sd : 999);
         const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
         applyEventWatch(s.g, s.def.x, s.def.z, s.def.ry, showEvent.x, showEvent.z, react.watch);
         stepGuestBubble(s, 2.28);
@@ -1210,8 +1242,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       for (const [si, s] of standing.entries()) {
         const sd = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
         if (shouldPose(frameNo, si + 40, sd)) poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
-        applyLabelLod(s.label, 'person', sd);
-        applyLabelLod(s.bubble, 'bubble', sd);
+        applyLabelLod(s.label, 'person', sd, live.iface.npcNames);
+        applyLabelLod(s.bubble, 'bubble', live.iface.bubbles ? sd : 999);
         const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
         applyEventWatch(s.g, s.def.x, s.def.z, s.def.ry, showEvent.x, showEvent.z, react.watch);
         stepGuestBubble(s, 2.72);
@@ -1231,12 +1263,12 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         } else if (shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)))
           animateCharacter(r.g, 0, false, t, false);
         r.label.position.set(r.g.position.x, 2.3, r.g.position.z);
-        applyLabelLod(r.label, 'person', Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z));
+        applyLabelLod(r.label, 'person', Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z), live.iface.playerNames);
         remoteIdx++;
       }
       // Object nameplates fade with distance (checked 15x/s is plenty).
       if (frameNo % 4 === 0) for (const ol of objectLabels)
-        applyLabelLod(ol.sprite, 'object', Math.hypot(pos.x - ol.x, pos.z - ol.z));
+        applyLabelLod(ol.sprite, 'object', Math.hypot(pos.x - ol.x, pos.z - ol.z), live.iface.tableNames);
       for (const w of fountWater) w.position.y += Math.sin(t * 2.4 + w.id) * .00035;
       for (const j of fountJets)
         (j.material as THREE.MeshPhysicalMaterial).opacity = .42 + Math.sin(t * 3.2 + j.id) * .1;
@@ -1289,7 +1321,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         dustGeo.attributes.position.needsUpdate = true;
       }
       // route line
-      if (path.length) {
+      if (path.length && live.iface.route) {
         routeLine.visible = true;
         routeGeo.setFromPoints([pos.clone(), ...path]);
       } else routeLine.visible = false;
@@ -1367,6 +1399,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       audio.setAmbientEvent(null, null);
       cancelAnimationFrame(raf); ro.disconnect();
       window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku);
+      window.removeEventListener('lc-settings-changed', refreshLive);
       localStorage.setItem('lc-3d-pos', JSON.stringify({ x: pos.x, z: pos.z }));
       scene.traverse(o => {
         const m = o as THREE.Mesh;
@@ -1388,6 +1421,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       setQuality(qualityFromSettings());
       const g = getGraphicsSettings();
       setPerfUi({ fpsLimit: g.fpsLimit as number, showFps: g.showFps });
+      setWorldUi({ iface: getInterfaceSettings(), ctrl: getControlSettings() });
     };
     window.addEventListener('lc-settings-changed', onSettings);
     return () => window.removeEventListener('lc-settings-changed', onSettings);
@@ -1406,16 +1440,18 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     const len = Math.hypot(dx, dy); if (len > 1) { dx /= len; dy /= len; }
     apiRef.current.joy.x = dx; apiRef.current.joy.y = dy; apiRef.current.joy.active = true;
     apiRef.current.joy.run = len > .92;
-    if (joyKnob.current) joyKnob.current.style.transform = `translate(${dx * 34}px,${dy * 34}px)`;
+    if (joyKnob.current) { const travel = Math.max(10, r.width / 2 - r.width * .22); joyKnob.current.style.transform = `translate(${dx * travel}px,${dy * travel}px)`; }
   };
   const joyEnd = () => {
     if (apiRef.current) { apiRef.current.joy.active = false; apiRef.current.joy.run = false; }
     if (joyKnob.current) joyKnob.current.style.transform = 'translate(0,0)';
   };
 
+  const iface = worldUi.iface, ctrl = worldUi.ctrl;
   const btn: React.CSSProperties = {
     background: 'rgba(16,12,28,.78)', color: '#f5e7c1', border: '1px solid rgba(212,175,55,.45)',
-    borderRadius: 12, padding: '8px 12px', fontWeight: 800, fontSize: 14, cursor: 'pointer', backdropFilter: 'blur(6px)',
+    borderRadius: 12, padding: iface.compact ? '5px 9px' : '8px 12px', fontWeight: 800,
+    fontSize: Math.round(14 * iface.uiScale * iface.textSize), cursor: 'pointer', backdropFilter: 'blur(6px)',
   };
   return (
     <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: '#070b18', fontFamily: 'system-ui, sans-serif' }}>
@@ -1449,14 +1485,17 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         {' · '}{liveEvent.event.roomName} · ещё {formatCountdown(liveEvent.remainingMs)}
         {isFinale(liveEvent.progress) ? ' · финал!' : ''}
         {room === liveEvent.event.roomName ? ' · вы здесь' : ''}
-        <span style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: '#cbbd93' }}>
-          {liveEvent.event.subtitle} · нажмите, чтобы идти · далее: {liveEvent.next.title}
-        </span>
+        {!iface.compact && (
+          <span style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: '#cbbd93' }}>
+            {liveEvent.event.subtitle} · нажмите, чтобы идти · далее: {liveEvent.next.title}
+          </span>
+        )}
       </button>
-      {/* minimap */}
+      {/* minimap (interface setting can hide it entirely) */}
+      {iface.minimap && (
       <div style={{ position: 'absolute', right: 12, bottom: 56, textAlign: 'right' }}>
         {mapOpen && (
-          <canvas ref={mapRef} width={190} height={170}
+          <canvas ref={mapRef} width={iface.minimapSize} height={Math.round(iface.minimapSize * 170 / 190)}
             style={{ borderRadius: 14, border: '1px solid rgba(212,175,55,.5)', display: 'block' }} />
         )}
         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 6 }}>
@@ -1468,12 +1507,15 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           </button>
         </div>
       </div>
-      <div style={{
-        position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', ...btn,
-        pointerEvents: 'none', fontSize: 12.5, whiteSpace: 'nowrap', maxWidth: '96vw', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>
-        WASD · Shift бег · E действие · V камера · M карта · клик — идти · правая кнопка — обзор
-      </div>
+      )}
+      {iface.hints && !iface.compact && (
+        <div style={{
+          position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', ...btn,
+          pointerEvents: 'none', fontSize: 12.5 * iface.textSize, whiteSpace: 'nowrap', maxWidth: '96vw', overflow: 'hidden', textOverflow: 'ellipsis',
+        }}>
+          WASD · Shift бег · E действие · V камера · M карта · клик — идти · правая кнопка — обзор
+        </div>
+      )}
       {near && (
         <button onClick={() => apiRef.current?.interact()} style={{
           position: 'absolute', bottom: 64, left: '50%', transform: 'translateX(-50%)',
@@ -1488,11 +1530,13 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           onPointerMove={e => { if (e.buttons) joyMove(e); }}
           onPointerUp={joyEnd} onPointerCancel={joyEnd}
           style={{
-            position: 'absolute', left: 22, bottom: 64, width: 118, height: 118, borderRadius: '50%',
+            position: 'absolute', bottom: 64, width: ctrl.joystickSize, height: ctrl.joystickSize,
+            ...(ctrl.joystickSide === 'right' ? { right: 22 } : { left: 22 }),
+            borderRadius: '50%', opacity: ctrl.joystickOpacity,
             background: 'rgba(20,16,36,.45)', border: '1.5px solid rgba(212,175,55,.5)', touchAction: 'none',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}>
-          <div ref={joyKnob} style={{ width: 52, height: 52, borderRadius: '50%', background: 'rgba(212,175,55,.75)', pointerEvents: 'none' }} />
+          <div ref={joyKnob} style={{ width: ctrl.joystickSize * .44, height: ctrl.joystickSize * .44, borderRadius: '50%', background: 'rgba(212,175,55,.75)', pointerEvents: 'none' }} />
         </div>
       )}
     </div>

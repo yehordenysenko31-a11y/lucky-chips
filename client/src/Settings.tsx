@@ -239,7 +239,7 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
   const notifPrefs = srv.notificationPrefs || {};
   const setNotif = (k: string, v: boolean) => saveSrv({ notificationPrefs: { ...notifPrefs, [k]: v } });
   const VIS: [string, string][] = [['all', 'Все'], ['friends', 'Только друзья'], ['only_me', 'Только я']];
-  const NAME_VIS: [string, string][] = [['always', 'Всегда'], ['near', 'Только рядом'], ['hover', 'При наведении'], ['off', 'Выключено']];
+  const NAME_VIS: [string, string][] = [['always', 'Всегда'], ['near', 'Только рядом'], ['hover', 'Только вплотную'], ['off', 'Выключено']];
 
   const body = (c: Cat) => {
     switch (c) {
@@ -293,12 +293,12 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
         <Row title="Чувствительность сенсора"><Slider value={ctrl.touchSensitivity} min={0.3} max={2.5} format={(v: number) => v.toFixed(1)} onChange={(v: number) => setCtrl({ touchSensitivity: v })} /></Row>
         <Row title="Скорость масштабирования"><Slider value={ctrl.zoomSpeed} min={0.3} max={2.5} format={(v: number) => v.toFixed(1)} onChange={(v: number) => setCtrl({ zoomSpeed: v })} /></Row>
         <Row title="Инверсия вертикальной оси"><Toggle value={!!ctrl.invertY} onChange={v => setCtrl({ invertY: v })} /></Row>
-        <Row title="Камера по умолчанию"><Select value={ctrl.cameraMode} onChange={v => setCtrl({ cameraMode: v })}
+        <Row title="Камера по умолчанию" hint="Применяется при входе в мир, если камера ещё не выбиралась"><Select value={ctrl.cameraMode} onChange={v => setCtrl({ cameraMode: v })}
           options={[['iso', 'Изометрическая'], ['third', 'От третьего лица']]} /></Row>
         <Row title="Автоматическое центрирование"><Toggle value={!!ctrl.autoCenter} onChange={v => setCtrl({ autoCenter: v })} /></Row>
         <Row title="Движение клавиатурой (WASD)"><Toggle value={!!ctrl.keyboardMove} onChange={v => setCtrl({ keyboardMove: v })} /></Row>
         <Row title="Перемещение кликом"><Toggle value={!!ctrl.clickMove} onChange={v => setCtrl({ clickMove: v })} /></Row>
-        <Row title="Автоматический маршрут"><Toggle value={!!ctrl.autoRoute} onChange={v => setCtrl({ autoRoute: v })} /></Row>
+        <Row title="Автоматический маршрут" hint="Клик по событию и быстрый доступ ведут персонажа сами"><Toggle value={!!ctrl.autoRoute} onChange={v => setCtrl({ autoRoute: v })} /></Row>
         <Row title="Размер джойстика"><Slider value={ctrl.joystickSize} min={80} max={160} step={5} format={(v: number) => `${v}px`} onChange={(v: number) => setCtrl({ joystickSize: v })} /></Row>
         <Row title="Прозрачность джойстика"><Slider value={ctrl.joystickOpacity} min={0.2} max={1} format={pct} onChange={(v: number) => setCtrl({ joystickOpacity: v })} /></Row>
         <Row title="Джойстик"><Select value={ctrl.joystickSide} onChange={v => setCtrl({ joystickSide: v })} options={[['left', 'Слева'], ['right', 'Справа']]} /></Row>
@@ -372,7 +372,7 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
           <Row title="Дата регистрации"><span>{u.createdAt ? new Date(u.createdAt).toLocaleDateString('ru-RU') : '—'}</span></Row>
           <Row title="Страна"><span>{u.country || 'Не указана'}</span></Row>
           <Row title="Telegram"><span>{tg?.initData ? 'Подключён' : 'Открыто вне Telegram'}</span></Row>
-          <Row title="Версия приложения"><span>10.6</span></Row>
+          <Row title="Версия приложения"><span>10.9</span></Row>
           <Row title="Активные сессии" hint="Текущая сессия этого устройства">
             <button disabled title="Управление сессиями появится с серверной поддержкой" style={{ opacity: .5 }}>Выйти из других</button></Row>
         </>;

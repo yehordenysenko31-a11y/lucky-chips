@@ -254,11 +254,11 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
         <Row title="Сброс всех настроек устройства"><button onClick={() => { device = {}; save(device); rerender(); ctx.toast('Настройки сброшены'); }}>Сбросить</button></Row>
       </>;
       case 'graphics': return <>
-        <Row title="Пресет" hint={g.preset === 'auto' ? `Автоматически выбрано: ${g.resolvedPreset}` : 'Параметры ниже реально влияют на рендер мира'}>
+        <Row title="Пресет" hint={g.preset === 'auto' ? `Автоматически выбрано: ${g.resolvedPreset}` : 'Параметры ниже влияют на рендер мира сразу'}>
           <Select value={g.preset} onChange={v => setGraphics({ preset: v })}
             options={[['auto', 'Автоматически'], ['low', 'Низкая'], ['medium', 'Средняя'], ['high', 'Высокая'], ['ultra', 'Ультра'], ['custom', 'Пользовательская']]} /></Row>
         <Row title="Рекомендуемые для устройства"><button onClick={() => { setGraphics({ preset: recommendedPreset() }); ctx.toast('Применены рекомендуемые настройки'); }}>Определить</button></Row>
-        <Row title="Текстуры"><Select value={String(g.textureSize)} onChange={v => setGraphics({ textureSize: Number(v) })}
+        <Row title="Текстуры" hint="Применяется при входе в мир"><Select value={String(g.textureSize)} onChange={v => setGraphics({ textureSize: Number(v) })}
           options={[['512', '512'], ['1024', '1024'], ['2048', '2048'], ['4096', '2048+']]} /></Row>
         <Row title="Тени"><Select value={g.shadows} onChange={v => setGraphics({ shadows: v, shadowMapSize: { off: 0, low: 512, medium: 1024, high: 2048, max: 4096 }[v] })}
           options={[['off', 'Выкл.'], ['low', 'Упрощённые'], ['medium', 'Средние'], ['high', 'Высокие'], ['max', 'Максимальные']]} /></Row>
@@ -266,7 +266,7 @@ export function SettingsScreen({ ctx }: { ctx: Ctx }) {
           options={[['basic', 'Базовое'], ['medium', 'Среднее'], ['high', 'Высокое'], ['advanced', 'Расширенное']]} /></Row>
         <Row title="Отражения"><Select value={g.reflections} onChange={v => setGraphics({ reflections: v })}
           options={[['off', 'Выкл.'], ['simple', 'Упрощённые'], ['on', 'Вкл.'], ['enhanced', 'Улучшенные']]} /></Row>
-        <Row title="Сглаживание"><Toggle value={g.antialias} onChange={v => setGraphics({ antialias: v })} /></Row>
+        <Row title="Сглаживание" hint="Применяется при входе в мир"><Toggle value={g.antialias} onChange={v => setGraphics({ antialias: v })} /></Row>
         <Row title="Детализация объектов"><Select value={g.detail} onChange={v => setGraphics({ detail: v })}
           options={[['low', 'Низкая'], ['medium', 'Средняя'], ['high', 'Высокая'], ['max', 'Максимальная']]} /></Row>
         <Row title="Детализация персонажей"><Select value={g.characterDetail} onChange={v => setGraphics({ characterDetail: v })}

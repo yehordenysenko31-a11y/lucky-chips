@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mesh, chipStack, signPanel } from './models';
-import { MAT, std, woodTex, feltTex, cardTex, signTex, screenTex, marbleTex } from './materials';
+import { MAT, std, woodTex, feltTex, cardTex, signTex, screenTex, marbleTex, getTextureScale } from './materials';
 
 // ---------------------------------------------------------------- helpers
 const rbox = (w: number, h: number, d: number, r = .04) =>
@@ -17,11 +17,16 @@ const glow = (color: string, i = 1.4) => std(color, .4, 0, { emissive: color, em
 // deterministic pseudo-random (stable layouts between reloads)
 const rng = (seed: number) => { let s = seed % 2147483647; if (s <= 0) s += 2147483646; return () => (s = s * 16807 % 2147483647) / 2147483647; };
 
-function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void) {
+function canvasTex(w0: number, h0: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void) {
+  // 10.9: honour the texture-size setting like materials.ts does.
+  const scale = getTextureScale();
+  const w = Math.max(32, Math.round(w0 * scale));
+  const h = Math.max(32, Math.round(h0 * scale));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  draw(c.getContext('2d')!, w, h);
+  const g = c.getContext('2d')!;
+  g.scale(w / w0, h / h0); draw(g, w0, h0);
   const t = new THREE.CanvasTexture(c);
-  t.anisotropy = 8; t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = scale <= 0.5 ? 2 : scale < 2 ? 4 : 8; t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   return t;
 }

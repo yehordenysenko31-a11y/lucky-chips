@@ -1,12 +1,26 @@
 // 10.3 3D prototype: procedural canvas textures + shared PBR materials.
 import * as THREE from 'three';
 
-function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void, repeat = 1) {
+// 10.9: texture-size setting. World3D sets this before building the
+// scene; procedural canvases are generated at the scaled resolution
+// (draw callbacks receive the scaled size, so art stays proportional).
+let textureScale = 1;
+export function setTextureScale(v: number) {
+  textureScale = Number.isFinite(v) ? Math.min(2, Math.max(0.5, v)) : 1;
+}
+export const getTextureScale = () => textureScale;
+
+function canvasTex(w0: number, h0: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void, repeat = 1) {
+  const w = Math.max(32, Math.round(w0 * textureScale));
+  const h = Math.max(32, Math.round(h0 * textureScale));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const g = c.getContext('2d')!; draw(g, w, h);
+  const g = c.getContext('2d')!;
+  // Draw in authored coordinates, scaled: fixed font sizes/offsets in
+  // the callbacks must not drift when the canvas resolution changes.
+  g.scale(w / w0, h / h0); draw(g, w0, h0);
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat, repeat);
-  t.anisotropy = 8; t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = textureScale <= 0.5 ? 2 : textureScale < 2 ? 4 : 8; t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 // deterministic pseudo-random for texture veins

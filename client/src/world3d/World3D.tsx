@@ -2,7 +2,7 @@
 // iso + third-person cameras, modular characters, minimap, night city outside.
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { MAT, std, marbleTex, carpetTex, woodTex, screenTex } from './materials';
+import { MAT, std, marbleTex, carpetTex, woodTex, screenTex, setTextureScale } from './materials';
 import {
   mesh, column, sofa, armchair, sideTable, plant, painting, signPanel, sconce,
   ropeBarrier, receptionDesk, fountain, chandelier, pokerChair, pokerTable, pendantLamp,
@@ -23,6 +23,7 @@ import {
 import {
   labelOpacityWithMode, actionForCode, moveAxes, zoomFactor, dragSensitivity,
 } from './world-settings';
+import { renderPlan, poseAllowed, roomLightsOn, type RenderPlan } from './graphics-plan';
 import { audio } from '../audio';
 import { createLivingState, stepLiving, type LivingState, type LivingWaypoint } from './living';
 import { eventAt, formatCountdown } from './events';
@@ -163,11 +164,6 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
   const [room, setRoom] = useState('Главный вход');
   const [fps, setFps] = useState(0);
   const [near, setNear] = useState<WorldObject | null>(null);
-  const qualityFromSettings = (): 'low' | 'med' | 'high' => {
-    const r = getGraphicsSettings().resolvedPreset;
-    return r === 'low' ? 'low' : r === 'medium' ? 'med' : 'high';
-  };
-  const [quality, setQuality] = useState<'low' | 'med' | 'high'>(qualityFromSettings);
   // 10.9: FPS limit / power saving / FPS badge settings are honoured live.
   const [perfUi, setPerfUi] = useState(() => {
     const g = getGraphicsSettings();
@@ -199,8 +195,15 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
 
   useEffect(() => {
     const mount = mountRef.current!;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.shadowMap.enabled = true;
+    // 10.9: full graphics plan, not just the resolved preset. Antialias
+    // and texture resolution are fixed at creation, so they apply on
+    // entry; everything else re-applies live via applyGraphics below.
+    const entryPlan = renderPlan(getGraphicsSettings());
+    setTextureScale(entryPlan.textureScale);
+    const renderer = new THREE.WebGLRenderer({
+      antialias: entryPlan.antialias, powerPreference: 'high-performance',
+    });
+    renderer.shadowMap.enabled = entryPlan.shadowsEnabled;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
@@ -240,9 +243,11 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     sun.shadow.bias = -0.0004; sun.shadow.radius = 4;
     scene.add(sun); scene.add(sun.target);
     let lightCount = 0;
+    const roomLights: THREE.PointLight[] = [];
     const point = (x: number, y: number, z: number, color: string, i: number, d = 17) => {
       if (lightCount >= 14) return null; lightCount++;
-      const p = new THREE.PointLight(color, i, d, 1.6); p.position.set(x, y, z); scene.add(p); return p;
+      const p = new THREE.PointLight(color, i, d, 1.6); p.position.set(x, y, z);
+      scene.add(p); roomLights.push(p); return p;
     };
 
     const colliders: Box[] = [];
@@ -765,7 +770,8 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       color: '#ffd76a', size: .13, transparent: true, opacity: .9,
       depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    showGroup.add(new THREE.Points(sparkGeo, sparkMat));
+    const sparkPts = new THREE.Points(sparkGeo, sparkMat);
+    showGroup.add(sparkPts);
     let showLabel: THREE.Sprite | null = null;
     let showSlot = -1;
     let showEvent = eventAt(Date.now(), festive).event;
@@ -1012,30 +1018,85 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     };
     resize();
     const ro = new ResizeObserver(() => resize()); ro.observe(mount);
-    // 10.9 adaptive resolution: governor scale multiplies the quality cap.
-    let baseRatio = 1, renderScale = 1, fpsLimit = getGraphicsSettings().fpsLimit as number;
+    // 10.9 adaptive resolution: governor scale multiplies the settings
+    // pixel-ratio cap and the player's render-scale slider.
+    let baseRatio = 1, userScale = 1, governorScale = 1;
+    let fpsLimit = getGraphicsSettings().fpsLimit as number;
+    let plan: RenderPlan = entryPlan;
     const governor = createGovernor();
     const applyPixelRatio = () => {
-      renderer.setPixelRatio(effectivePixelRatio(baseRatio, renderScale));
+      renderer.setPixelRatio(effectivePixelRatio(baseRatio * userScale, governorScale));
       resize(true);
     };
-    const applyQuality = (q: 'low' | 'med' | 'high') => {
-      baseRatio = q === 'low' ? 1 : q === 'med' ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, 2);
-      renderer.setPixelRatio(effectivePixelRatio(baseRatio, renderScale));
-      const shadows = q !== 'low';
-      if (renderer.shadowMap.enabled !== shadows) {
-        renderer.shadowMap.enabled = shadows;
-        scene.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) m.needsUpdate = true; });
+    // Authored roughness/metalness per material, so the reflections
+    // setting scales from the original look instead of compounding.
+    const authored = new WeakMap<THREE.Material, { rough: number; metal: number }>();
+    const applyGraphics = () => {
+      plan = renderPlan(getGraphicsSettings());
+      baseRatio = plan.pixelRatioCap; userScale = plan.userScale;
+      // Shadows: level, map size and filter type all come from settings.
+      const shadowType = plan.shadowType === 'basic' ? THREE.BasicShadowMap
+        : plan.shadowType === 'pcf' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+      if (renderer.shadowMap.enabled !== plan.shadowsEnabled
+        || renderer.shadowMap.type !== shadowType) {
+        renderer.shadowMap.enabled = plan.shadowsEnabled;
+        renderer.shadowMap.type = shadowType;
+        scene.traverse(o => {
+          const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(m)) m.forEach(x => { x.needsUpdate = true; });
+          else if (m) m.needsUpdate = true;
+        });
       }
-      sun.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
-      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-      dust.visible = q !== 'low'; // atmosphere dust is the first thing low quality drops
-      if (snowPts) snowPts.visible = q !== 'low';
-      resize(true);
+      sun.castShadow = plan.shadowsEnabled;
+      if (plan.shadowsEnabled) {
+        sun.shadow.mapSize.set(plan.shadowMapSize, plan.shadowMapSize);
+        sun.shadow.radius = plan.shadowRadius;
+        if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+      }
+      // Draw distance drives the fog the city and far rooms fade into.
+      const fog = scene.fog as THREE.Fog;
+      fog.near = plan.fogNear; fog.far = plan.fogFar;
+      // Reflections + texture anisotropy over everything built so far.
+      const maxAniso = renderer.capabilities.getMaxAnisotropy();
+      const aniso = Math.min(plan.anisotropy, maxAniso);
+      const f = plan.reflectionFactor;
+      scene.traverse(o => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        const mats = Array.isArray(m) ? m : m ? [m] : [];
+        for (const mat of mats) {
+          const stdMat = mat as THREE.MeshStandardMaterial;
+          if (stdMat.isMeshStandardMaterial) {
+            let base = authored.get(mat);
+            if (!base) {
+              base = { rough: stdMat.roughness, metal: stdMat.metalness };
+              authored.set(mat, base);
+            }
+            stdMat.metalness = Math.min(1, base.metal * f);
+            stdMat.roughness = f === 0
+              ? Math.max(base.rough, 0.85)
+              : Math.min(1, Math.max(0.05, base.rough / Math.sqrt(f)));
+            stdMat.envMapIntensity = f;
+          }
+          for (const tex of [(mat as any).map, (mat as any).emissiveMap]) {
+            if (tex && tex.anisotropy !== aniso) { tex.anisotropy = aniso; tex.needsUpdate = true; }
+          }
+        }
+      });
+      // Object detail: particle systems shrink or disappear on low.
+      const frac = plan.particleFraction;
+      dust.visible = frac > 0;
+      dustGeo.setDrawRange(0, Math.floor(DUST * frac));
+      if (snowPts) {
+        snowPts.visible = frac > 0;
+        snowPts.geometry.setDrawRange(0, Math.floor(SNOW * frac));
+      }
+      sparkPts.visible = frac > 0;
+      sparkGeo.setDrawRange(0, Math.floor(SPARKS * frac));
+      applyPixelRatio();
     };
-    applyQuality(quality);
+    applyGraphics();
     apiRef.current = {
-      setQuality: applyQuality, joy, interact, teleportTo,
+      applyGraphics, joy, interact, teleportTo,
       setFpsLimit: (v: number) => { fpsLimit = v; },
       objects: WORLD3D_OBJECTS,
       zoom: (f: number) => {
@@ -1118,7 +1179,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       if (!shouldRenderFrame(now, last, fpsLimit)) return; // 10.9 FPS limit / power saving
       const rawDt = (now - last) / 1000; const dt = Math.min(.05, rawDt); last = now;
       const scale = stepGovernor(governor, rawDt * 1000, dt, fpsLimit);
-      if (scale !== renderScale) { renderScale = scale; applyPixelRatio(); }
+      if (scale !== governorScale) { governorScale = scale; applyPixelRatio(); }
       t += dt; frameNo++;
       const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
       const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
@@ -1168,7 +1229,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
         while (nd < -Math.PI) nd += Math.PI * 2;
         n.g.rotation.y += nd * Math.min(1, dt * 6);
         const npcDist = Math.hypot(pos.x - b.x, pos.z - b.z);
-        if (shouldPose(frameNo, npcIdx, npcDist)) animateCharacter(n.g, b.phase, b.moving, t, false);
+        if (poseAllowed(shouldPose(frameNo, npcIdx, npcDist), frameNo, npcIdx, plan.poseStrideFactor)) animateCharacter(n.g, b.phase, b.moving, t, false);
         const react = reactionAt(npcIdx + 1, Math.hypot(b.x - showEvent.x, b.z - showEvent.z), t, showInfo.progress);
         applyEventWatch(n.g, b.x, b.z, n.g.rotation.y, showEvent.x, showEvent.z, react.watch);
         if (!b.moving) applyEventClap(n.g, npcIdx + 1, react.clap, t);
@@ -1232,7 +1293,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       };
       for (const [si, s] of seated.entries()) {
         const sd = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
-        if (shouldPose(frameNo, si, sd)) poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
+        if (poseAllowed(shouldPose(frameNo, si, sd), frameNo, si, plan.poseStrideFactor)) poseSeatedCharacter(s.g, s.def.kind, s.def.seed, t);
         applyLabelLod(s.label, 'person', sd, live.iface.npcNames);
         applyLabelLod(s.bubble, 'bubble', live.iface.bubbles ? sd : 999);
         const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
@@ -1241,7 +1302,7 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
       }
       for (const [si, s] of standing.entries()) {
         const sd = Math.hypot(pos.x - s.def.x, pos.z - s.def.z);
-        if (shouldPose(frameNo, si + 40, sd)) poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
+        if (poseAllowed(shouldPose(frameNo, si + 40, sd), frameNo, si + 40, plan.poseStrideFactor)) poseStandingPlayer(s.g, s.def.kind, s.def.seed, t);
         applyLabelLod(s.label, 'person', sd, live.iface.npcNames);
         applyLabelLod(s.bubble, 'bubble', live.iface.bubbles ? sd : 999);
         const react = reactionAt(s.def.seed, Math.hypot(s.def.x - showEvent.x, s.def.z - showEvent.z), t, showInfo.progress);
@@ -1258,9 +1319,9 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           d.normalize();
           r.g.position.add(d.multiplyScalar(Math.min(dist, dt * 3.6)));
           r.g.rotation.y = Math.atan2(d.x, d.z);
-          if (shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)))
+          if (poseAllowed(shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)), frameNo, remoteIdx, plan.poseStrideFactor))
             animateCharacter(r.g, t * 9, true, t, false);
-        } else if (shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)))
+        } else if (poseAllowed(shouldPose(frameNo, remoteIdx, Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z)), frameNo, remoteIdx, plan.poseStrideFactor))
           animateCharacter(r.g, 0, false, t, false);
         r.label.position.set(r.g.position.x, 2.3, r.g.position.z);
         applyLabelLod(r.label, 'person', Math.hypot(pos.x - r.g.position.x, pos.z - r.g.position.z), live.iface.playerNames);
@@ -1338,6 +1399,15 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
           (target - (ring.material as THREE.MeshBasicMaterial).opacity) * Math.min(1, dt * 10);
         if (best && id === best.id) { const s = 1 + Math.sin(t * 5) * .08; ring.scale.set(s, s, 1); }
       }
+      // 10.9 lighting budget: only the nearest room lights stay on
+      // (show + mood lights hold the reserved slots). Same visible
+      // count frame to frame, so no shader recompiles while walking.
+      if (frameNo % 15 === 0) {
+        const on = roomLightsOn(roomLights.length, plan.lightBudget);
+        [...roomLights]
+          .sort((a, b) => a.position.distanceToSquared(pos) - b.position.distanceToSquared(pos))
+          .forEach((l, i) => { l.visible = i < on; });
+      }
       // cameras (clamped to building + margin so no void framing)
       if (mode === 'iso') {
         const dist = 55;
@@ -1414,11 +1484,10 @@ export default function World3D({ onOpenGame, onOpenMenu, onOpenShop, me, player
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => { apiRef.current?.setQuality(quality); }, [quality]);
   useEffect(() => { apiRef.current?.setFpsLimit?.(perfUi.fpsLimit); }, [perfUi.fpsLimit]);
   useEffect(() => {
     const onSettings = () => {
-      setQuality(qualityFromSettings());
+      apiRef.current?.applyGraphics?.();
       const g = getGraphicsSettings();
       setPerfUi({ fpsLimit: g.fpsLimit as number, showFps: g.showFps });
       setWorldUi({ iface: getInterfaceSettings(), ctrl: getControlSettings() });
